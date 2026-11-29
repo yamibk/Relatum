@@ -1343,7 +1343,7 @@ body[data-start-theme="dark"] :is(.note-html-cleanup, .note-link-dialog) { --not
 :is(.note-html-cleanup, .note-link-dialog) .note-modal-actions > :is(.note-html-cleanup-primary, [data-note-link-action="insert"]) {
   color: var(--note-modal-surface); background: var(--note-modal-ink); border-color: var(--note-modal-ink);
 }
-:is(.note-html-cleanup, .note-link-dialog) .note-modal-actions > button:hover { box-shadow: 0 0 0 1px currentColor inset; }
+.note-html-cleanup .note-modal-actions > button:hover { box-shadow: 0 0 0 1px currentColor inset; }
 :is(.note-html-cleanup, .note-link-dialog) .note-modal-actions > button:focus-visible { outline: 2px solid var(--note-modal-ink); outline-offset: 2px; }
 .note-modal-danger {
   appearance: none; border: 0; padding: 9px 17px; border-radius: 999px; color: #fff; background: #a74b44;
