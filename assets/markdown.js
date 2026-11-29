@@ -812,7 +812,7 @@
   }
 
   function noteMask(source, rawMath, index, fragment, prepared) {
-    const parts = []; let fence = null, comment = '', math = false;
+    const parts = []; let fence = null, comment = '', math = '';
     const header = fragment ? null : frontmatter(source);
     let from = 0, blockFrom = 0;
     if (index && header) index.blocks.push({ from: 0, to: header.to });
@@ -822,7 +822,11 @@
       const opening = !comment && !math ? parseFenceLine(text) : null;
       if (fence) { if (isFenceClose(text, fence)) fence = null; }
       else if (opening) fence = opening;
-      else if (!comment && /^\s*\$\$\s*$/.test(text)) math = !math;
+      else if (!comment) {
+        const marker = text.trim();
+        if (math && marker === math) math = '';
+        else if (!math && (marker === '$$' || marker === '\\[')) math = marker === '$$' ? '$$' : '\\]';
+      }
       if (!fence && !opening && !math && !(header && from < header.to) && (comment || !/^(?: {4}|\t)/.test(text))) {
         let safe = line.replace(/(`+)[^\n]*?\1/g, match => ' '.repeat(match.length));
         let position = 0, result = '';
@@ -872,6 +876,70 @@
     return /^file:\/\/(?:localhost)?\/[a-z]:\/[^<>\x00-\x1f]*$/i.test(String(value || ''));
   }
 
+  function encodeLinkSegment(value) {
+    return encodeURIComponent(value).replace(/[!'()*]/g, character => '%' + character.charCodeAt(0).toString(16).toUpperCase());
+  }
+
+  function noteDrivePathUrl(value) {
+    const path = value.replace(/\\/g, '/');
+    return 'file:///' + path.slice(0, 3) + path.slice(3).split('/').map(encodeLinkSegment).join('/');
+  }
+
+  function noteReferenceTarget(input, internal) {
+    if (typeof input !== 'string' || /[\x00-\x1f\x7f]/.test(input)) return null;
+    const value = input.trim().replace(/^"([^"]+)"$/, '$1');
+    if (!value || /[<>"]/.test(value)) return null;
+    const encodedPath = path => path.split('/').map(part => encodeLinkSegment(decodeURIComponent(part))).join('/');
+    try {
+      if (/^[a-z]:[\\/]/i.test(value)) {
+        if (/[:|?*]/.test(value.slice(2))) return null;
+        return { target: noteDrivePathUrl(value), label: value.split(/[\\/]/).filter(Boolean).at(-1) };
+      }
+      if (isLocalFileUrl(value)) {
+        const match = /^(file:\/\/(?:localhost)?\/[a-z]:\/)([^?#]*)(.*)$/i.exec(value);
+        if (/[\\:|*]/.test(match[2])) return null;
+        const path = encodedPath(match[2]);
+        return { target: match[1] + path + match[3].replace(/\s/g, encodeLinkSegment),
+          label: decodeURIComponent(path.split('/').filter(Boolean).at(-1) || match[1].slice(-3, -1)) };
+      }
+      if (/^(?:https?:\/\/|mailto:)/i.test(value)) {
+        const url = new URL(value);
+        if (!url.hostname && !url.pathname) return null;
+        return { target: url.href.replace(/\s/g, encodeLinkSegment), label: url.hostname || url.pathname };
+      }
+      if (!internal || /^(?:[a-z][a-z0-9+.-]*:|[\\/])/i.test(value) || value.includes('\\')) return null;
+      const [, path, fragment] = /^([^#?]*)(?:#(.*))?$/.exec(value) || [];
+      if (path == null || (path ? !/\.md$/i.test(decodeURIComponent(path)) : !fragment)) return null;
+      return { target: encodedPath(path) + (fragment ? '#' + encodeLinkSegment(decodeURIComponent(fragment)) : ''),
+        label: fragment ? decodeURIComponent(fragment) : decodeURIComponent(path.split('/').at(-1)).slice(0, -3) };
+    } catch (_) { return null; }
+  }
+
+  function noteReferenceEdit(source, from, to, address, display, internal) {
+    const destination = noteReferenceTarget(address, internal);
+    if (!destination) return { error: 'address' };
+    const label = (display.trim() || destination.label).replace(/[\\\[\]\x60*_~<>$%^!=]/g, '\\$&');
+    if (!label || /[\x00-\x1f\x7f]/.test(label)) return { error: 'selection' };
+    const reserved = new Set(Array.from(source.matchAll(/\[[ \t]*(ref-[1-9]\d*)[ \t]*\]/gi), match => match[1].toLowerCase()));
+    let number = 1;
+    while (reserved.has('ref-' + number)) number++;
+    const key = 'ref-' + number, link = '[' + label + '][' + key + ']';
+    const body = source.slice(0, from) + link + source.slice(to);
+    const gap = body.endsWith('\n\n') ? '' : body.endsWith('\n') ? '\n' : '\n\n';
+    const url = /[()]/.test(destination.target) ? '<' + destination.target + '>' : destination.target;
+    const definition = gap + '[' + key + ']: ' + url + '\n';
+    const candidate = body + definition;
+    const context = scanNoteDocument(candidate), definitionFrom = body.length + gap.length;
+    if (context.references.get(key)?.from !== definitionFrom) return { error: 'definition' };
+    const lineFrom = body.lastIndexOf('\n', from - 1) + 1, lineTo = candidate.indexOf('\n', from);
+    const masked = noteMask(candidate, true);
+    if (masked.slice(definitionFrom, definitionFrom + key.length + 2) !== '[' + key + ']') return { error: 'definition' };
+    if (!noteInlineTokens(candidate.slice(lineFrom, lineTo), context, lineFrom, masked.slice(lineFrom, lineTo))
+      .some(token => token.kind === 'link' && lineFrom + token.from === from && lineFrom + token.to === from + link.length
+        && token.target === destination.target)) return { error: 'selection' };
+    return { link, definition };
+  }
+
   // Clipboard HTML is inspected in an inert template; never read a linked
   // document or fetch a page to discover its title. Hosts share this conversion.
   function pastedLinkMarkdown(text, html, getContext, inlineOnly) {
@@ -898,14 +966,14 @@
   function noteDestination(raw) {
     const match = /^(?:<([^<>\n]+)>|(\S+?))(?:\s+["']([^\n]*?)["'])?\s*$/.exec(raw.trim());
     if (!match) return null;
-    let target = (match[1] || match[2]).replace(/\\([()<>\\])/g, '$1');
+    const value = match[1] || match[2];
+    let target = /^[a-z]:\\/i.test(value) ? value : value.replace(/\\([()<>\\])/g, '$1');
     if (/^(?:javascript|vbscript|data):/i.test(target) || /^file:/i.test(target) && !isLocalFileUrl(target)
         || /[\x00-\x1f]/.test(target)) return null;
-    if (/^[a-z]:\//i.test(target)) {
+    if (/^[a-z]:[\\/]/i.test(target)) {
       try {
         // Drive paths are literal filenames. Encode # and % before URL parsing.
-        const path = target.slice(3).split('/').map(encodeURIComponent).join('/');
-        target = 'file:///' + target.slice(0, 3) + path;
+        target = noteDrivePathUrl(target);
       } catch (_) { return null; }
     }
     return { target, title: match[3] || '' };
@@ -2311,7 +2379,7 @@
     renderResult: renderResult,
     renderLabelResult: renderLabelResult,
     renderInline: renderInlineSafe,
-    noteSyntax: Object.freeze({ scan: scanNoteDocument, inline: noteInlineTokens, tocHtml: noteTocHtml, referenceKey,
+    noteSyntax: Object.freeze({ scan: scanNoteDocument, inline: noteInlineTokens, tocHtml: noteTocHtml, referenceKey, referenceEdit: noteReferenceEdit,
       highlights: noteHighlights, highlightColors: HIGHLIGHT_COLORS }),
     escapeHtml: escapeHtml,
     highlightCode: highlightCode,

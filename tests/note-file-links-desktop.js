@@ -3,15 +3,16 @@
 // disposable documents to their actual Windows default applications.
 const assert = require('node:assert/strict');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), net = require('node:net');
-const { pathToFileURL } = require('node:url');
+const { pathToFileURL, fileURLToPath } = require('node:url');
 const { spawn, execFileSync } = require('node:child_process');
 const { chromium } = require(process.env.RELATUM_PLAYWRIGHT || 'playwright');
 const repo = path.resolve(__dirname, '..'), root = fs.mkdtempSync(path.join(os.tmpdir(), 'relatum-file-links-desktop-'));
 const workspace = process.argv.includes('--workspace'), actual = process.argv.includes('--launch-defaults');
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
-const documents = path.join(root, '外部文档 空格'); fs.mkdirSync(documents);
-const targets = ['Relatum-file-link-validation.html', 'Relatum-file-link-validation.pdf', 'Relatum-file-link-validation.png'].map(name => path.join(documents, name));
+const documents = path.join(root, '外部文档 #100% (v1)'); fs.mkdirSync(documents);
+const targets = ['Relatum-file-link-validation.html', 'Relatum-file-link-validation, v1.pdf', 'Relatum-file-link-validation.png'].map(name => path.join(documents, name));
 const urls = targets.map(file => pathToFileURL(file).href);
+const folderUrl = pathToFileURL(documents).href;
 fs.writeFileSync(targets[0], '<!doctype html><meta charset="utf-8"><title>Relatum external link validation</title><h1>Relatum 本机文件链接验收</h1><p>临时 HTML 文件已由系统默认程序打开。</p>');
 const pdfObjects = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
   '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
@@ -25,7 +26,8 @@ pdf += 'xref\n0 6\n0000000000 65535 f \n' + offsets.slice(1).map(offset => Strin
   + 'trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n' + xref + '\n%%EOF\n';
 fs.writeFileSync(targets[1], pdf);
 const note = workspace ? path.join(root, 'notes', 'Main.md') : path.join(root, 'Main.md');
-fs.mkdirSync(path.dirname(note), { recursive: true }); fs.writeFileSync(note, '# 本机文件链接\n\n' + urls.join('\n\n') + '\n');
+fs.mkdirSync(path.dirname(note), { recursive: true });
+fs.writeFileSync(note, '# 本机文件链接\n\n' + urls.join('\n\n') + '\n\n[打开目录][folder]\n\n[folder]: <' + folderUrl + '>\n');
 if (workspace) {
   const prefs = path.join(root, 'data', 'desktop-sessions', 'full'); fs.mkdirSync(prefs, { recursive: true });
   fs.writeFileSync(path.join(prefs, 'preferences.json'), JSON.stringify({ version: 1, values: {
@@ -33,11 +35,38 @@ if (workspace) {
   } }));
 }
 const record = path.join(root, 'opens.jsonl');
+const explorerRecord = path.join(root, 'explorer.jsonl');
+function explorerWindows() {
+  const script = [
+    '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+    '$shell = New-Object -ComObject Shell.Application',
+    '$views = @(foreach ($window in $shell.Windows()) {',
+    "  if ($window.LocationURL -like 'file:*') {",
+    '    $selected = @(foreach ($item in $window.Document.SelectedItems()) { $item.Path })',
+    '    [pscustomobject]@{ url = $window.LocationURL; selected = $selected }',
+    '  }',
+    '})',
+    'ConvertTo-Json -InputObject $views -Depth 3 -Compress',
+  ];
+  return JSON.parse(execFileSync('powershell.exe', ['-NoProfile', '-Sta', '-Command', script.join('\n')],
+    { windowsHide: true, encoding: 'utf8', timeout: 5000 }));
+}
+async function waitForExplorer(selected) {
+  for (let attempt = 0; attempt < 15; attempt++) {
+    if (explorerWindows().some(window => {
+      try { return path.normalize(fileURLToPath(window.url)).replace(/[\\/]$/, '') === documents
+        && (!selected || window.selected.includes(selected)); }
+      catch (_) { return false; }
+    })) return;
+    await pause(200);
+  }
+  assert.fail(selected ? 'File Explorer did not select the linked file' : 'File Explorer did not open the linked folder');
+}
 (async () => {
   const socket = net.createServer(); await new Promise(resolve => socket.listen(0, '127.0.0.1', resolve));
   const port = socket.address().port; await new Promise(resolve => socket.close(resolve));
   const bootstrap = [
-    'import os, sys, json, desktop', 'from PIL import Image, ImageDraw',
+    'import os, sys, json, subprocess, desktop', 'from PIL import Image, ImageDraw',
     'image=Image.new("RGB", (640,400), "white")', 'draw=ImageDraw.Draw(image)',
     'draw.text((40,170), "RELATUM LOCAL FILE LINK VALIDATION", fill="black", font_size=24)',
     'image.save(' + JSON.stringify(targets[2]) + ')', 'original_startfile=os.startfile',
@@ -45,7 +74,15 @@ const record = path.join(root, 'opens.jsonl');
     ...(actual ? ['    original_startfile(target, *args, **kwargs)'] : []),
     '    with open(' + JSON.stringify(record) + ', "a", encoding="utf-8") as stream:',
     '        stream.write(json.dumps(str(target), ensure_ascii=False)+"\\n")',
-    'os.startfile=record_open', 'sys.argv=["desktop.py"' + (workspace ? '' : ', ' + JSON.stringify(note)) + ']', 'sys.exit(desktop.main())',
+    'original_popen=subprocess.Popen',
+    'def record_explorer(args, *positional, **kwargs):',
+    '    if not isinstance(args, (list, tuple)) or not args or str(args[0]).lower() != "explorer.exe":',
+    '        return original_popen(args, *positional, **kwargs)',
+    '    with open(' + JSON.stringify(explorerRecord) + ', "a", encoding="utf-8") as stream:',
+    '        stream.write(json.dumps(list(args), ensure_ascii=False)+"\\n")',
+    ...(actual ? ['    return original_popen(args, *positional, **kwargs)'] : []),
+    'os.startfile=record_open', 'subprocess.Popen=record_explorer',
+    'sys.argv=["desktop.py"' + (workspace ? '' : ', ' + JSON.stringify(note)) + ']', 'sys.exit(desktop.main())',
   ].join('\n');
   const child = spawn(process.env.RELATUM_NATIVE_PYTHON || process.env.RELATUM_PYTHON || 'python', ['-B', '-c', bootstrap], {
     cwd: repo, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, RELATUM_DATA_ROOT: root, LOCALAPPDATA: root,
@@ -75,6 +112,17 @@ const record = path.join(root, 'opens.jsonl');
       const opened = fs.readFileSync(record, 'utf8').trim().split('\n').map(line => JSON.parse(line));
       assert.equal(opened[index], targets[index], logs);
     }
+    await page.locator('.note-live-link').filter({ hasText: '打开目录' }).first().click({ modifiers: ['Control'] });
+    const explorerCalls = () => fs.existsSync(explorerRecord)
+      ? fs.readFileSync(explorerRecord, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)) : [];
+    for (let i = 0; i < 100 && !explorerCalls().length; i++) await pause(100);
+    assert.deepEqual(explorerCalls()[0], ['explorer.exe', documents], logs);
+    if (actual) await waitForExplorer();
+    await page.locator('.note-live-link').filter({ hasText: urls[1] }).first().click({ button: 'right' });
+    await page.locator('[data-note-link-reveal]').click();
+    for (let i = 0; i < 100 && explorerCalls().length < 2; i++) await pause(100);
+    assert.deepEqual(explorerCalls()[1], ['explorer.exe', '/select,', targets[1]], logs);
+    if (actual) await waitForExplorer(targets[1]);
     if (!workspace) {
       const blocked = await page.evaluate(() => pywebview.api.markdown_open_link('file:///C:/Windows/system32/cmd.exe'));
       assert.equal(blocked.ok, false); assert.equal(blocked.code, 'unsafe_path');

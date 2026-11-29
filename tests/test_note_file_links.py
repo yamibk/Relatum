@@ -46,6 +46,36 @@ class NoteFileUrlTests(unittest.TestCase):
             app.open_note_file_url(file.as_uri() + '?view=1#section')
             opener.assert_called_once_with(file.as_uri() + '?view=1#section')
 
+    def test_folder_open_and_file_reveal_have_distinct_explorer_arguments(self):
+        folder = self.root / '中文 空格 #100% (2026)'
+        folder.mkdir()
+        file = folder / 'guide, v1.pdf'
+        file.write_bytes(b'document')
+        with mock.patch.object(app.subprocess, 'Popen') as explorer, mock.patch.object(app.os, 'startfile') as opener:
+            for action in ('open', 'reveal'):
+                explorer.reset_mock()
+                app.open_note_file_url(folder.as_uri() + '#ignored', action)
+                explorer.assert_called_once_with(['explorer.exe', str(folder.resolve())], close_fds=True)
+            explorer.reset_mock()
+            app.open_note_file_url(file.as_uri() + '?view=1#section', 'reveal')
+            explorer.assert_called_once_with(['explorer.exe', '/select,', str(file.resolve())], close_fds=True)
+            opener.assert_not_called()
+        with mock.patch.object(app.subprocess, 'Popen') as explorer:
+            for address, action in ((folder.as_uri(), 'invalid'), ((folder / 'missing.pdf').as_uri(), 'reveal')):
+                with self.assertRaises(NotesError):
+                    app.open_note_file_url(address, action)
+            explorer.assert_not_called()
+
+    def test_mapped_drives_are_rejected_before_path_resolution(self):
+        import ctypes
+        with mock.patch.object(ctypes.windll.kernel32, 'GetDriveTypeW', return_value=4), \
+                mock.patch.object(Path, 'resolve') as resolve, mock.patch.object(app.subprocess, 'Popen') as explorer:
+            with self.assertRaises(NotesError) as error:
+                app.open_note_file_url('file:///Z:/shared-folder')
+            self.assertEqual(error.exception.code, 'unsafe_path')
+            resolve.assert_not_called()
+            explorer.assert_not_called()
+
     def test_missing_directories_dangerous_files_and_redirected_targets(self):
         for target in (self.root.as_uri(), (self.root / 'missing.html').as_uri()):
             with self.assertRaises(NotesError) as error:
@@ -82,6 +112,16 @@ class NoteFileUrlTests(unittest.TestCase):
                 opener.assert_not_called()
             with mock.patch.object(app.os, 'startfile', side_effect=OSError('fixture failure')):
                 self.assertEqual(fixture.request('/api/open-external', body)[0], 500)
+            with mock.patch.object(app.subprocess, 'Popen') as explorer:
+                self.assertEqual(fixture.request('/api/open-external', {**body, 'target': self.root.as_uri()})[0], 200)
+                explorer.assert_called_once_with(['explorer.exe', str(self.root.resolve())], close_fds=True)
+                explorer.reset_mock()
+                self.assertEqual(fixture.request('/api/open-external', {**body, 'action': 'reveal'})[0], 200)
+                explorer.assert_called_once_with(['explorer.exe', '/select,', str(target.resolve())], close_fds=True)
+                explorer.reset_mock()
+                code, response = fixture.request('/api/open-external', {**body, 'action': 'invalid'})
+                self.assertEqual((code, response['code']), (400, 'invalid_action'))
+                explorer.assert_not_called()
             fixture.server.launch_profile = LaunchProfile({key: key == 'canvas' for key in FEATURES}, restricted=True)
             with mock.patch.object(app.os, 'startfile') as opener:
                 code, response = fixture.request('/api/open-external', body)

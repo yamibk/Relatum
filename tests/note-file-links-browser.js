@@ -9,6 +9,9 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const address = 'file:///C:/link-fixture/%E4%B8%AD%E6%96%87/guide%20%28v1%29.html';
 const chinese = 'file:///D:/中文目录/示例文档.html', spaced = 'file:///D:/示例 目录/guide (v1).pdf';
 const initial = '# Links\n\n' + address + '\n\n[示例文档](' + chinese + ')\n\n<' + spaced + '>\n\n[参考][ref]\n\n[ref]: ' + address + '\n';
+const folderAddress = 'file:///D:/papers/%E7%AB%9E%E8%B5%9B%20%23100%25%20%282026%29';
+const referenceBody = '竞赛资料\n\n[ref-1]: https://example.test/\n\n正文结尾';
+const referenceSaved = '[竞赛资料][ref-2]' + referenceBody.slice(4) + '\n\n[ref-2]: ' + folderAddress + '\n';
 fs.mkdirSync(path.join(root, 'notes'));
 fs.writeFileSync(path.join(root, 'notes', 'Main.md'), initial);
 
@@ -36,7 +39,7 @@ fs.writeFileSync(path.join(root, 'notes', 'Main.md'), initial);
       page.on('request', request => requests.push(request.url()));
       if (standalone) {
         await context.addInitScript(initial => {
-          window.fixture = { opens: [], saved: localStorage.getItem('file-links-test-saved') ?? initial };
+          window.fixture = { opens: [], reveals: [], saved: localStorage.getItem('file-links-test-saved') ?? initial };
           window.pywebview = { api: {
             async markdown_document(action, content) {
               if (action === 'save') { fixture.saved = content; localStorage.setItem('file-links-test-saved', content); }
@@ -44,7 +47,7 @@ fs.writeFileSync(path.join(root, 'notes', 'Main.md'), initial);
                 document: { path: 'C:/fixture/Main.md', name: 'Main.md', revision: 'fixture', token: 'fixture', content: fixture.saved } };
             },
             async markdown_files() { return { ok: true, settings: { autoSave: false, outline: false }, recent: [], association: { supported: false } }; },
-            async markdown_open_link(target) { fixture.opens.push(target); return { ok: true }; },
+            async markdown_open_link(target, action) { fixture[action === 'reveal' ? 'reveals' : 'opens'].push(target); return { ok: true }; },
             async set_dirty() { return { ok: true }; }, async markdown_set_appearance() { return { ok: true }; },
           } };
         }, initial);
@@ -76,7 +79,7 @@ fs.writeFileSync(path.join(root, 'notes', 'Main.md'), initial);
         }, { editor, source });
         await page.waitForTimeout(100);
       }
-      async function clickText(text, ctrl = true) {
+      async function clickText(text, ctrl = true, button = 'left') {
         const coords = await page.evaluate(async ({ editor, text }) => {
           const e = (0, eval)(editor), from = e.view.state.doc.toString().indexOf(text);
           if (from < 0) throw Error('Fixture text missing: ' + text);
@@ -86,7 +89,7 @@ fs.writeFileSync(path.join(root, 'notes', 'Main.md'), initial);
           const box = e.view.coordsAtPos(position); return { x: box.left + 1, y: (box.top + box.bottom) / 2 };
         }, { editor, text });
         if (ctrl) await page.keyboard.down('Control');
-        try { await page.mouse.click(coords.x, coords.y); } finally { if (ctrl) await page.keyboard.up('Control'); }
+        try { await page.mouse.click(coords.x, coords.y, { button }); } finally { if (ctrl) await page.keyboard.up('Control'); }
         await page.waitForTimeout(100);
       }
       async function clipboard(html = true, plain = address) {
@@ -101,6 +104,16 @@ fs.writeFileSync(path.join(root, 'notes', 'Main.md'), initial);
         if (standalone) await page.locator('menu.markdown-more:visible').getByRole('button', { name: plain ? '纯文本粘贴' : '粘贴', exact: true }).click();
         else await page.locator('[data-role="note-context-menu"] [data-note-command="' + (plain ? 'paste-plain' : 'paste') + '"]').click();
       }
+      async function showReferenceCommand() {
+        await page.keyboard.press('Shift+F10');
+        if (standalone) return page.locator('menu.markdown-more:visible').getByRole('button', { name: '插入链接引用…' });
+        await page.locator('[data-role="note-context-menu"] [data-note-submenu="insert"]').hover();
+        return page.locator('[data-role="note-context-menu"] [data-note-command="insert:link-reference"]');
+      }
+      const referenceAddress = page.locator('[data-note-reference-field="address"]');
+      const referenceDisplay = page.locator('[data-note-reference-field="display"]');
+      const referenceInsert = page.locator('[data-note-reference-action="insert"]');
+      const revealButton = page.locator('[data-note-link-reveal]');
       await boot();
       for (const mode of ['live', 'source']) {
         await set(initial, mode);
@@ -140,10 +153,63 @@ fs.writeFileSync(path.join(root, 'notes', 'Main.md'), initial);
           MarkdownMini.pastedLinkMarkdown(address, html, { before: '`', after: '`' })];
       }, address);
       assert.deepEqual(transforms, ['[标题 \\[重点\\]](' + address + ')', address, address, address]);
-      await set(initial + '\nSaved', 'live');
-      if (standalone) { await page.keyboard.press('Control+s'); await page.waitForFunction(() => fixture.saved.endsWith('Saved')); }
-      else { assert(await page.evaluate(() => T.flushSave())); assert(fs.readFileSync(path.join(root, 'notes', 'Main.md'), 'utf8').endsWith('Saved')); }
-      await boot(); assert.equal(await value(), initial + '\nSaved');
+      await set('~~~md\n示例代码\n~~~', 'source');
+      await clickText('示例代码', false);
+      assert(await (await showReferenceCommand()).isDisabled(), 'literal code cannot receive a link reference');
+      await page.keyboard.press('Escape');
+      await set('正文\n\n~~~md\n尚未闭合', 'source');
+      await clickText('正文', false);
+      await (await showReferenceCommand()).click();
+      await referenceAddress.fill('https://example.test/');
+      await referenceInsert.click();
+      assert((await page.locator('.note-link-reference-error').textContent()).includes('文末'));
+      assert.equal(await value(), '正文\n\n~~~md\n尚未闭合');
+      await page.keyboard.press('Escape'); await referenceAddress.waitFor({ state: 'hidden' });
+      await set('原文', 'source');
+      await (await showReferenceCommand()).click();
+      await referenceAddress.fill('https://example.test/');
+      await page.evaluate(editor => (0, eval)(editor).view.dispatch({ changes: { from: 0, insert: '更新' } }), editor);
+      await referenceInsert.click(); await referenceAddress.waitFor({ state: 'hidden' });
+      assert.equal(await value(), '更新原文', 'a stale form cannot edit changed content');
+      for (const mode of ['live', 'source']) {
+        await set(referenceBody, mode);
+        await page.evaluate(editor => (0, eval)(editor).view.dispatch({ selection: { anchor: 0, head: 4 } }), editor);
+        await (await showReferenceCommand()).click();
+        assert.equal(await referenceDisplay.inputValue(), '竞赛资料');
+        await referenceAddress.fill('file://server/shared-folder');
+        await referenceInsert.click();
+        assert.equal(await referenceAddress.getAttribute('aria-invalid'), 'true');
+        assert.equal(await value(), referenceBody);
+        await referenceAddress.fill('"D:\\papers\\竞赛 #100% (2026)"');
+        await referenceAddress.press('Enter');
+        await page.waitForFunction(({ editor, referenceSaved }) => (0, eval)(editor).snapshot().value === referenceSaved, { editor, referenceSaved });
+        const before = (await opened()).length;
+        await clickText('竞赛资料', false);
+        assert.equal((await opened()).length, before);
+        await clickText('竞赛资料');
+        assert.equal((await opened()).at(-1), folderAddress);
+        await clickText('竞赛资料', false, 'right');
+        await revealButton.click();
+        const revealed = standalone ? await page.evaluate(() => fixture.reveals.at(-1)) : opens.filter(item => item.action === 'reveal').at(-1)?.target;
+        assert.equal(revealed, folderAddress);
+        await page.evaluate(editor => (0, eval)(editor).focus(), editor);
+        await page.keyboard.press('Control+z'); assert.equal(await value(), referenceBody, 'the pair has one undo');
+        await page.keyboard.press('Control+y'); assert.equal(await value(), referenceSaved, 'the pair has one redo');
+      }
+      if (!standalone) {
+        await page.evaluate(() => T.setViewMode('reading'));
+        const link = page.locator('.note-reading-content [data-href]');
+        assert.equal(await link.count(), 1);
+        assert.equal(await link.textContent(), '竞赛资料');
+        assert(!((await page.locator('.note-reading-content').innerText()).includes('[ref-2]:')));
+        await link.click(); assert.equal((await opened()).at(-1), folderAddress);
+        await link.click({ button: 'right' }); await revealButton.click();
+        assert.equal(opens.at(-1)?.action, 'reveal');
+        await page.evaluate(() => T.setViewMode('live'));
+      }
+      if (standalone) { await page.keyboard.press('Control+s'); await page.waitForFunction(referenceSaved => fixture.saved === referenceSaved, referenceSaved); }
+      else { assert(await page.evaluate(() => T.flushSave())); assert.equal(fs.readFileSync(path.join(root, 'notes', 'Main.md'), 'utf8'), referenceSaved); }
+      await boot(); assert.equal(await value(), referenceSaved);
       await page.screenshot({ path: path.join(root, standalone ? 'standalone.png' : 'workspace.png') });
       assert.deepEqual(errors, []); assert(!requests.some(url => !url.startsWith(origin)), 'links stay inert until activated');
       await context.close();

@@ -146,8 +146,8 @@ DANGEROUS_EXTS = {
 }
 
 
-def resolve_note_file_url(target: object) -> Path:
-    """An exact local-file link grant, independent of vault/canvas directories."""
+def resolve_note_file_url(target: object, *, allow_directory: bool = False) -> Path:
+    """Resolve one local link target, independent of vault/canvas directories."""
     if not isinstance(target, str) or len(target) > 32768 or re.search(r'[\x00-\x1f\x7f]', target):
         raise NotesError("本机文件链接格式无效", code="invalid_url")
     value = target.strip()
@@ -173,9 +173,13 @@ def resolve_note_file_url(target: object) -> Path:
             raise NotesError("文件路径包含设备名称或不安全别名", status=403, code="unsafe_path")
     if os.name != 'nt':
         raise NotesError("当前系统不支持打开 Windows 本机文件链接", status=500, code="open_failed")
+    import ctypes
+
     candidate = Path(raw[1:])
     if candidate.suffix.lower() in DANGEROUS_EXTS:
         raise NotesError("出于安全，不允许打开可执行 / 脚本文件", status=403, code="unsafe_path")
+    if ctypes.windll.kernel32.GetDriveTypeW(candidate.anchor) == 4:  # DRIVE_REMOTE
+        raise NotesError("不允许打开映射的网络路径", status=403, code="unsafe_path")
     try:
         path = candidate.resolve(strict=True)
     except FileNotFoundError as error:
@@ -183,15 +187,26 @@ def resolve_note_file_url(target: object) -> Path:
     except (OSError, RuntimeError) as error:
         raise NotesError("文件路径无法解析", status=403, code="unsafe_path") from error
     # Junctions/symlinks cannot redirect a local document to a share or executable.
-    if not re.fullmatch(r'[a-zA-Z]:', path.drive) or path.suffix.lower() in DANGEROUS_EXTS:
-        raise NotesError("链接目标不是安全的本机文件", status=403, code="unsafe_path")
-    if not path.is_file():
-        raise NotesError("链接目标不是普通文件", status=404, code="not_found")
+    if (not re.fullmatch(r'[a-zA-Z]:', path.drive) or path.suffix.lower() in DANGEROUS_EXTS
+            or (path.drive.lower() != candidate.drive.lower()
+                and ctypes.windll.kernel32.GetDriveTypeW(path.anchor) == 4)):
+        raise NotesError("链接目标不是安全的本机路径", status=403, code="unsafe_path")
+    if not (path.is_file() or allow_directory and path.is_dir()):
+        raise NotesError("链接目标不是可打开的文件或目录" if allow_directory else "链接目标不是普通文件",
+                         status=404, code="not_found")
     return path
 
 
-def open_note_file_url(target: object) -> None:
-    path = resolve_note_file_url(target)
+def open_note_file_url(target: object, action: str = 'open') -> None:
+    if action not in ('open', 'reveal'):
+        raise NotesError("链接操作无效", code="invalid_action")
+    path = resolve_note_file_url(target, allow_directory=True)
+    if path.is_dir():
+        subprocess.Popen(['explorer.exe', str(path)], close_fds=True)
+        return
+    if action == 'reveal':
+        subprocess.Popen(_explorer_select_args(path), close_fds=True)
+        return
     opener = getattr(os, 'startfile', None)
     if opener is None:
         raise NotesError("当前系统不支持打开外部文件", status=500, code="open_failed")
@@ -13201,7 +13216,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         """C2：用系统默认程序打开一个网址或本地文件。
 
         kind='url'  → 只允许 http/https/mailto，调 webbrowser.open（系统处理程序自带防护）。
-        kind='note-file-url' → 用户主动激活的本机 file URL，单个文件授权，不扩展目录权限；
+        kind='note-file-url' → 用户主动打开或定位一个本机 file URL 目标；
         kind='note-file' → 相对当前 Markdown 笔记解析，只允许笔记库内普通文件；
         kind='note-database-attachment' → 按当前笔记和已登记附件 ID 解析；
         kind='file' → 相对路径相对 baseDir（当前 .canvas 目录）解析；
@@ -13223,7 +13238,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 with NOTES_MUTATION_LOCK:
                     note = NOTES_STORE.normalize_path(body.get('note'))
                     NOTES_STORE._read_note_bytes(NOTES_STORE._absolute(note))
-                open_note_file_url(raw_target)
+                open_note_file_url(raw_target, body.get('action', 'open'))
             except NotesError as error:
                 return self._send_json(error.status, {"error": str(error), "code": error.code})
             except OSError as error:

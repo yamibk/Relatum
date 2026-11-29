@@ -1327,6 +1327,9 @@ body.start-page[data-start-theme="dark"] .note-context-separator { background: r
 }
 .note-modal-field input:focus { border-color: rgba(80, 95, 70, 0.46); box-shadow: 0 0 0 3px rgba(95,113,84,.11); }
 .note-modal-actions { display: flex; justify-content: flex-end; gap: 7px; }
+:is(.note-modal-card, .note-link-reference-dialog) .note-link-reference-error {
+  margin: 0 0 12px; color: var(--text); font-size: 12px;
+}
 .note-html-cleanup-list { max-height: min(36vh, 240px); overflow: auto; padding-inline-start: 1.35em; overflow-wrap: anywhere; }
 .note-pdf-cleanup-annotated { margin-inline-start: .55em; color: var(--text-secondary); font-size: .82em; }
 .note-html-cleanup { --note-cleanup-ink: #000; --note-cleanup-surface: #fff; }

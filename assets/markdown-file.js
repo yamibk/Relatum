@@ -17,6 +17,7 @@
   let settings = { autoSave: true, outline: false }, outlineOpen = false, sourceMode = false, initialized = false, closing = false, hidden = false, failed = false, authorizedClose = false;
   let disposed = false, sourceIntent = false, sourceSequence = 0, outlineSequence = 0, outlineCloseTask = null;
   let dirtySent = null, dirtySending = false, externalCheck = null, externalEpoch = 0, externalCheckEpoch = 0, externalQueued = false;
+  let referenceDialog = null;
   const outlinePane = document.querySelector('.markdown-outline');
   const motion = matchMedia('(prefers-reduced-motion: reduce)');
   function icon(id, zh, en, parent, handler) {
@@ -87,6 +88,7 @@
     if (disposed || closing || epoch !== externalEpoch) return;
     const at = generation, previous = current, result = check(await api().markdown_document('read'));
     if (disposed || closing || epoch !== externalEpoch || at !== generation || current !== previous || saving) return;
+    referenceDialog?.close();
     current = result.document; failed = false; generation++; savedGeneration = generation;
     editor.setDocument({ value: current.content, notePath: current.path }); outline.documentChanged(); updateStats(); syncDocumentState(); showError('');
   }
@@ -134,6 +136,7 @@
   }
   async function toggleSource() {
     if (!editor || disposed) return;
+    referenceDialog?.close();
     sourceIntent = !sourceIntent;
     const sequence = ++sourceSequence, instance = editor, path = current.path;
     await instance.whenInputSettled();
@@ -176,16 +179,36 @@
   const menu = $('more');
   const contextMenu = document.createElement('menu'); contextMenu.className = 'markdown-more'; contextMenu.hidden = true;
   document.querySelector('.markdown-root').append(contextMenu);
+  function openReferenceDialog(context) {
+    if (hidden || closing || disposed || referenceDialog?.open) return;
+    const modal = document.createElement('dialog'), heading = document.createElement('h2');
+    modal.className = 'markdown-close-dialog note-link-reference-dialog';
+    heading.id = 'markdown-link-reference-title'; heading.textContent = text('插入链接引用', 'Insert link reference');
+    modal.setAttribute('aria-labelledby', heading.id); modal.append(heading);
+    const mode = sourceMode;
+    const isCurrent = () => referenceDialog === modal && !hidden && !closing && !disposed && sourceMode === mode;
+    const address = RelatumNoteLiveEditor.mountLinkReferenceFields(modal, editor, context, {
+      text, internal: false, isCurrent, close: () => modal.close(),
+    });
+    modal.addEventListener('close', () => {
+      if (isCurrent() && editor.queryCommand('insert:link-reference', context).enabled) editor.focus();
+      if (referenceDialog === modal) referenceDialog = null;
+      modal.remove();
+    }, { once: true });
+    referenceDialog = modal; document.body.append(modal); modal.showModal(); address.focus();
+  }
   function openContextMenu(request) {
     menu.hidden = true; contextMenu.replaceChildren();
     for (const [command, zh, en] of [['copy', '复制', 'Copy'], ['cut', '剪切', 'Cut'], ['paste', '粘贴', 'Paste'], ['paste-plain', '纯文本粘贴', 'Paste as plain text'], ['select-all', '全选', 'Select all'],
-      ['bold', '加粗', 'Bold'], ['italic', '斜体', 'Italic'], ['highlight', '高亮', 'Highlight'], ['insert:table', '插入表格', 'Insert table'], ['insert:cards', '插入 Cards', 'Insert Cards']]) {
+      ['bold', '加粗', 'Bold'], ['italic', '斜体', 'Italic'], ['highlight', '高亮', 'Highlight'],
+      ['insert:link-reference', '插入链接引用…', 'Insert link reference…'], ['insert:table', '插入表格', 'Insert table'], ['insert:cards', '插入 Cards', 'Insert Cards']]) {
       const button = document.createElement('button'); button.type = 'button'; button.textContent = text(zh, en);
       button.disabled = !editor.queryCommand(command, request.context).enabled;
       button.addEventListener('click', async () => {
         contextMenu.hidden = true;
         try {
           if (!editor.queryCommand(command, request.context).enabled) return;
+          if (command === 'insert:link-reference') { openReferenceDialog(request.context); return; }
           if (command === 'copy' || command === 'cut') {
             const value = editor.view.state.selection.ranges.map(range => editor.view.state.sliceDoc(range.from, range.to)).join('\n');
             await navigator.clipboard.writeText(value);
@@ -210,6 +233,16 @@
       });
       contextMenu.append(button);
     }
+    if (request.localLink) {
+      const reveal = document.createElement('button'); reveal.type = 'button'; reveal.dataset.noteLinkReveal = '';
+      reveal.textContent = text('在资源管理器中显示', 'Show in File Explorer');
+      reveal.onclick = () => {
+        contextMenu.hidden = true;
+        if (hidden || closing || disposed || !editor.queryCommand('select-all', request.context).enabled) return;
+        api().markdown_open_link(request.localLink, 'reveal').then(check).catch(error => showError(error.message));
+      };
+      contextMenu.append(reveal);
+    }
     contextMenu.hidden = false;
     contextMenu.style.left = Math.max(8, Math.min(request.x, innerWidth - contextMenu.offsetWidth - 8)) + 'px';
     contextMenu.style.top = Math.max(8, Math.min(request.y, innerHeight - contextMenu.offsetHeight - 8)) + 'px';
@@ -232,7 +265,7 @@
   });
   window.addEventListener('blur', () => { menu.hidden = true; contextMenu.hidden = true; });
   document.addEventListener('keydown', event => {
-    if (event.isComposing || event.keyCode === 229) return;
+    if (referenceDialog?.open || event.isComposing || event.keyCode === 229) return;
     if (event.key === 'Escape') {
       const menuWasOpen = !menu.hidden || !contextMenu.hidden; menu.hidden = true; contextMenu.hidden = true;
       if (!menuWasOpen && !dialog.isOpen && outlineOpen && !editor?.inputPending) { event.preventDefault(); setOutline(false); }
@@ -305,18 +338,18 @@
     hidden = document.hidden || document.documentElement.dataset.desktopMinimized === '1';
     editor?.setExtensionsActive(!hidden);
     settleOutline();
-    if (hidden) { externalEpoch++; sourceSequence++; sourceIntent = sourceMode; dialog.close({ instant: true, restoreFocus: false, reason: 'hidden' }); menu.hidden = true; contextMenu.hidden = true; }
+    if (hidden) { externalEpoch++; sourceSequence++; sourceIntent = sourceMode; referenceDialog?.close(); dialog.close({ instant: true, restoreFocus: false, reason: 'hidden' }); menu.hidden = true; contextMenu.hidden = true; }
     else checkExternal();
   }
   window.addEventListener('focus', checkExternal);
   document.addEventListener('visibilitychange', visibility); window.addEventListener('canvasdesktop:visibility', visibility);
   function motionChanged() { if (motion.matches) settleOutline(); }
   motion.addEventListener('change', motionChanged);
-  window.addEventListener('pagehide', () => { disposed = true; externalEpoch++; sourceSequence++; cancelOutlineClose(); motion.removeEventListener('change', motionChanged); clearTimeout(timer); clearTimeout(statsTimer); outline?.suspend(); editor?.destroy(); });
+  window.addEventListener('pagehide', () => { disposed = true; referenceDialog?.close(); externalEpoch++; sourceSequence++; cancelOutlineClose(); motion.removeEventListener('change', motionChanged); clearTimeout(timer); clearTimeout(statsTimer); outline?.suspend(); editor?.destroy(); });
   window.addEventListener('beforeunload', event => { if (dirty() && !authorizedClose) { event.preventDefault(); event.returnValue = ''; } });
   window.RelatumMarkdownWindow = { async close() {
     if (closing) return;
-    closing = true; externalEpoch++; clearTimeout(timer); menu.hidden = true;
+    closing = true; referenceDialog?.close(); externalEpoch++; clearTimeout(timer); menu.hidden = true;
     try {
       await editor?.whenInputSettled(); if (saving) await saving.catch(() => {});
       if (dirty()) {

@@ -6833,6 +6833,69 @@
     return null;
   }
 
+  function linkReferenceAllowed(state) {
+    if (state.readOnly || state.selection.ranges.length !== 1) return false;
+    const { from, to } = state.selection.main, line = state.doc.lineAt(from);
+    if (to > line.to || documentFrontmatter(state.doc)?.to > from) return false;
+    const overlaps = (start, end) => start < Math.max(from + 1, to) && end > from;
+    const guards = lineProtectedRanges(state, line.from, line.to);
+    if (guards.some(range => overlaps(range.from, range.to))
+        || scanSourceComments(state.doc, line.from, line.to, guards.filter(range => /Code/.test(range.kind)))
+          .some(range => overlaps(range.from, range.to))
+        || scanBlockSpecs(state, line.from, line.to).some(spec => spec.kind === 'math' && overlaps(spec.from, spec.to))
+        || window.MarkdownMini.mathRanges(line.text).some(range => overlaps(line.from + range.from, line.from + range.to))) return false;
+    const context = noteSyntaxContext(state);
+    if (context.definitions.some(entry => entry.from <= from && entry.to >= from)) return false;
+    const link = linkAt(state, from);
+    if (link && overlaps(link.from, link.to)) return false;
+    return !window.MarkdownMini.noteSyntax.inline(line.text, context, line.from)
+      .some(token => /^(?:link|autolink)$/.test(token.kind) && overlaps(line.from + token.from, line.from + token.to));
+  }
+
+  function mountLinkReferenceFields(dialog, editor, context, { text, internal, isCurrent, close }) {
+    const field = (label, name) => {
+      const wrapper = document.createElement('label'), input = document.createElement('input');
+      wrapper.className = 'note-modal-field';
+      input.type = 'text'; input.dataset.noteReferenceField = name; input.autocomplete = 'off';
+      wrapper.append(label, input); dialog.append(wrapper);
+      return input;
+    };
+    const address = field(text('地址或本机路径', 'Address or local path'), 'address');
+    address.spellcheck = false;
+    const display = field(text('显示文字（可选）', 'Display text (optional)'), 'display');
+    display.value = context.doc.sliceString(context.selection.main.from, context.selection.main.to).trim();
+    const error = document.createElement('p'), actions = document.createElement('footer');
+    error.className = 'note-link-reference-error'; error.hidden = true; error.setAttribute('role', 'alert');
+    actions.className = 'note-modal-actions';
+    const cancel = document.createElement('button'), insert = document.createElement('button');
+    cancel.type = insert.type = 'button';
+    cancel.textContent = text('取消', 'Cancel'); insert.textContent = text('插入', 'Insert');
+    insert.dataset.noteReferenceAction = 'insert';
+    cancel.onclick = () => close(false);
+    const submit = () => {
+      if (!isCurrent() || !editor.queryCommand('insert:link-reference', context).enabled) { close(false); return; }
+      const failure = editor.insertLinkReference(context, address.value, display.value, internal);
+      if (!failure) { close(true); editor.focus(); return; }
+      const messages = {
+        address: internal
+          ? text('请输入网页地址、本机绝对路径、笔记路径或标题锚点。', 'Enter a web address, local path, note path, or heading anchor.')
+          : text('请输入网页地址或本机绝对路径。', 'Enter a web address or an absolute local path.'),
+        definition: text('请先闭合文末的代码、公式或其他未结束的块。', 'Close the unfinished block at the end of the document first.'),
+        selection: text('无法在当前位置插入链接引用。', 'A link reference cannot be inserted at this position.'),
+      };
+      error.textContent = messages[failure]; error.hidden = false;
+      if (failure === 'address') { address.setAttribute('aria-invalid', 'true'); address.focus(); }
+    };
+    insert.onclick = submit;
+    for (const input of [address, display]) input.addEventListener('keydown', event => {
+      if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229 || event.ctrlKey || event.metaKey || event.altKey) return;
+      event.preventDefault(); submit();
+    });
+    address.addEventListener('input', () => { address.removeAttribute('aria-invalid'); error.hidden = true; });
+    actions.append(cancel, insert); dialog.append(error, actions);
+    return address;
+  }
+
   function create(host, options) {
     if (host && !host.nodeType && !options) { options = host; host = options.host; }
     options = options || {};
@@ -8329,9 +8392,11 @@
               view.dispatch({ selection: EditorSelection.cursor(position) });
             }
             const rect = view.coordsAtPos(view.state.selection.main.head);
+            const link = !image && linkAt(view.state, position);
             safeOptions.onContextMenu({ x: keyboard && rect ? rect.left : event.clientX,
               y: keyboard && rect ? rect.bottom : event.clientY, context: commandContext(), keyboard,
               headingPosition: view.state.doc.lineAt(position).from,
+              localLink: link?.kind === 'url' && window.MarkdownMini.isLocalFileUrl(link.target) ? link.target : null,
               image: image && !isRemoteTarget(image.parsed.target) ? { target: image.parsed.target, syntax: image.parsed.syntax } : null });
             return true;
           },
@@ -9211,6 +9276,7 @@
             || span.from === range.from && span.to === range.to))) };
       }
       if (name === 'copy' || name === 'cut') return { enabled: view.state.selection.ranges.some((range) => !range.empty), checked: false };
+      if (name === 'insert:link-reference') return { enabled: linkReferenceAllowed(view.state), checked: false };
       if (name === 'insert:canvas' && !canvasEnabled()) return { enabled: false, checked: false };
       if (name === 'insert:database') return { enabled: !!options.database && !view.state.readOnly && view.state.selection.ranges.length === 1, checked: false };
       if (name === 'insert:html-embed') return { enabled: !!options.htmlEmbed?.native() && !view.state.readOnly && view.state.selection.ranges.length === 1, checked: false };
@@ -9236,6 +9302,21 @@
         return { enabled: !protectedParagraph(view.state, lines), checked: meaningful.length > 0 && meaningful.every(matches) };
       }
       return { enabled: true, checked: false };
+    }
+    function insertLinkReference(context, address, display, internal) {
+      if (!queryCommand('insert:link-reference', context).enabled) return 'selection';
+      const state = view.state, { from, to } = state.selection.main, end = state.doc.length;
+      const { link, definition, error } = window.MarkdownMini.noteSyntax.referenceEdit(state.doc.toString(), from, to, address, display, internal);
+      if (error) return error;
+      const changes = to === end ? { from, to, insert: link + definition }
+        : [{ from, to, insert: link }, { from: end, insert: definition }];
+      const transaction = state.update({ changes, selection: EditorSelection.cursor(from + link.length),
+        userEvent: 'input.link-reference', scrollIntoView: true, annotations: CM.isolateHistory.of('full') });
+      const definitionFrom = end - (to - from) + link.length + definition.indexOf('[');
+      const definitionNode = markdownLanguage.parser.parse(transaction.newDoc.toString()).resolveInner(definitionFrom, 1);
+      if (definitionNode.name !== 'LinkReference' && definitionNode.parent?.name !== 'LinkReference') return 'definition';
+      view.dispatch(transaction);
+      return '';
     }
     function executeCommand(name, context, text, html) {
       if (!queryCommand(name, context).enabled) return false;
@@ -9468,7 +9549,7 @@
       },
       rewriteCanvasHistory,
       whenInputSettled, createImageInsertion, imageTextTarget, imageTextRenderedLines, exportImageTextPng,
-      commandContext, queryCommand, executeCommand, applyMediaRemoval,
+      commandContext, queryCommand, executeCommand, insertLinkReference, applyMediaRemoval,
       get inputPending() { return inputPending(); },
       focus() { if (mediaController?.active()) mediaController.active().input.focus(); else view.focus(); },
       destroy() {
@@ -9537,6 +9618,7 @@
     richBlockEditPosition,
   };
   window.RelatumNoteLiveEditor = { create, renderMarkdown, typesetMath };
+  window.RelatumNoteLiveEditor.mountLinkReferenceFields = mountLinkReferenceFields;
   Object.assign(window.RelatumNoteLiveEditor, { loadNoteMermaid, hasDatabaseBlock, databaseIds, isDatabaseAttachmentFile,
     quizFence, renderFence: noteFence, attachCards: attachNoteCards, attachQuiz: attachNoteQuiz,
     remapQuiz(source, destination) { quizSession?.remap(source, destination); } });

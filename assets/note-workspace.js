@@ -2414,13 +2414,20 @@
     }
   }
 
+  async function openAbsoluteNoteLink(target, action = 'open') {
+    if (!state.current) return false;
+    try {
+      const body = { kind: 'note-file-url', note: state.current.path, target };
+      if (action !== 'open') body.action = action;
+      await post('/api/open-external', body);
+      return true;
+    } catch (error) { showToast(error.message || tr('externalOpenFailed'), 'error'); return false; }
+  }
+
   async function openMarkdownTarget(rawTarget) {
     const target = normalizedLinkTarget(rawTarget);
     if (!target || !state.current) return false;
-    if (/^file:/i.test(target)) {
-      try { await post('/api/open-external', { kind: 'note-file-url', note: state.current.path, target }); return true; }
-      catch (error) { showToast(error.message || tr('externalOpenFailed'), 'error'); return false; }
-    }
+    if (/^file:/i.test(target)) return openAbsoluteNoteLink(target);
     if (/^(?:https?:|mailto:)/i.test(target)) {
       try { await post('/api/open-external', { kind: 'url', target }); return true; }
       catch (error) { showToast(error.message || tr('externalOpenFailed'), 'error'); return false; }
@@ -2767,6 +2774,16 @@
     if (readingHost) {
       readingHost.addEventListener('contextmenu', (event) => {
         if (event.target.closest('.note-section-reference')) return;
+        const localLink = event.target.closest('a[data-href]')?.dataset.href;
+        if (window.MarkdownMini.isLocalFileUrl(localLink) && state.active && state.current && state.viewMode === 'reading') {
+          event.preventDefault(); event.stopPropagation();
+          if (contextOpen) { closeContextMenu(); return; }
+          const keyboard = event.clientX === 0 && event.clientY === 0;
+          const rect = keyboard && event.target.getBoundingClientRect();
+          showContext([localLinkRevealButton(localLink)], keyboard ? rect.left : event.clientX, keyboard ? rect.bottom : event.clientY, 'local-link');
+          if (keyboard) menuButtons(contextMenu)[0]?.focus({ preventScroll: true });
+          return;
+        }
         const heading = event.target.closest('[data-note-heading-from]');
         if (heading) { showHeadingMenu(event, Number(heading.dataset.noteHeadingFrom)); return; }
         const image = event.target.closest('.md-local-image')?.querySelector('[data-note-image]');
@@ -5583,6 +5600,7 @@
     bullet: ['无序列表', 'Bulleted list'], ordered: ['有序列表', 'Numbered list'], task: ['任务列表', 'Task list'],
     body: ['正文', 'Normal text'], quote: ['引用', 'Quote'], table: ['表格', 'Table'], callout: ['标注', 'Callout'],
     rule: ['分隔线', 'Horizontal rule'], 'code-block': ['代码块', 'Code block'], math: ['数学块', 'Math block'],
+    'link-reference': ['链接引用…', 'Link reference…'],
     canvas: ['画布', 'Canvas'], cards: ['Cards', 'Cards'], database: ['数据库', 'Database'], 'html-embed': ['HTML', 'HTML'], 'pdf-embed': ['PDF', 'PDF'],
     cut: ['剪切', 'Cut'], copy: ['复制', 'Copy'], paste: ['粘贴', 'Paste'], 'paste-plain': ['以纯文本形式粘贴', 'Paste as plain text'],
     'select-all': ['全选', 'Select all'], paragraph: ['段落设置', 'Paragraph'], insert: ['插入', 'Insert'],
@@ -6324,6 +6342,17 @@
   async function runBodyCommand(name) {
     const context = bodyMenuContext;
     if (!context || !liveEditor || !liveEditor.queryCommand(name, context).enabled || contextMenu.getAttribute('aria-busy') === 'true') return;
+    if (name === 'insert:link-reference') {
+      const editor = liveEditor, mode = state.viewMode;
+      const isCurrent = () => editor === liveEditor && state.viewMode === mode && noteWorkspaceVisible();
+      const text = (zh, en) => language() === 'en' ? en : zh;
+      closeContextMenu({ instant: true });
+      await promptNoteModal(text('插入链接引用', 'Insert link reference'), null, (dialog, finish) =>
+        window.RelatumNoteLiveEditor.mountLinkReferenceFields(dialog, editor, context, {
+          text, internal: true, isCurrent, close: inserted => finish(null, !inserted),
+        }), { isCurrent });
+      return;
+    }
     contextMenu.setAttribute('aria-busy', 'true');
     try {
       if (name === 'insert:canvas') {
@@ -6423,7 +6452,7 @@
     const paragraph = parent.dataset.noteSubmenu === 'paragraph';
     const highlight = parent.dataset.noteSubmenu === 'highlight-color';
     const commands = paragraph ? ['bullet', 'ordered', 'task', 'heading-1', 'heading-2', 'heading-3', 'heading-4', 'heading-5', 'heading-6', 'body', 'quote']
-      : ['table', 'database', 'callout', 'cards', 'rule', 'code-block', 'math'];
+      : ['link-reference', 'table', 'database', 'callout', 'cards', 'rule', 'code-block', 'math'];
     if (!paragraph && !highlight && canvasEnabled()) commands.splice(commands.indexOf('cards'), 0, 'canvas');
     if (!paragraph && !highlight && noteHtmlHost.native()) commands.splice(commands.indexOf('rule'), 0, 'html-embed');
     if (!paragraph && !highlight) commands.splice(commands.indexOf('rule'), 0, 'pdf-embed');
@@ -6468,8 +6497,24 @@
       }
       items.push(separator(), imageRevealButton(payload.image, payload.context), separator(), mediaRecycleButton(payload.image, payload.context));
     }
+    if (payload.localLink) items.push(separator(), localLinkRevealButton(payload.localLink, payload.context));
     showContext(items, payload.x, payload.y, 'body'); fitBodyMenu(contextMenu, payload.x, payload.y);
     if (payload.keyboard) menuButtons(contextMenu)[0]?.focus({ preventScroll: true });
+  }
+  function localLinkRevealButton(target, context) {
+    const owner = state.current, path = owner.path, mode = state.viewMode;
+    const readingEpoch = readingHost?.dataset.noteReadingEpoch;
+    const label = language() === 'en' ? 'Show in File Explorer' : '在资源管理器中显示';
+    const button = contextButton(label, () => {
+      if (!noteWorkspaceVisible() || state.current !== owner || owner.path !== path || state.viewMode !== mode
+          || (context ? !liveEditor?.queryCommand('select-all', context).enabled
+            : readingHost?.dataset.noteReadingEpoch !== readingEpoch)) return;
+      openAbsoluteNoteLink(target, 'reveal');
+    });
+    button.dataset.noteLinkReveal = '';
+    button.setAttribute('role', 'menuitem');
+    button.addEventListener('pointerenter', () => closeBodySubmenu());
+    return button;
   }
   function imageRevealButton(image, context) {
     const documentState = state.current, path = documentState.path;

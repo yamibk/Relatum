@@ -201,13 +201,15 @@ def run(shell, path=None):
         def markdown_image(self, name, encoded):
             return result(lambda: {'source': document.upload_image(name, encoded)})
 
-        def markdown_open_link(self, target):
+        def markdown_open_link(self, target, action='open'):
             def operate():
                 parsed = urllib.parse.urlsplit(str(target))
-                if parsed.scheme.lower() in ('http', 'https', 'mailto'):
+                if parsed.scheme.lower() == 'file':
+                    app.open_note_file_url(target, action)
+                elif action != 'open':
+                    raise MarkdownFileError('仅支持在资源管理器中定位本机链接。')
+                elif parsed.scheme.lower() in ('http', 'https', 'mailto'):
                     os.startfile(str(target))
-                elif parsed.scheme.lower() == 'file':
-                    app.open_note_file_url(target)
                 elif not parsed.scheme and document.path:
                     raw = urllib.parse.unquote(parsed.path)
                     if raw.startswith('#') or not raw:

@@ -30,7 +30,7 @@ Relatum 是一个离线优先的本地学习与知识组织工具：
 - 删除画布应走回收站逻辑：画布文件和同名 `.assets` 目录一起移动。
 - 保存 JSON / 文本时沿用后端已有的原子写入：在目标同目录写短名、进程/线程唯一的临时文件，再 `os.replace`；不要改回固定 `.tmp`，也不要给频繁自动保存额外加同步 `fsync`。
 - 原子文本写入必须用 `newline=""` 保留传入换行；`app.py` 与 `notes_library.py` 的默认写入器保持一致。笔记修订号按 UTF-8 字节计算，不能让 Windows 自动将 LF 扩成 CRLF，否则后台同步会把自身保存误判为外部修改，重建编辑器并关闭图片文字工具栏。
-- 打开外部文件、恢复、重命名、导入、导出都必须尊重路径授权。画布文件接口只允许 `canvases/`、回收站、最近列表里的路径、以及命令行 `--allow-dir` 传入的目录。笔记主动激活的本机 `file:///` 链接使用单个普通文件授权，行为与验证见源码地图；不扩大画布或笔记相对路径接口的目录权限。
+- 打开外部文件、恢复、重命名、导入、导出都必须尊重路径授权。画布文件接口只允许 `canvases/`、回收站、最近列表里的路径、以及命令行 `--allow-dir` 传入的目录。笔记主动激活的本机 `file:///` 链接只授权本次打开或定位单个目标，画布和笔记相对路径接口继续使用各自的目录授权。
 - `open-external` 有危险扩展黑名单，不能为了“方便打开”绕开它。
 
 ### 零依赖和离线优先
@@ -404,7 +404,9 @@ Claude 与 Apple 的关系图谱在 `assets/note-theme.css` 中沿用单层主�
 
 笔记普通粘贴由 `assets/markdown.js` 的 `MarkdownMini.pastedLinkMarkdown(text,html,getContext?,inlineOnly?)` 共用于工作区及独立 Markdown 窗口：纯文本为单个 HTTP(S) 或本机 `file:///` 地址且与剪贴板单个 HTML 链接目标一致时，生成经过 Markdown 转义的 `[网页标题](地址)`；缺少标题或不匹配时保留原地址，不联网或读取目标文件获取标题。标题中的括号、星号和反引号按字面展示。工作区 `clipboardLinkMarkdown` 先沿用公式规范化再调用共用转换；独立窗口仅接入链接转换。实时预览、源码、备用编辑器的键盘粘贴与正文右键粘贴共用转换，右键纯文本粘贴和 `Ctrl/Cmd+Shift+V` 保留原文字，代码、注释、公式和既有链接目标内不转换标题；图片上传链不变。标题写入 Markdown，没有新增偏好或数据迁移。
 
-笔记专用语法支持裸 `file:///C:/…`、尖括号、普通 Markdown 及引用式本机文件链接。普通与引用式链接的目标还可写成 `C:/…`，含空格时用尖括号包住目标。`assets/markdown.js` 按路径段编码中文、空格、井号及百分号，生成用于打开的 `file:///` 地址，保留原 Markdown。无标题地址保持原文，沿用现有链接样式，实时预览/源码 Ctrl（或 Cmd）＋单击、工作区阅读模式单击后用系统默认程序直接打开，不弹确认或持久化文件夹授权。工作区 `openMarkdownTarget` 调用 `/api/open-external` 的 `note-file-url`，先检查 notes 权限及来源笔记；独立窗口 `markdown_open_link` 共用 `app.py` 的 `resolve_note_file_url/open_note_file_url`，未保存文档也可打开绝对文件链接且不创建笔记库。打开入口接收 Windows 本机盘符 URL，空主机名及 localhost 有效，路径只解码一次；拒绝远程主机、网络共享、设备名称、备用数据流和尾部点/空格别名。原始路径及规范化后的目标均检查危险扩展名，解析后的目标须为本机普通文件；存在性及后缀检查不包含 URL 查询/片段，调起支持它们的查看器时保留。代码、注释、前言和公式中的地址不作为可激活链接，图片沿用原素材授权。实现与验收边界见 `docs/note-file-links-2026-11-08.md`。
+笔记工作区的正文右键「插入 → 链接引用」与独立 Markdown 窗口的同名命令复用 `assets/note-live-editor.js` 和 `MarkdownMini.noteSyntax.referenceEdit`。使用单行选区或输入的显示文字，在正文写入 `[文字][ref-N]`，在末尾独立段落写入定义，两处合成一次撤销。工作区支持网页、本机绝对路径、库内相对 `.md` 路径及标题锚点，独立窗口支持网页和本机绝对路径。可粘贴资源管理器复制的带引号路径。路径逐段编码，已有百分号编码按 URL 语义处理，裸盘符路径中的百分号按字面编码。读取时支持裸 `file:///` 地址、尖括号、行内和引用式链接，定义在阅读模式隐藏。
+
+实时预览和源码用 Ctrl/Cmd＋单击打开链接，工作区阅读模式用单击。本机目录在资源管理器中打开，普通文件交给默认应用。右键「在资源管理器中显示」定位并选中文件，目录直接打开。工作区调用 `/api/open-external` 的 `note-file-url` 并校验 notes 权限和来源笔记，独立窗口调用 `markdown_open_link`。两者复用 `app.py` 的 `resolve_note_file_url/open_note_file_url`，激活时检查单个本机路径、危险扩展和重定向，路径只解码一次。普通文件打开保留 URL 查询和片段。代码、注释、前言和公式中的本机地址保持字面内容，图片沿用原素材授权。实现与验收见 `docs/note-file-links-2026-11-08.md`。
 
 该入口同时调用 `MarkdownMini.normalizePastedMath(text,getContext?,inlineOnly?)`，仅将新粘贴内容中闭合、非空、恰好双反斜杠的 `\\(...\\)` / `\\[...\\]` 恢复为单反斜杠公式；行内 4KiB、块 32KiB，嵌套、混合及未闭合边界不猜测。字面量扫描将完整候选公式视为整体，公式内的比较符、文字及 TeX 内容不触发 HTML/链接等保护；真实 HTML 必须具有完整标签与属性边界，带引号属性内的 `>` 不结束标签，避免 `<a` 吞掉后续公式。仅在这些公式内部恢复双反斜杠薄空格、复制转义的 `\<` 比较符，以及数学项后带完整花括号分组的 `\_` 下标（含原 `\underbrace{…}\_{…}` 标注和 `u\_{\text{new}}`）；普通 TeX 换行、文字与 verb 内容、注释、其他合法转义和标准公式保持原样。惰性 `getContext()` 提供插入前后正文，代码、注释、前言、链接目标及位于这些区域内的粘贴不转换，旧正文只作上下文、不重写，不对已保存笔记新增显示兼容。表格单格与 TSV 粘贴复用该入口并使用行内语法；各入口的纯文本粘贴保留原字符。CodeMirror 多选区分别判断上下文，键盘与右键均使用规范化文档长度定位光标，兼容 Windows CRLF；备用 textarea 优先原生插入以保留一次撤销。无新配置、后端接口、依赖或迁移，不主动加载 MathJax。`node tests/note-clipboard-regression.js`、`node tests/note-clipboard-browser.js` 使用真实系统剪贴板、离线 MathJax 及一次性笔记库验证样本、隔离规则、源码/实时/阅读、表格、备用编辑器、单次撤销/重做和保存重开；浏览器沿用三个宿主环境变量，截图与临时数据不进入真实笔记库，发布版 WebView2 仍需独立人工验收。比较符与分组下标修正仅补充回归源码，按用户要求未运行验证或打包。
 
@@ -775,7 +777,7 @@ Cards 快捷键 `cards` 使用 `Mod-f`，通过 `insert:cards-template` 插入�
 - 画布文件：`/api/new`、`/api/open`、`/api/pick`、`/api/save`、`/api/remove`、`/api/rename`、`/api/clean-assets`
 - 分组/收藏/排序与画布库维护：`/api/group-create`、`/api/group-rename`、`/api/group-delete`、`/api/file-set-group`、`/api/favorite-toggle`、`/api/groups-reorder`、`/api/reorder-files`、`/api/file-stats`、`/api/recent-sync`
 - 回收站：`/api/trash`、`/api/trash-list`、`/api/trash-empty`、`/api/restore`
-- 文件系统交互：`/api/reveal`、`/api/open-external`、`/api/open-attachment`。`open-external` 新增 `{kind:'note-file-url',note:来源库内笔记路径,target:本机file地址}`，成功返回 `{ok:true}`；错误沿用 HTTP 状态及 `{error,code}`，仅显式激活单个文件，不增加任意磁盘文件读取接口。
+- 文件系统交互：`/api/reveal`、`/api/open-external`、`/api/open-attachment`。`open-external` 的 `{kind:'note-file-url',note,target,action?}` 用于显式打开或定位单个本机目标，`action` 为 `open`（缺省）或 `reveal`。成功返回 `{ok:true}`，错误沿用 HTTP 状态及 `{error,code}`。
 - 导入导出：`/api/export-markdown`、`/api/export-png`、`/api/import-markdown`、`/api/import-canvas`（起步页拖入内容导入）、`/api/import-canvas-file`（原生单画布复制导入）、`/api/import-canvas-folder`（原生严格文件夹导入）、`/api/canvas-import-assets`（编辑器内部内容导入的受管素材复制）
 - 背景/图片/附件：`/api/pick-background-image`、`/api/upload-background-image`、`/api/import-canvas-image`、`/api/upload-canvas-image`、`/api/upload-canvas-attachment`
 - 批注与视口：`/api/save-canvas-annotation`、`/api/save-node-annotations`、`/api/background-preference`、`/api/viewport`
