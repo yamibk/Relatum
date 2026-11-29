@@ -541,6 +541,11 @@ class DesktopBridge:
             return {"status": "error", "code": "unavailable"}
         return self._note_pdf.export(self._window, path, value, language)
 
+    def save_note_pdf_attachment(self, path, identity, source, version, mode, revision, language) -> dict:
+        if self._note_pdf is None or self._window is None or sys.platform != 'win32':
+            return {"status": "error", "code": "unavailable"}
+        return self._note_pdf.save_attachment(self._window, path, identity, source, version, mode, revision, language)
+
     def note_html(self, action, path=None, identity=None, interactive=False) -> dict:
         from notes_library import MAX_NOTE_HTML_BYTES, NotesError
 

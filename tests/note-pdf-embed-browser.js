@@ -16,6 +16,7 @@ const native = args.includes('--webview2');
 const notesOnly = args.includes('--notes-only');
 const navigationOnly = args.includes('--navigation-memory');
 const databaseOnly = args.includes('--database-attachment');
+const saveOnly = args.includes('--save-attachment');
 const repo = path.join(__dirname, '..');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'relatum-note-pdf-embed-'));
 const notes = path.join(root, 'notes');
@@ -26,11 +27,12 @@ const plainId = '30000000-0000-4000-8000-000000000000';
 const annotatedOrphan = '40000000-0000-4000-8000-000000000000';
 const referencedLater = '50000000-0000-4000-8000-000000000000';
 const cleanupRoot = path.join(notes, 'Cleanup.assets', 'pdf');
+const saveFiles = [];
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 const pageCount = 120;
 
-function makePdf(withOutline = true) {
+function makePdf(withOutline = true, withLink = false) {
   const itemIds = Array.from({ length: pageCount }, (_, index) => 6 + 2 * index);
   const objects = [
     '<< /Type /Catalog /Pages 2 0 R' + (withOutline ? ' /Outlines 4 0 R' : '') + ' >>',
@@ -46,9 +48,11 @@ function makePdf(withOutline = true) {
     const rotated = index === 3 ? ' /CropBox [40 20 690 365] /Rotate 90' : '';
     if (rotated) content += 'BT /F 18 Tf 50 140 Td (alpha) Tj /F 11 Tf 42 6 Td (2) Tj '
       + '/F 18 Tf 9 -6 Td (omega) Tj -51 -16 Td (second row) Tj ET\n';
-    objects.push('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ' + size + ']' + rotated + ' /Resources << /Font << /F 3 0 R >> >> /Contents ' + (id + 1) + ' 0 R >>');
+    const link = withLink && index === 3 ? ' /Annots [' + (6 + 2 * pageCount) + ' 0 R]' : '';
+    objects.push('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ' + size + ']' + rotated + link + ' /Resources << /Font << /F 3 0 R >> >> /Contents ' + (id + 1) + ' 0 R >>');
     objects.push('<< /Length ' + content.length + ' >>\nstream\n' + content + 'endstream');
   });
+  if (withLink) objects.push('<< /Type /Annot /Subtype /Link /Rect [61 64 190 86] /Border [0 0 0] /Dest [20 0 R /Fit] >>');
   let pdf = '%PDF-1.7\n' + ('%' + ' '.repeat(4095) + '\n').repeat(48);
   const offsets = objects.map((object, index) => {
     const offset = pdf.length;
@@ -88,7 +92,24 @@ async function waitFor(check, description = 'the test host') {
   fs.writeFileSync(path.join(notes, 'Plain.md'), '```pdf-embed ' + plainId + '\n```\n');
   const plainDirectory = path.join(notes, 'Plain.assets', 'pdf', plainId);
   fs.mkdirSync(plainDirectory, { recursive: true });
-  fs.writeFileSync(path.join(plainDirectory, plainFilename), makePdf(false));
+  const plainPdf = makePdf(saveOnly, saveOnly);
+  const plainPath = path.join(plainDirectory, plainFilename);
+  fs.writeFileSync(plainPath, plainPdf);
+  if (saveOnly && !databaseOnly) {
+    const quad = [[68, 82], [180, 82], [180, 64], [68, 64]];
+    const marks = [
+      { kind: 'highlight', color: '#ffb600', quads: [quad], text: 'Circuit page 4' },
+      { kind: 'underline', color: '#8d3387', quads: [quad], text: 'Circuit page 4' },
+      { kind: 'pen', color: '#0b6989', points: [[130, 220, .5], [150, 240, .8], [170, 220, .5]], width: 6 },
+      { kind: 'highlighter', color: '#38a450', points: [[230, 220, .5], [270, 220, .5]], width: 10 },
+      { kind: 'box', color: '#d04448', quad: [[330, 240], [370, 240], [370, 210], [330, 210]] },
+      { kind: 'note', color: '#ffd360', point: [430, 220], text: '旧便签' },
+    ];
+    fs.writeFileSync(path.join(plainDirectory, 'annotations.json'), JSON.stringify({
+      version: 1, pdfHash: 'sha256:' + createHash('sha256').update(plainPdf).digest('hex'),
+      annotations: marks.map(mark => ({ id: randomUUID(), page: 4, ...mark })),
+    }));
+  }
   if (native) {
     fs.writeFileSync(path.join(notes, 'Cleanup.md'), 'Cleanup fixture\n');
     for (const [identity, name] of [[annotatedOrphan, 'Marked.pdf'], [referencedLater, 'Plain.pdf']]) {
@@ -120,9 +141,21 @@ async function waitFor(check, description = 'the test host') {
   const python = process.env[native ? 'RELATUM_WEBVIEW_PYTHON' : 'RELATUM_PYTHON'] || 'python';
   const recycled = path.join(root, 'recycled');
   fs.mkdirSync(recycled);
+  const downloads = path.join(root, 'downloads');
+  fs.mkdirSync(downloads);
+  const saveDialog = saveOnly
+    ? 'import json, note_database, webview.window\n'
+      + 'root = Path(os.environ["RELATUM_DATA_ROOT"])\n'
+      + 'note_database._downloads_directory = lambda: root / "downloads"\n'
+      + 'def choose_save(self, *args, **kwargs):\n'
+      + '    (root / "last-dialog.json").write_text(json.dumps(kwargs))\n'
+      + '    return json.loads((root / "save-selection.json").read_text())\n'
+      + 'webview.window.Window.create_file_dialog = choose_save\n'
+    : '';
   const command = native
     ? ['-B', '-c', 'import app, desktop, os, sys; from pathlib import Path; '
-      + 'app._move_paths_to_recycle_bin = lambda paths: [file.rename(Path(os.environ["RELATUM_DATA_ROOT"]) / "recycled" / file.name) for file in paths]; '
+      + 'app._move_paths_to_recycle_bin = lambda paths: [file.rename(Path(os.environ["RELATUM_DATA_ROOT"]) / "recycled" / file.name) for file in paths]\n'
+      + saveDialog
       + 'sys.argv[0] = "desktop.py"; sys.exit(desktop.main())']
     : ['-B', 'app.py', '--no-browser', '--port', String(port)];
   if (notesOnly) command.push('--launch-profile', JSON.stringify({
@@ -195,6 +228,130 @@ async function waitFor(check, description = 'the test host') {
     const openPlain = () => page.locator('[data-pdf-embed-id="' + plainId + '"]:visible')
       .getByRole('button', { name: 'Open in new tab' }).click();
     const waitForPdfTools = () => panel.locator('button[aria-controls="note-pdf-navigation"]:enabled').waitFor();
+    async function checkSaving(source, bytes, pageIndex, subtypes, stickyText) {
+      const save = panel.getByRole('combobox', { name: 'Save', exact: true });
+      if (!native) {
+        assert.equal(await save.count(), 0, 'native Save is absent in the local browser');
+        return;
+      }
+      await save.waitFor();
+      const toolbar = panel.getByRole('toolbar', { name: 'PDF reading tools' });
+      assert.deepEqual(await toolbar.locator('.note-pdf-tool-group').last().locator('button').evaluateAll(
+        buttons => buttons.map(button => button.getAttribute('aria-label'))), ['Annotate', 'Save', 'Find']);
+      await save.press('ArrowDown');
+      await page.getByRole('option', { name: 'Save original' }).waitFor();
+      await save.press('Escape');
+      assert.equal(await save.getAttribute('aria-expanded'), 'false');
+      assert(await save.evaluate(node => document.activeElement === node));
+      if (!databaseOnly) {
+        const size = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
+        await page.setViewportSize({ width: 460, height: 750 });
+        await page.waitForFunction(() => {
+          const toolbar = document.querySelector('.note-pdf-toolbar');
+          const [, center, actions] = [...toolbar.children].map(child => child.getBoundingClientRect());
+          return actions.bottom <= center.top && actions.right <= toolbar.getBoundingClientRect().right;
+        });
+        await save.click();
+        assert(await page.getByRole('option', { name: 'Save PDF with annotations' }).isVisible());
+        await save.press('Escape');
+        await page.setViewportSize(size);
+      }
+
+      const destination = process.env.RELATUM_PDF_SAVE_FOLDER || root;
+      const original = path.join(destination, path.basename(root) + '-original.pdf');
+      const annotated = path.join(destination, path.basename(root) + '-annotated.pdf');
+      saveFiles.push(original, annotated);
+      const toast = page.locator('[data-role="note-toast"]');
+      async function choose(option, target) {
+        fs.writeFileSync(path.join(root, 'save-selection.json'), JSON.stringify(target ? [target] : null));
+        await save.click();
+        await page.getByRole('option', { name: option, exact: true }).click();
+        await page.waitForFunction(() => document.querySelector('.note-pdf-save-button')?.getAttribute('aria-busy') === 'false');
+      }
+      await choose('Save original', null);
+      assert(!fs.existsSync(original));
+      await choose('Save original', source);
+      assert.match(await toast.textContent(), /keep the library original/);
+      await choose('Save original', path.join(root, 'missing', 'output.pdf'));
+      assert.match(await toast.textContent(), /available folder/);
+      fs.writeFileSync(original, 'previous PDF');
+      await choose('Save original', original);
+      assert.deepEqual(fs.readFileSync(original), bytes);
+      const originalDialog = JSON.parse(fs.readFileSync(path.join(root, 'last-dialog.json'), 'utf8'));
+      assert.equal(originalDialog.directory, downloads);
+      assert.equal(originalDialog.save_filename, path.basename(source));
+
+      if (stickyText) {
+        await pageNumber.fill(String(pageIndex));
+        await pageNumber.press('Enter');
+        await panel.getByRole('button', { name: 'Annotate', exact: true }).click();
+        await panel.locator('.note-pdf-sticky-pin').first().click();
+        await panel.getByRole('textbox', { name: 'Sticky note text' }).fill(stickyText);
+      }
+      await choose('Save PDF with annotations', annotated);
+      const saved = fs.readFileSync(annotated);
+      assert.deepEqual(saved.subarray(0, bytes.length), bytes);
+      assert.deepEqual(fs.readFileSync(source), bytes);
+      const annotatedDialog = JSON.parse(fs.readFileSync(path.join(root, 'last-dialog.json'), 'utf8'));
+      assert.equal(annotatedDialog.save_filename, path.parse(source).name + ' (annotated).pdf');
+
+      // Read and paint the exported bytes independently of Relatum's annotation layer.
+      const inspect = await page.evaluate(async ({ before, after, pageIndex }) => {
+        async function render(encoded) {
+          const data = Uint8Array.from(atob(encoded), char => char.charCodeAt(0));
+          const task = window.pdfjsLib.getDocument({ data, isEvalSupported: false,
+            standardFontDataUrl: new URL('vendor/pdfjs/standard_fonts/', document.baseURI).href });
+          try {
+            const doc = await task.promise;
+            const pdfPage = await doc.getPage(pageIndex);
+            const viewport = pdfPage.getViewport({ scale: 1 });
+            const canvas = document.createElement('canvas');
+            canvas.width = viewport.width; canvas.height = viewport.height;
+            const ctx = canvas.getContext('2d');
+            await pdfPage.render({ canvasContext: ctx, viewport }).promise;
+            const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+            const marks = await pdfPage.getAnnotations();
+            const outline = await doc.getOutline();
+            const text = (await pdfPage.getTextContent()).items.map(item => item.str).join(' ');
+            return { pixels, viewport, marks, title: outline?.[0]?.title, text, rotation: pdfPage.rotate, pages: doc.numPages };
+          } finally { await task.destroy(); }
+        }
+        const original = await render(before), exported = await render(after);
+        const { viewport, pixels } = exported;
+        const changes = exported.marks.filter(mark => mark.subtype !== 'Link').map(mark => {
+          const [left, bottom, right, top] = viewport.convertToViewportRectangle(mark.rect);
+          let pixelsChanged = 0;
+          for (let y = Math.max(0, Math.floor(Math.min(bottom, top))); y < Math.min(viewport.height, Math.ceil(Math.max(bottom, top))); y++) {
+            for (let x = Math.max(0, Math.floor(Math.min(left, right))); x < Math.min(viewport.width, Math.ceil(Math.max(left, right))); x++) {
+              const i = (y * viewport.width + x) * 4;
+              if (pixels[i] !== original.pixels[i] || pixels[i + 1] !== original.pixels[i + 1] || pixels[i + 2] !== original.pixels[i + 2]) pixelsChanged++;
+            }
+          }
+          return { subtype: mark.subtype, contents: mark.contentsObj?.str, pixelsChanged };
+        });
+        const links = result => result.marks.filter(mark => mark.subtype === 'Link').map(mark => mark.dest);
+        return { changes, text: exported.text, rotation: exported.rotation, title: exported.title, pages: exported.pages,
+          originalLinks: links(original), exportedLinks: links(exported) };
+      }, { before: bytes.toString('base64'), after: saved.toString('base64'), pageIndex });
+      assert.equal(inspect.pages, pageCount);
+      assert.equal(inspect.title, 'Lab experiments');
+      assert.match(inspect.text, new RegExp('Circuit page ' + pageIndex));
+      assert.equal(inspect.rotation, pageIndex === 4 ? 90 : 0);
+      assert.deepEqual(inspect.exportedLinks, inspect.originalLinks);
+      if (pageIndex === 4) assert.equal(inspect.exportedLinks.length, 1);
+      assert.deepEqual(inspect.changes.map(mark => mark.subtype), subtypes);
+      assert.ok(inspect.changes.every(mark => mark.pixelsChanged > 5), JSON.stringify(inspect));
+      if (stickyText) assert.equal(inspect.changes.find(mark => mark.subtype === 'Text').contents, stickyText);
+    }
+
+    if (saveOnly && !databaseOnly) {
+      assert.equal(await open('Plain.md'), true);
+      await openPlain();
+      await waitForPdfTools();
+      await checkSaving(plainPath, plainPdf, 4, ['Highlight', 'Underline', 'Ink', 'Ink', 'Polygon', 'Text'], '导出前刚输入的中文便签');
+      console.log('Embedded PDF save passed (' + (native ? 'WebView2' : 'Edge') + ')');
+      return;
+    }
     if (databaseOnly) {
       const note = 'Database.md', movedNote = 'Moved database.md', name = 'Shared reading.PDF';
       const api = new URL(page.url()).origin;
@@ -269,6 +426,11 @@ async function waitFor(check, description = 'the test host') {
       const sidecar = path.join(sourceDir, 'annotations.json');
       await waitFor(() => fs.existsSync(sidecar) && JSON.parse(fs.readFileSync(sidecar)).annotations.some(mark => mark.kind === 'pen'));
       assert.deepEqual(fs.readFileSync(path.join(sourceDir, name)), pdf);
+      if (saveOnly) {
+        await checkSaving(path.join(sourceDir, name), pdf, 1, ['Ink']);
+        console.log('Database PDF save passed (' + (native ? 'WebView2' : 'Edge') + ')');
+        return;
+      }
       assert.equal(await open(note), true);
       assert.equal(await stage.count(), 0, 'switching to the note releases the reader');
       await cell(name).last().press('Control+Enter');
@@ -1059,6 +1221,7 @@ async function waitFor(check, description = 'the test host') {
       await Promise.race([exited, delay(2500)]);
     }
     await browser?.close().catch(() => {});
+    for (const filename of saveFiles) fs.rmSync(filename, { force: true });
     if (host.exitCode === null) {
       host.kill();
       await Promise.race([exited, delay(2000)]);

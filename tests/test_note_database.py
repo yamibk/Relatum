@@ -3,6 +3,7 @@
 import base64
 import io
 import json
+import os
 import shutil
 import sqlite3
 import tempfile
@@ -789,6 +790,65 @@ class NoteDatabaseTests(unittest.TestCase):
 
 
 class NoteDatabaseHttpTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == 'nt', 'Windows file sharing behavior')
+    def test_download_can_finish_while_windows_moves_or_recycles_the_owner(self):
+        import app
+        from tests.usage_v2_test_support import IsolatedUsage
+
+        with IsolatedUsage() as fixture:
+            store = app.NOTES_STORE
+            note, renamed = 'Source.md', 'Moved.md'
+            store.create('', note, 'note')
+            store.save(note, FENCE, store.load(note)['revision'])
+            action = '/api/note-database/action'
+            download = '/api/note-database/attachment/download'
+
+            def modify(kind, revision=None, **fields):
+                status, result = fixture.request(action, {'path': note, 'databaseId': TABLE,
+                    'action': {'type': kind, 'revision': revision, **fields}})
+                self.assertEqual(status, 200, result)
+                return result
+
+            created = modify('create')
+            added = modify('addColumn', created['revision'], name='File', columnType='attachment')
+            column = added['addedColumn']
+            joined = modify('addRow', added['revision'])
+            row = joined['addedId']
+            contents = b'file to download while moving'
+            imported = store.database.import_file(note, 'Attachment.txt', contents, target={
+                'databaseId': TABLE, 'row': row, 'column': column, 'revision': joined['revision'],
+            })
+            value = imported['rows'][0]['values'][column]
+            original = {'databaseId': TABLE, 'row': row, 'column': column, 'value': value}
+            downloads = fixture.root / 'downloads'
+            downloads.mkdir()
+            operations = []
+
+            def during_copy(route, fields):
+                def copy(source, name):
+                    operations.append(fixture.request(route, fields))
+                    return copy_attachment_to_downloads(source, name)
+                return copy
+
+            with mock.patch('note_database._downloads_directory', return_value=downloads):
+                move = during_copy('/api/note-move', {'path': note, 'destination': renamed})
+                with mock.patch('note_database.copy_attachment_to_downloads', side_effect=move):
+                    self.assertEqual(fixture.request(download, {**original, 'path': note})[0], 200)
+                self.assertEqual(operations[-1][0], 200, operations[-1])
+                self.assertEqual((downloads / 'Attachment.txt').read_bytes(), contents)
+
+                recycled = fixture.root / 'recycled'
+                recycled.mkdir()
+                trash = during_copy('/api/note-trash', {'path': renamed})
+                with mock.patch('note_database.copy_attachment_to_downloads', side_effect=trash), \
+                        mock.patch.object(app, '_move_paths_to_recycle_bin', side_effect=lambda paths: [
+                            path.rename(recycled / path.name) for path in paths
+                        ]):
+                    self.assertEqual(fixture.request(download, {**original, 'path': renamed})[0], 200)
+                self.assertEqual(operations[-1][0], 200, operations[-1])
+                self.assertEqual((downloads / 'Attachment (2).txt').read_bytes(), contents)
+                self.assertTrue((recycled / renamed).is_file())
+
     def test_pdf_attachment_routes_check_source_version_and_note_authority(self):
         import app
         from feature_profile import FEATURES, LaunchProfile
@@ -907,7 +967,18 @@ class NoteDatabaseHttpTests(unittest.TestCase):
             cell = {'path': note, 'databaseId': TABLE, 'row': with_row['addedId'], 'column': column,
                     'value': {'kind': 'note', 'path': 'Linked.md'}}
             with tempfile.TemporaryDirectory() as folder, mock.patch('note_database._downloads_directory', return_value=Path(folder)):
-                self.assertEqual(fixture.request(download, cell), (200, {'name': 'Linked.md'}))
+                note_revision = app.NOTES_STORE.load('Linked.md')['revision']
+                edits = []
+
+                def download_while_saving(source, name):
+                    edits.append(fixture.request('/api/note-save', {
+                        'path': 'Linked.md', 'content': 'Updated during download', 'revision': note_revision,
+                    }))
+                    return copy_attachment_to_downloads(source, name)
+
+                with mock.patch('note_database.copy_attachment_to_downloads', side_effect=download_while_saving):
+                    self.assertEqual(fixture.request(download, cell), (200, {'name': 'Linked.md'}))
+                self.assertEqual(edits[0][0], 200, edits[0])
                 self.assertEqual((Path(folder) / 'Linked.md').read_bytes(), raw_markdown)
                 self.assertEqual(fixture.request(download, {**cell, 'value': {'kind': 'note', 'path': note}})[0], 409)
             status, imported = fixture.request(upload, {

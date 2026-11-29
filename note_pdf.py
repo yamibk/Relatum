@@ -1,14 +1,19 @@
 """Export a workspace note through an isolated Windows WebView2 print page."""
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
+import shutil
+import sqlite3
 import tempfile
 import threading
 import time
+from contextlib import ExitStack, closing
 from pathlib import Path
 
+import note_pdf_annotations
 from notes_library import MAX_NOTE_BYTES, NotesError
 
 logger = logging.getLogger(__name__)
@@ -117,6 +122,102 @@ class NotePdfExport:
         finally:
             self._busy.release()
 
+    def save_attachment(self, owner, path, identity, source, version, mode, revision, language):
+        if self._closing.is_set():
+            return {"status": "cancelled"}
+        if not self._busy.acquire(blocking=False):
+            return {"status": "busy"}
+        try:
+            if mode not in ('original', 'annotated') or not isinstance(version, str) or not version:
+                return {"status": "error", "code": "invalid_pdf"}
+            return self._save_attachment(owner, path, identity, source, version, mode, revision, language)
+        except NotesError as error:
+            return {"status": "error", "code": error.code}
+        except FileNotFoundError:
+            return {"status": "error", "code": "not_found"}
+        except (OSError, ValueError, sqlite3.Error):
+            logger.exception("Could not save a note PDF attachment")
+            return {"status": "error", "code": "write_failed"}
+        finally:
+            self._busy.release()
+
+    def _save_attachment(self, owner, path, identity, source, version, mode, revision, language):
+        import app
+        import webview
+        from note_database import _downloads_directory
+
+        annotated = mode == 'annotated'
+        with app._cross_process_mutation_lock(), app.NOTES_MUTATION_LOCK:
+            target = app._resolve_note_pdf(path, identity, source)
+            note_pdf_annotations.check_asset(target.stat(), version)
+        try:
+            directory = _downloads_directory()
+        except (NotesError, OSError):
+            directory = Path.home()
+        if not directory.is_dir():
+            directory = Path.home()
+        name = target.name
+        english = language == 'en'
+        if annotated:
+            suffix = ' (annotated).pdf' if english else '（带批注）.pdf'
+            limit = 510 - len(suffix.encode('utf-16-le'))
+            name = target.stem.encode('utf-16-le')[:limit].decode('utf-16-le', errors='ignore') + suffix
+        label = "PDF document (*.pdf)" if english else "PDF 文档 (*.pdf)"
+        selected = owner.create_file_dialog(webview.SAVE_DIALOG, directory=str(directory),
+                                            save_filename=name, file_types=(label,))
+        if not selected or self._closing.is_set():
+            return {"status": "cancelled"}
+        destination = Path(selected[0])
+        if not destination.is_absolute() or destination.suffix.casefold() != '.pdf' or not destination.parent.is_dir():
+            return {"status": "error", "code": "destination"}
+        original = _file_identity(destination)
+        temporary = None
+        try:
+            with ExitStack() as files:
+                with app._cross_process_mutation_lock(), app.NOTES_MUTATION_LOCK:
+                    target, source_file, info = app._open_note_pdf(path, identity, source, version)
+                    files.enter_context(closing(source_file))
+                    if destination.resolve() == target.resolve() or (original and original[:2] == (info.st_dev, info.st_ino)):
+                        return {"status": "error", "code": "source_destination"}
+                    snapshot = note_pdf_annotations.read(target.with_name(note_pdf_annotations.FILENAME)) if annotated else None
+                    if snapshot is not None and snapshot['revision'] != revision:
+                        return {"status": "error", "code": "annotation_conflict"}
+                with tempfile.NamedTemporaryFile(mode='wb', prefix='.relatum-pdf-', suffix='.pdf',
+                                                 dir=destination.parent, delete=False) as output:
+                    temporary = Path(output.name)
+                    if snapshot and snapshot['pdfHash']:
+                        with tempfile.TemporaryFile() as pdf:
+                            _copy_pdf_source(source_file, pdf, info)
+                            pdf.seek(0)
+                            digest = 'sha256:' + hashlib.file_digest(pdf, 'sha256').hexdigest()
+                            note_pdf_annotations.check_binding(snapshot, digest)
+                            pdf.seek(0)
+                            if snapshot['annotations']:
+                                from note_pdf_attachment_export import write_annotations
+                                write_annotations(pdf, output, snapshot['annotations'])
+                            else:
+                                shutil.copyfileobj(pdf, output, length=1024 * 1024)
+                    else:
+                        _copy_pdf_source(source_file, output, info)
+            if self._closing.is_set():
+                return {"status": "cancelled"}
+            if _file_identity(destination) != original:
+                return {"status": "error", "code": "destination-changed"}
+            if original is None:
+                try:
+                    temporary.rename(destination)
+                except FileExistsError:
+                    return {"status": "error", "code": "destination-changed"}
+            else:
+                os.replace(temporary, destination)
+            return {"status": "saved", "name": destination.name}
+        finally:
+            if temporary is not None:
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError:
+                    logger.exception("Could not remove the temporary note PDF")
+
     def _export(self, owner, source, payload):
         import webview
 
@@ -201,6 +302,14 @@ class NotePdfExport:
         with temporary.open("rb") as stream:
             if stream.read(5) != b"%PDF-":
                 raise OSError("WebView2 did not produce a PDF")
+
+
+def _copy_pdf_source(source, output, info):
+    shutil.copyfileobj(source, output, length=1024 * 1024)
+    current = source.current_stat() if hasattr(source, 'current_stat') else os.fstat(source.fileno())
+    note_pdf_annotations.check_asset(current, note_pdf_annotations.asset_revision(info))
+    if output.tell() != info.st_size:
+        raise NotesError('PDF 文件已变化，请重新打开。', status=409, code='pdf_changed')
 
 
 def _file_identity(path):

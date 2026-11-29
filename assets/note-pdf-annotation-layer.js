@@ -259,7 +259,7 @@ function drawAnnotationOutline(kind, group, selection) {
   selection.append(border.cloneNode(), border);
 }
 
-export function createAnnotationTools({ copy, button, current, confirmReload, notify, signal }) {
+export function createAnnotationTools({ copy, button, current, confirmReload, notify, signal, popupOwnsFocus }) {
   const toggle = button(copy('批注', 'Annotate'), () => chooseTool(!open), '', 'file-pen-line');
   toggle.append(copy('批注', 'Annotate'));
   const bar = html('div', 'note-pdf-annotation-tools');
@@ -377,7 +377,8 @@ export function createAnnotationTools({ copy, button, current, confirmReload, no
   bar.append(modesGroup, optionsGroup, historyGroup);
   status.append(message, retry);
   window.addEventListener('keydown', event => {
-    if (!current() || !open || colorControl.isOpen || event.defaultPrevented || event.isComposing || editable(event.target)
+    if (!current() || !open || colorControl.isOpen || popupOwnsFocus?.(event.target)
+        || event.defaultPrevented || event.isComposing || editable(event.target)
         || event.target?.closest?.('[role="dialog"]')) return;
     const key = event.key.toLowerCase();
     if (key === 'escape') {

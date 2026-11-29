@@ -73,6 +73,9 @@
     exportNotePdf(path, value, language) {
       return callApi('export_note_pdf', path, value, language);
     },
+    saveNotePdfAttachment(path, id, source, version, mode, revision, language) {
+      return callApi('save_note_pdf_attachment', path, id, source, version, mode, revision, language);
+    },
     setDirty(value) {
       pendingDirty = !!value;
       // 冷启动期间 dirty 会高频变化，只保留最终值；pywebviewready 处理器会统一同步。

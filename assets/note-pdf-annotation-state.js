@@ -180,6 +180,11 @@ function createSession({ path, id, source = 'embed' }, assetRevision, onDirty, s
   return {
     path, id, source, load, flush, commit,
     get assetRevision() { return assetRevision; },
+    async exportRevision() {
+      const ready = loading ? await loading : loaded || await load();
+      if (ready && await flush({ retry: true }) && !error) return revision ?? null;
+      throw Object.assign(new Error('Could not settle PDF annotations'), { code: error || 'annotation_io' });
+    },
     replaced(version) {
       replacementVersion = version;
       error = 'pdf_changed';

@@ -2,6 +2,12 @@
 
 Relatum bundles the following components for offline use. Their licenses are independent from the Relatum project license.
 
+## pypdf
+
+- Version 7.2.0 is bundled with the Windows desktop app for saving a PDF with Relatum annotations.
+- License: BSD-3-Clause. The desktop distribution includes the license in the pypdf package metadata.
+- Project and license: <https://github.com/py-pdf/pypdf/blob/7.2.0/LICENSE>.
+
 ## Open Sans
 
 - Unmodified v17 Latin/Latin Extended WOFF2 subsets: regular, bold, italic and bold italic.

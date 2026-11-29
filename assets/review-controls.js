@@ -356,6 +356,7 @@
     document.addEventListener('start:viewchange', leave); window.addEventListener('pagehide', leave);
     document.addEventListener('visibilitychange', visibility); window.addEventListener('canvasdesktop:visibility', visibility);
     return { enhance, setOptions,
+      bindButton(button, options) { return attach(button, { ...options, value: () => '' }); },
       bindInput(input, options) {
         const control = attach(input, { ...options, input: true, dispose() { enhanced.delete(input); options.dispose?.(); } });
         enhanced.set(input, control); return control;

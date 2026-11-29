@@ -9,7 +9,7 @@
 - 维护时默认用中文与用户沟通；解释要清楚、谨慎，不要假设用户知道内部实现。
 - 只改当前任务真正需要的文件。用户数据目录、示例画布、已有配置不要随手改、删、格式化。
 - 手动编辑文件时使用 `apply_patch`。运行格式化、检查、构建可以用命令，但不要用脚本偷偷重写源文件。
-- 这个项目没有 npm 构建链。前端是原生 HTML/CSS/JS，后端主体是 Python 标准库；桌面包才依赖 pywebview / PyInstaller / Pillow。
+- 这个项目没有 npm 构建链。前端是原生 HTML/CSS/JS，后端主体是 Python 标准库。桌面包使用 pywebview / PyInstaller / Pillow，写出带批注的 PDF 副本时按需加载随包离线分发的 pypdf。
 - 不要把这份文档继续堆成杂乱备忘录。新增功能时，把“真实行为、数据位置、入口文件、验证方式”补到对应章节。
 
 ## 1. 项目一句话
@@ -125,6 +125,10 @@ PDF 独立标签按笔记路径和附件 UUID 去重，从块打开时带入当�
 `note_pdf_annotations.py` 和 `/api/note-pdf/annotations` 按笔记路径、附件 UUID、PDF 文件版本及批注修订校验批注，数据保存在 UUID 目录的 `annotations.json`（v1）。分段请求使用同一 PDF 文件版本。已批注文件或首次进入编辑时按需读取 SHA-256；原文件被替换后保留旧批注文件并提示。前端按批注 ID 合并写入、串行保存。响应丢失时原样重发在途变更，服务器按最近一次写入指纹确认结果，再保存后续编辑。其他窗口有新修订时保留草稿，确认后可重新载入磁盘版本。关闭标签或窗口、移动及回收笔记前结清批注保存。
 
 数据库 PDF 通过上述 PDF 元数据、分段读取及批注接口的 `source=database` 访问。无来源参数时读取正文嵌入。数据库附件按笔记和已登记的附件 ID 授权，批注放在 `<笔记名>.assets/.relatum-databases/files/<附件 ID>/annotations.json`。笔记改名或移动时随伴生目录迁移。同一附件在不同表格共用标签及批注，标签和批注会话按来源、笔记路径及附件 ID 去重，旧正文 PDF 标签可照常恢复。验证入口为 `py -B -m unittest tests.test_note_database tests.test_note_pdf_annotations tests.test_feature_profile`、`node tests/note-settings-browser.js` 和 `node tests/note-pdf-embed-browser.js --database-attachment`，后者支持 `--notes-only` 与 `--webview2`。
+
+Windows 独立 PDF 标签工具栏在「批注」旁显示「保存」。菜单提供「保存原文件」和「保存带批注的 PDF」，对正文 PDF 和数据库 PDF 使用相同的桌面另存为流程。对话框优先定位系统下载目录，允许选择其他磁盘。原件按字节复制。带批注版先结清当前输入，校验附件版本、批注修订和 PDF 内容哈希，再由 `note_pdf_attachment_export.py` 使用桌面锁定的 pypdf 7.2.0 增量写入标准 PDF 批注和外观。保留原有页面、可选文字、目录与链接。便签保存锚点和正文，外部阅读器决定便签的打开与排版。没有 Relatum 批注时按原字节复制。目标临时文件和输出位于同一目录，拒绝覆盖源附件，取消及失败保留目标文件。此功能通过 `note_pdf.py` 的桌面桥接完成，不新增 HTTP 写入入口。专项为 `py -B -m unittest tests.test_note_pdf_attachment_export` 和 `node tests/note-pdf-embed-browser.js --save-attachment --webview2`，加 `--database-attachment` 走数据库来源，测试的另存为位置可用 `RELATUM_PDF_SAVE_FOLDER` 重定向。
+
+Windows 数据库附件下载和 PDF 另存为共用可分离文件读取。移动或回收正在复制的附件时，切换到临时快照并从同一字节位置继续。下载链接到的库内 Markdown 时，取得原字节快照后先释放文件句柄，再写入下载目录，允许并发自动保存或改名。验证入口为 `py -B -m unittest tests.test_note_database`。
 
 Windows 文件树「清理未使用的 PDF」复用 HTML 清理弹窗。列表标注有批注的文件，回收时整组移动 PDF 与批注。扫描保存的笔记引用和当前窗口的独立标签，确认后复核笔记修订与附件及批注身份。未知文件、链接和无法读懂的批注文件保留。原数据库附件菜单显示「清理未使用的数据库附件」。PDF 阅读区浅色用白底，深色使用主题纯色，纸页有细描边和静态淡灰阴影。阅读、缩略图和目录滚动区用自制细滑块，沿用浏览器的滚轮、键盘和触控滚动。验证入口 `py -B -m unittest tests.test_note_pdf_annotations` 和 `node tests/note-pdf-embed-browser.js`，浏览器专项支持 `--notes-only`、`--webview2`。
 

@@ -353,6 +353,7 @@ def build(home, output, keep=False, force=False):
     print('[3/5] Running PyInstaller (offline)...', flush=True)
     run([sys.executable, '-I', '-B', '-m', 'PyInstaller', '--noconfirm', '--clean', '--windowed', '--onedir',
          '--name', 'Relatum', '--icon', icon, '--add-data', str(assets) + ';assets',
+         '--copy-metadata', 'pypdf',
          '--hidden-import', 'webview.platforms.winforms', '--hidden-import', 'webview.platforms.edgechromium',
          '--hidden-import', 'pystray._win32', '--specpath', work, '--workpath', work / 'work',
          '--distpath', work / 'dist', PROJECT / 'desktop.py'], timeout=1800, env=environment)

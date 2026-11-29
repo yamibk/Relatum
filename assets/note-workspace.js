@@ -235,6 +235,8 @@
       notePdfReader = module.create({
         language, isCurrent: attachmentIsCurrent, icon: noteIcon,
         onDirty: () => desktopDirty(hasPendingEdits()), confirmReload: confirmPdfAnnotationReload, notify: showToast,
+        saveAttachment: /^win/i.test(navigator.userAgentData?.platform || navigator.platform)
+          ? window.CanvasDesktop?.saveNotePdfAttachment : undefined,
       })
     ).catch(error => { notePdfLoader = null; throw error; });
     return notePdfLoader;

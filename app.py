@@ -32,7 +32,7 @@ import urllib.request
 import uuid
 import unicodedata
 import webbrowser
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, closing, contextmanager, nullcontext
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
@@ -10043,6 +10043,7 @@ class _NoteAssetStream:
         self.path = target
         self.lock = threading.Lock()
         self.file = target.open("rb")
+        self.detached_stat = None
         try:
             self.stat = os.fstat(self.file.fileno())
         except BaseException:
@@ -10059,6 +10060,10 @@ class _NoteAssetStream:
         with self.lock:
             return self.file.seek(position, whence)
 
+    def current_stat(self):
+        with self.lock:
+            return self.detached_stat or os.fstat(self.file.fileno())
+
     def detach(self):
         # A socket write never holds this lock. Copying is bounded by one stream
         # chunk and happens only when an overlapping move actually needs it.
@@ -10071,6 +10076,7 @@ class _NoteAssetStream:
                 self.file.seek(0)
                 shutil.copyfileobj(self.file, snapshot, FILE_STREAM_CHUNK_BYTES)
                 snapshot.seek(position)
+                self.detached_stat = os.fstat(self.file.fileno())
             except BaseException:
                 snapshot.close()
                 self.file.seek(position)
@@ -10101,6 +10107,21 @@ def _resolve_note_pdf(note, identity, source):
     if target.suffix.casefold() != '.pdf':
         raise NotesError('附件不是 PDF 文件', code='invalid_pdf')
     return target
+
+
+def _open_note_pdf(note, identity, source, expected=None):
+    # The caller holds the notes mutation lock while resolving and opening.
+    target = _resolve_note_pdf(note, identity, source)
+    stream = _open_note_asset(target)
+    try:
+        NOTES_STORE._validate_pdf_stream(stream)
+        info = stream.stat if isinstance(stream, _NoteAssetStream) else os.fstat(stream.fileno())
+        if expected is not None:
+            note_pdf_annotations.check_asset(info, expected)
+        return target, stream, info
+    except BaseException:
+        stream.close()
+        raise
 
 
 def _detach_note_assets_for_move(source):
@@ -10551,21 +10572,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             source = query.get('source', ['embed'])[0]
             try:
                 with (_cross_process_mutation_lock() if source == 'database' else nullcontext()), NOTES_MUTATION_LOCK:
-                    target = _resolve_note_pdf(query.get("note", [""])[0], query.get("id", [""])[0], source)
-                    stream = _open_note_asset(target)
-                    try:
-                        NOTES_STORE._validate_pdf_stream(stream)
-                        info = stream.stat if isinstance(stream, _NoteAssetStream) else os.fstat(stream.fileno())
-                        version = note_pdf_annotations.asset_revision(info)
-                        expected = query.get('assetRevision', [''])[0]
-                        if expected and expected != version:
-                            note_pdf_annotations.check_asset(info, expected)
-                    except BaseException:
-                        stream.close()
-                        raise
+                    target, stream, info = _open_note_pdf(query.get("note", [""])[0], query.get("id", [""])[0],
+                                                          source, query.get('assetRevision', [''])[0] or None)
                 if parsed.path == "/api/note-pdf":
                     stream.close()
-                    return self._send_json(200, {"name": target.name, "assetRevision": version})
+                    return self._send_json(200, {"name": target.name, "assetRevision": note_pdf_annotations.asset_revision(info)})
                 return self._send_local_file(target, "application/pdf", "读取笔记 PDF 失败",
                                              opened_file=stream, download_name="document.pdf")
             except NotesError as err:
@@ -11286,11 +11297,19 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         from note_database import copy_attachment_to_downloads
 
         try:
-            with _cross_process_mutation_lock(), NOTES_MUTATION_LOCK:
-                path = NOTES_STORE.database.attachment_download_source(body.get('path'), body.get('databaseId'),
-                                                                      body.get('row'), body.get('column'), body.get('value'))
-                source = path.open('rb')
-            with source:
+            value = body.get('value')
+            with ExitStack() as files:
+                with _cross_process_mutation_lock(), NOTES_MUTATION_LOCK:
+                    path = NOTES_STORE.database.attachment_download_source(body.get('path'), body.get('databaseId'),
+                                                                          body.get('row'), body.get('column'), value)
+                    if sys.platform == 'win32' and value['kind'] == 'note':
+                        # A live Markdown file may be atomically replaced by autosave.
+                        source = files.enter_context(tempfile.SpooledTemporaryFile(max_size=MAX_NOTE_BYTES))
+                        with path.open('rb') as original:
+                            shutil.copyfileobj(original, source, FILE_STREAM_CHUNK_BYTES)
+                        source.seek(0)
+                    else:
+                        source = files.enter_context(closing(_open_note_asset(path)))
                 name = copy_attachment_to_downloads(source, path.name)
             return self._send_json(200, {'name': name})
         except NotesError as err:
@@ -11366,7 +11385,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def _api_note_trash(self, body: dict):
         try:
             normalized, targets = NOTES_STORE.trash_targets(body.get("path", ""))
-            _move_paths_to_recycle_bin(targets)
+            _recycle_note_media(targets)
             NOTES_STORE.removed(normalized)
             result = {"ok": True, "path": normalized, "tree": NOTES_STORE.tree(body.get('_tree', {}))}
             if NOTES_STORE.file_color_warning:

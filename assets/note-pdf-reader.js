@@ -55,7 +55,7 @@ function createReader(stage, { copy, button, initial, current, onPage, onError, 
   let target = initial || { page: 1, fraction: 0 }, lastPage = 0, thumbnailStage;
   let lastPosition = target;
   let searchSequence = 0, match, revealMatch = false, thumbnailEvents, onThumbnailJump;
-  let annotations;
+  let annotations, assetRevision;
   let selectionFrame = 0, hasTextSelection = false;
 
   const alive = () => !signal.aborted && current();
@@ -443,7 +443,8 @@ function createReader(stage, { copy, button, initial, current, onPage, onError, 
       first = page.getViewport({ scale: 1 });
       metrics.set(1, first);
       pdf = document;
-      annotations = store.open(attachment, metadata.assetRevision);
+      assetRevision = metadata.assetRevision;
+      annotations = store.open(attachment, assetRevision);
       annotationTools?.attach(annotations);
       onAnnotation?.(annotations);
       schedule();
@@ -457,6 +458,13 @@ function createReader(stage, { copy, button, initial, current, onPage, onError, 
   return {
     start, jump, position, find, selectMatch, attachThumbnails,
     outline: () => pdf.getOutline(),
+    async exportSnapshot(mode) {
+      if (mode === 'original') return { assetRevision, revision: null };
+      annotationTools.settle();
+      if (annotations.assetRevision !== assetRevision) throw Object.assign(new Error('PDF changed'), { code: 'pdf_changed' });
+      const revision = await annotations.exportRevision();
+      return { assetRevision, revision };
+    },
     async goToDestination(destination) {
       const value = typeof destination === 'string' ? await pdf.getDestination(destination) : destination;
       if (!alive() || !Array.isArray(value) || !value.length) return false;
@@ -487,7 +495,7 @@ function createReader(stage, { copy, button, initial, current, onPage, onError, 
   };
 }
 
-export function create({ language, isCurrent, icon, onDirty, confirmReload, notify }) {
+export function create({ language, isCurrent, icon, onDirty, confirmReload, notify, saveAttachment }) {
   const entries = new Map();
   const copy = (zh, en) => language() === 'en' ? en : zh;
   const store = createAnnotationStore(onDirty);
@@ -515,6 +523,25 @@ export function create({ language, isCurrent, icon, onDirty, confirmReload, noti
     if (error.name === 'InvalidPDFException' || error.code === 'invalid_pdf') return copy('PDF 文件损坏或格式无效', 'The PDF file is damaged or invalid');
     if (error.status === 409 || error.code === 'pdf_changed') return copy('PDF 文件已变化，请重试。', 'The PDF changed. Please retry.');
     return copy('无法读取 PDF', 'Unable to read the PDF');
+  }
+
+  function saveMessage(code) {
+    switch (code) {
+      case 'busy': return copy('正在保存或导出 PDF。', 'A PDF save or export is in progress.');
+      case 'destination': return copy('请选择有效的保存目录和 .pdf 文件名。', 'Choose an available folder and a .pdf filename.');
+      case 'destination-changed': return copy('目标文件已变化，请重新选择保存位置。', 'The destination changed. Choose a save location again.');
+      case 'source_destination': return copy('请选择其他文件名或目录，以保留库内原文件。', 'Choose another filename or folder to keep the library original.');
+      case 'annotation_conflict': return copy('批注版本已变化，请检查批注或重新打开 PDF 后再保存。', 'Annotations changed. Review them or reopen the PDF before saving.');
+      case 'annotation_unreadable':
+      case 'annotation_io': return copy('无法读取或保存当前批注，请检查批注状态后重试。', 'Could not read or save the current annotations. Check their status and retry.');
+      case 'encrypted_pdf': return copy('此加密 PDF 只支持保存原文件。', 'This encrypted PDF can only be saved as an original copy.');
+      case 'annotation_writer_unavailable': return copy('当前桌面环境缺少 PDF 批注写入组件。', 'The desktop PDF annotation writer is unavailable.');
+      case 'annotation_export_failed': return copy('无法将批注写入此 PDF。可使用「保存原文件」。', 'Could not write annotations to this PDF. You can save the original.');
+      case 'pdf_changed':
+      case 'invalid_pdf':
+      case 'not_found': return errorMessage({ code });
+      default: return copy('无法保存 PDF，请检查目标位置后重试。', 'Could not save the PDF. Check the destination and retry.');
+    }
   }
 
   function stop(entry) {
@@ -649,8 +676,10 @@ export function create({ language, isCurrent, icon, onDirty, confirmReload, noti
     stage.tabIndex = 0; stage.setAttribute('aria-label', copy('PDF 阅读区', 'PDF reader'));
     const scroll = wrapPdfScroll(stage, copy, true);
     const entry = { ...options, host, stage, scroll, visible: true };
+    let saveButton, saveChoices, saveBusy = false;
     const annotationTools = entry.annotationTools = createAnnotationTools({
       copy, button, confirmReload, notify, signal, current: () => entry.ready && present(entry),
+      popupOwnsFocus: target => saveChoices?.contains(target),
     });
     stage.addEventListener('pointerdown', annotationTools.clearSelectionOnBlank, { capture: true, signal });
     stage.addEventListener('contextmenu', annotationTools.switchToSelection, { signal });
@@ -673,6 +702,51 @@ export function create({ language, isCurrent, icon, onDirty, confirmReload, noti
     minus.textContent = '−'; plus.textContent = '+';
     const fit = button(copy('适合宽度', 'Fit width'), () => entry.reader.zoom(0));
     middle.append(pageInput, count, minus, plus, fit);
+
+    const updateSave = () => {
+      if (!saveButton) return;
+      saveButton.disabled = !entry.ready || saveBusy;
+      saveButton.setAttribute('aria-busy', String(saveBusy));
+      if (saveButton.disabled) saveChoices.close();
+    };
+    async function save(mode) {
+      if (saveBusy || !entry.ready || !present(entry)) return;
+      const reader = entry.reader;
+      const current = () => entry.reader === reader && present(entry);
+      const restoreFocus = document.activeElement === saveButton;
+      saveBusy = true; updateSave();
+      try {
+        const { assetRevision, revision } = await reader.exportSnapshot(mode);
+        if (!current()) return;
+        const result = await saveAttachment(entry.path, entry.id, entry.source || 'embed', assetRevision, mode, revision, language());
+        if (!current()) return;
+        if (result.status === 'saved') notify?.(copy('PDF 已保存 · ', 'PDF saved · ') + result.name);
+        else if (result.status !== 'cancelled') notify?.(saveMessage(result.code || result.status), 'error');
+      } catch (error) {
+        if (current()) notify?.(saveMessage(error?.code), 'error');
+      } finally {
+        saveBusy = false; updateSave();
+        if (restoreFocus && current() && document.activeElement === document.body) saveButton.focus({ preventScroll: true });
+      }
+    }
+    if (saveAttachment) {
+      const label = copy('保存', 'Save');
+      saveButton = button(label, null, 'note-pdf-save-button', 'pdf-save');
+      saveButton.append(element('span', '', label), element('span', 'review-choice-chevron'));
+      const portal = element('div');
+      portal.setAttribute('data-ui-tooltip-disabled', '');
+      document.body.append(portal);
+      saveChoices = window.RelatumReviewControls.createManager(toolbar, portal);
+      saveChoices.bindButton(saveButton, {
+        label: () => label, searchable: false, disabled: () => saveButton.disabled,
+        choices: () => [
+          { value: 'original', label: copy('保存原文件', 'Save original') },
+          { value: 'annotated', label: copy('保存带批注的 PDF', 'Save PDF with annotations') },
+        ],
+        choose: mode => queueMicrotask(() => void save(mode)),
+      });
+      signal.addEventListener('abort', () => { saveChoices.dispose(); portal.remove(); }, { once: true });
+    }
 
     const find = element('div', 'note-pdf-find');
     find.hidden = true;
@@ -815,6 +889,7 @@ export function create({ language, isCurrent, icon, onDirty, confirmReload, noti
     }
     const setTools = enabled => {
       for (const control of [pages, pageInput, minus, plus, fit, findButton, annotationTools.toggle]) control.disabled = !enabled;
+      updateSave();
     };
     entry.tabTools = {
       onPage(page, total) {
@@ -829,7 +904,9 @@ export function create({ language, isCurrent, icon, onDirty, confirmReload, noti
       reset() { showFind(false); void showNavigation(false); setTools(false); },
     };
     const actions = element('div', 'note-pdf-tool-group');
-    actions.append(annotationTools.toggle, findButton);
+    actions.append(annotationTools.toggle);
+    if (saveButton) actions.append(saveButton);
+    actions.append(findButton);
     toolbar.append(pages, middle, actions);
     scroll.wrapper.append(find, annotationTools.status);
     host.replaceChildren(toolbar, annotationTools.bar, scroll.wrapper);
