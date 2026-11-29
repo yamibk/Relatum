@@ -5743,7 +5743,8 @@
           } else if (token.kind === 'link' || token.kind === 'autolink') {
             if (/^file:/i.test(token.target) && insideMathComment(from, to)) continue;
             mark(from, to, 'note-live-link');
-            if (!constructActive(view, from, to)) {
+            // Leave links collapsed when the caret is just before or after them.
+            if (!constructActive(view, from + 1, to - 1)) {
               replace(from, line.from + token.contentFrom); replace(line.from + token.contentTo, to);
             }
           }
@@ -6833,7 +6834,7 @@
     return null;
   }
 
-  function linkReferenceAllowed(state) {
+  function linkInsertionAllowed(state) {
     if (state.readOnly || state.selection.ranges.length !== 1) return false;
     const { from, to } = state.selection.main, line = state.doc.lineAt(from);
     if (to > line.to || documentFrontmatter(state.doc)?.to > from) return false;
@@ -6852,11 +6853,11 @@
       .some(token => /^(?:link|autolink)$/.test(token.kind) && overlaps(line.from + token.from, line.from + token.to));
   }
 
-  function mountLinkReferenceFields(dialog, editor, context, { text, internal, isCurrent, close }) {
+  function mountLinkFields(dialog, editor, context, { text, internal, isCurrent, close }) {
     const field = (label, name) => {
       const wrapper = document.createElement('label'), input = document.createElement('input');
       wrapper.className = 'note-modal-field';
-      input.type = 'text'; input.dataset.noteReferenceField = name; input.autocomplete = 'off';
+      input.type = 'text'; input.dataset.noteLinkField = name; input.autocomplete = 'off';
       wrapper.append(label, input); dialog.append(wrapper);
       return input;
     };
@@ -6865,23 +6866,22 @@
     const display = field(text('显示文字（可选）', 'Display text (optional)'), 'display');
     display.value = context.doc.sliceString(context.selection.main.from, context.selection.main.to).trim();
     const error = document.createElement('p'), actions = document.createElement('footer');
-    error.className = 'note-link-reference-error'; error.hidden = true; error.setAttribute('role', 'alert');
+    error.className = 'note-link-error'; error.hidden = true; error.setAttribute('role', 'alert');
     actions.className = 'note-modal-actions';
     const cancel = document.createElement('button'), insert = document.createElement('button');
     cancel.type = insert.type = 'button';
     cancel.textContent = text('取消', 'Cancel'); insert.textContent = text('插入', 'Insert');
-    insert.dataset.noteReferenceAction = 'insert';
+    insert.dataset.noteLinkAction = 'insert';
     cancel.onclick = () => close(false);
     const submit = () => {
-      if (!isCurrent() || !editor.queryCommand('insert:link-reference', context).enabled) { close(false); return; }
-      const failure = editor.insertLinkReference(context, address.value, display.value, internal);
+      if (!isCurrent() || !editor.queryCommand('insert:link', context).enabled) { close(false); return; }
+      const failure = editor.insertInlineLink(context, address.value, display.value, internal);
       if (!failure) { close(true); editor.focus(); return; }
       const messages = {
         address: internal
           ? text('请输入网页地址、本机绝对路径、笔记路径或标题锚点。', 'Enter a web address, local path, note path, or heading anchor.')
           : text('请输入网页地址或本机绝对路径。', 'Enter a web address or an absolute local path.'),
-        definition: text('请先闭合文末的代码、公式或其他未结束的块。', 'Close the unfinished block at the end of the document first.'),
-        selection: text('无法在当前位置插入链接引用。', 'A link reference cannot be inserted at this position.'),
+        selection: text('无法在当前位置插入链接。', 'A link cannot be inserted at this position.'),
       };
       error.textContent = messages[failure]; error.hidden = false;
       if (failure === 'address') { address.setAttribute('aria-invalid', 'true'); address.focus(); }
@@ -9276,7 +9276,7 @@
             || span.from === range.from && span.to === range.to))) };
       }
       if (name === 'copy' || name === 'cut') return { enabled: view.state.selection.ranges.some((range) => !range.empty), checked: false };
-      if (name === 'insert:link-reference') return { enabled: linkReferenceAllowed(view.state), checked: false };
+      if (name === 'insert:link') return { enabled: linkInsertionAllowed(view.state), checked: false };
       if (name === 'insert:canvas' && !canvasEnabled()) return { enabled: false, checked: false };
       if (name === 'insert:database') return { enabled: !!options.database && !view.state.readOnly && view.state.selection.ranges.length === 1, checked: false };
       if (name === 'insert:html-embed') return { enabled: !!options.htmlEmbed?.native() && !view.state.readOnly && view.state.selection.ranges.length === 1, checked: false };
@@ -9303,19 +9303,13 @@
       }
       return { enabled: true, checked: false };
     }
-    function insertLinkReference(context, address, display, internal) {
-      if (!queryCommand('insert:link-reference', context).enabled) return 'selection';
-      const state = view.state, { from, to } = state.selection.main, end = state.doc.length;
-      const { link, definition, error } = window.MarkdownMini.noteSyntax.referenceEdit(state.doc.toString(), from, to, address, display, internal);
+    function insertInlineLink(context, address, display, internal) {
+      if (!queryCommand('insert:link', context).enabled) return 'selection';
+      const state = view.state, { from, to } = state.selection.main, line = state.doc.lineAt(from);
+      const { link, error } = window.MarkdownMini.noteSyntax.linkEdit(line.text, from - line.from, to - line.from, address, display, internal);
       if (error) return error;
-      const changes = to === end ? { from, to, insert: link + definition }
-        : [{ from, to, insert: link }, { from: end, insert: definition }];
-      const transaction = state.update({ changes, selection: EditorSelection.cursor(from + link.length),
-        userEvent: 'input.link-reference', scrollIntoView: true, annotations: CM.isolateHistory.of('full') });
-      const definitionFrom = end - (to - from) + link.length + definition.indexOf('[');
-      const definitionNode = markdownLanguage.parser.parse(transaction.newDoc.toString()).resolveInner(definitionFrom, 1);
-      if (definitionNode.name !== 'LinkReference' && definitionNode.parent?.name !== 'LinkReference') return 'definition';
-      view.dispatch(transaction);
+      view.dispatch({ changes: { from, to, insert: link }, selection: EditorSelection.cursor(from + link.length),
+        userEvent: 'input.link', scrollIntoView: true, annotations: CM.isolateHistory.of('full') });
       return '';
     }
     function executeCommand(name, context, text, html) {
@@ -9549,7 +9543,7 @@
       },
       rewriteCanvasHistory,
       whenInputSettled, createImageInsertion, imageTextTarget, imageTextRenderedLines, exportImageTextPng,
-      commandContext, queryCommand, executeCommand, insertLinkReference, applyMediaRemoval,
+      commandContext, queryCommand, executeCommand, insertInlineLink, applyMediaRemoval,
       get inputPending() { return inputPending(); },
       focus() { if (mediaController?.active()) mediaController.active().input.focus(); else view.focus(); },
       destroy() {
@@ -9618,7 +9612,7 @@
     richBlockEditPosition,
   };
   window.RelatumNoteLiveEditor = { create, renderMarkdown, typesetMath };
-  window.RelatumNoteLiveEditor.mountLinkReferenceFields = mountLinkReferenceFields;
+  window.RelatumNoteLiveEditor.mountLinkFields = mountLinkFields;
   Object.assign(window.RelatumNoteLiveEditor, { loadNoteMermaid, hasDatabaseBlock, databaseIds, isDatabaseAttachmentFile,
     quizFence, renderFence: noteFence, attachCards: attachNoteCards, attachQuiz: attachNoteQuiz,
     remapQuiz(source, destination) { quizSession?.remap(source, destination); } });

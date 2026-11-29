@@ -72,7 +72,7 @@ html[data-markdown-dark] body.markdown-window .markdown-root :is(.note-live-edit
 .markdown-close-dialog p { font-size: 13px; line-height: 1.7; }
 .markdown-close-dialog form { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
 .markdown-close-dialog button { padding: 8px 13px; border: 1px solid var(--border, #ccc); border-radius: 8px; color: inherit; background: transparent; cursor: pointer; }
-.markdown-close-dialog.note-link-reference-dialog { box-sizing: border-box; width: min(420px, calc(100vw - 40px)); }
+.markdown-close-dialog.note-link-dialog { box-sizing: border-box; width: min(420px, calc(100vw - 40px)); }
 .markdown-appearance label { display: flex; align-items: center; justify-content: space-between; gap: 15px; padding: 16px; }
 .markdown-appearance input { width: 17px; height: 17px; accent-color: var(--markdown-text); }
 .markdown-window .markdown-files-steps > div { background: var(--markdown-bg); border: 1px solid var(--markdown-line); }

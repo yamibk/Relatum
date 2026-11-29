@@ -12,7 +12,6 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const documents = path.join(root, '外部文档 #100% (v1)'); fs.mkdirSync(documents);
 const targets = ['Relatum-file-link-validation.html', 'Relatum-file-link-validation, v1.pdf', 'Relatum-file-link-validation.png'].map(name => path.join(documents, name));
 const urls = targets.map(file => pathToFileURL(file).href);
-const folderUrl = pathToFileURL(documents).href;
 fs.writeFileSync(targets[0], '<!doctype html><meta charset="utf-8"><title>Relatum external link validation</title><h1>Relatum 本机文件链接验收</h1><p>临时 HTML 文件已由系统默认程序打开。</p>');
 const pdfObjects = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
   '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
@@ -27,7 +26,7 @@ pdf += 'xref\n0 6\n0000000000 65535 f \n' + offsets.slice(1).map(offset => Strin
 fs.writeFileSync(targets[1], pdf);
 const note = workspace ? path.join(root, 'notes', 'Main.md') : path.join(root, 'Main.md');
 fs.mkdirSync(path.dirname(note), { recursive: true });
-fs.writeFileSync(note, '# 本机文件链接\n\n' + urls.join('\n\n') + '\n\n[打开目录][folder]\n\n[folder]: <' + folderUrl + '>\n');
+fs.writeFileSync(note, '# 本机文件链接\n\n' + urls.join('\n\n') + '\n\n');
 if (workspace) {
   const prefs = path.join(root, 'data', 'desktop-sessions', 'full'); fs.mkdirSync(prefs, { recursive: true });
   fs.writeFileSync(path.join(prefs, 'preferences.json'), JSON.stringify({ version: 1, values: {
@@ -112,13 +111,35 @@ async function waitForExplorer(selected) {
       const opened = fs.readFileSync(record, 'utf8').trim().split('\n').map(line => JSON.parse(line));
       assert.equal(opened[index], targets[index], logs);
     }
-    await page.locator('.note-live-link').filter({ hasText: '打开目录' }).first().click({ modifiers: ['Control'] });
+    const editor = page.locator('.note-live-editor-host .cm-content');
+    async function insertLink(label, address) {
+      await editor.focus();
+      await page.keyboard.press('Control+End');
+      await page.keyboard.press('Shift+F10');
+      if (workspace) {
+        const menu = page.locator('[data-role="note-context-menu"]');
+        await menu.locator('[data-note-submenu="insert"]').hover();
+        await menu.locator('[data-note-command="insert:link"]').click();
+      } else {
+        await page.locator('menu.markdown-more:visible').getByRole('button', { name: '插入链接…' }).click();
+      }
+      const dialog = page.getByRole('dialog', { name: '插入链接' });
+      await dialog.getByRole('textbox', { name: '地址或本机路径' }).fill('"' + address + '"');
+      await dialog.getByRole('textbox', { name: '显示文字（可选）' }).fill(label);
+      await dialog.getByRole('button', { name: '插入', exact: true }).click();
+      await dialog.waitFor({ state: 'hidden' });
+      return editor.getByText(label, { exact: true });
+    }
+    const folderLink = await insertLink('打开目录', documents);
+    await page.keyboard.press('Enter');
+    const pdfLink = await insertLink('定位文档', targets[1]);
+    await folderLink.click({ modifiers: ['Control'] });
     const explorerCalls = () => fs.existsSync(explorerRecord)
       ? fs.readFileSync(explorerRecord, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)) : [];
     for (let i = 0; i < 100 && !explorerCalls().length; i++) await pause(100);
     assert.deepEqual(explorerCalls()[0], ['explorer.exe', documents], logs);
     if (actual) await waitForExplorer();
-    await page.locator('.note-live-link').filter({ hasText: urls[1] }).first().click({ button: 'right' });
+    await pdfLink.click({ button: 'right' });
     await page.locator('[data-note-link-reveal]').click();
     for (let i = 0; i < 100 && explorerCalls().length < 2; i++) await pause(100);
     assert.deepEqual(explorerCalls()[1], ['explorer.exe', '/select,', targets[1]], logs);

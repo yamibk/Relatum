@@ -5600,7 +5600,7 @@
     bullet: ['无序列表', 'Bulleted list'], ordered: ['有序列表', 'Numbered list'], task: ['任务列表', 'Task list'],
     body: ['正文', 'Normal text'], quote: ['引用', 'Quote'], table: ['表格', 'Table'], callout: ['标注', 'Callout'],
     rule: ['分隔线', 'Horizontal rule'], 'code-block': ['代码块', 'Code block'], math: ['数学块', 'Math block'],
-    'link-reference': ['链接引用…', 'Link reference…'],
+    link: ['链接…', 'Link…'],
     canvas: ['画布', 'Canvas'], cards: ['Cards', 'Cards'], database: ['数据库', 'Database'], 'html-embed': ['HTML', 'HTML'], 'pdf-embed': ['PDF', 'PDF'],
     cut: ['剪切', 'Cut'], copy: ['复制', 'Copy'], paste: ['粘贴', 'Paste'], 'paste-plain': ['以纯文本形式粘贴', 'Paste as plain text'],
     'select-all': ['全选', 'Select all'], paragraph: ['段落设置', 'Paragraph'], insert: ['插入', 'Insert'],
@@ -6342,15 +6342,15 @@
   async function runBodyCommand(name) {
     const context = bodyMenuContext;
     if (!context || !liveEditor || !liveEditor.queryCommand(name, context).enabled || contextMenu.getAttribute('aria-busy') === 'true') return;
-    if (name === 'insert:link-reference') {
+    if (name === 'insert:link') {
       const editor = liveEditor, mode = state.viewMode;
       const isCurrent = () => editor === liveEditor && state.viewMode === mode && noteWorkspaceVisible();
       const text = (zh, en) => language() === 'en' ? en : zh;
       closeContextMenu({ instant: true });
-      await promptNoteModal(text('插入链接引用', 'Insert link reference'), null, (dialog, finish) =>
-        window.RelatumNoteLiveEditor.mountLinkReferenceFields(dialog, editor, context, {
+      await promptNoteModal(text('插入链接', 'Insert link'), null, (dialog, finish) =>
+        window.RelatumNoteLiveEditor.mountLinkFields(dialog, editor, context, {
           text, internal: true, isCurrent, close: inserted => finish(null, !inserted),
-        }), { isCurrent });
+        }), { isCurrent, className: 'note-link-dialog' });
       return;
     }
     contextMenu.setAttribute('aria-busy', 'true');
@@ -6452,7 +6452,7 @@
     const paragraph = parent.dataset.noteSubmenu === 'paragraph';
     const highlight = parent.dataset.noteSubmenu === 'highlight-color';
     const commands = paragraph ? ['bullet', 'ordered', 'task', 'heading-1', 'heading-2', 'heading-3', 'heading-4', 'heading-5', 'heading-6', 'body', 'quote']
-      : ['link-reference', 'table', 'database', 'callout', 'cards', 'rule', 'code-block', 'math'];
+      : ['link', 'table', 'database', 'callout', 'cards', 'rule', 'code-block', 'math'];
     if (!paragraph && !highlight && canvasEnabled()) commands.splice(commands.indexOf('cards'), 0, 'canvas');
     if (!paragraph && !highlight && noteHtmlHost.native()) commands.splice(commands.indexOf('rule'), 0, 'html-embed');
     if (!paragraph && !highlight) commands.splice(commands.indexOf('rule'), 0, 'pdf-embed');

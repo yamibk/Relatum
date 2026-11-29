@@ -1327,24 +1327,24 @@ body.start-page[data-start-theme="dark"] .note-context-separator { background: r
 }
 .note-modal-field input:focus { border-color: rgba(80, 95, 70, 0.46); box-shadow: 0 0 0 3px rgba(95,113,84,.11); }
 .note-modal-actions { display: flex; justify-content: flex-end; gap: 7px; }
-:is(.note-modal-card, .note-link-reference-dialog) .note-link-reference-error {
+.note-link-dialog .note-link-error {
   margin: 0 0 12px; color: var(--text); font-size: 12px;
 }
 .note-html-cleanup-list { max-height: min(36vh, 240px); overflow: auto; padding-inline-start: 1.35em; overflow-wrap: anywhere; }
 .note-pdf-cleanup-annotated { margin-inline-start: .55em; color: var(--text-secondary); font-size: .82em; }
-.note-html-cleanup { --note-cleanup-ink: #000; --note-cleanup-surface: #fff; }
-body[data-start-theme="dark"] .note-html-cleanup { --note-cleanup-ink: #fff; --note-cleanup-surface: #000; }
-.note-html-cleanup .note-modal-actions { flex-wrap: wrap; }
-.note-html-cleanup .note-modal-actions > button {
+:is(.note-html-cleanup, .note-link-dialog) { --note-modal-ink: #000; --note-modal-surface: #fff; }
+body[data-start-theme="dark"] :is(.note-html-cleanup, .note-link-dialog) { --note-modal-ink: #fff; --note-modal-surface: #000; }
+:is(.note-html-cleanup, .note-link-dialog) .note-modal-actions { flex-wrap: wrap; }
+:is(.note-html-cleanup, .note-link-dialog) .note-modal-actions > button {
   appearance: none; min-height: 34px; padding: 5px 14px; border-radius: 999px;
-  border: 1px solid color-mix(in srgb, var(--note-cleanup-ink) 22%, var(--note-cleanup-surface));
-  color: var(--note-cleanup-ink); background: var(--note-cleanup-surface); font: inherit; cursor: pointer;
+  border: 1px solid color-mix(in srgb, var(--note-modal-ink) 22%, var(--note-modal-surface));
+  color: var(--note-modal-ink); background: var(--note-modal-surface); font: inherit; cursor: pointer;
 }
-.note-html-cleanup .note-modal-actions > .note-html-cleanup-primary {
-  color: var(--note-cleanup-surface); background: var(--note-cleanup-ink); border-color: var(--note-cleanup-ink);
+:is(.note-html-cleanup, .note-link-dialog) .note-modal-actions > :is(.note-html-cleanup-primary, [data-note-link-action="insert"]) {
+  color: var(--note-modal-surface); background: var(--note-modal-ink); border-color: var(--note-modal-ink);
 }
-.note-html-cleanup .note-modal-actions > button:hover { box-shadow: 0 0 0 1px currentColor inset; }
-.note-html-cleanup .note-modal-actions > button:focus-visible { outline: 2px solid var(--note-cleanup-ink); outline-offset: 2px; }
+:is(.note-html-cleanup, .note-link-dialog) .note-modal-actions > button:hover { box-shadow: 0 0 0 1px currentColor inset; }
+:is(.note-html-cleanup, .note-link-dialog) .note-modal-actions > button:focus-visible { outline: 2px solid var(--note-modal-ink); outline-offset: 2px; }
 .note-modal-danger {
   appearance: none; border: 0; padding: 9px 17px; border-radius: 999px; color: #fff; background: #a74b44;
   font: 600 12.5px/1 inherit; cursor: pointer;

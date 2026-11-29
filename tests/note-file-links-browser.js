@@ -9,9 +9,10 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const address = 'file:///C:/link-fixture/%E4%B8%AD%E6%96%87/guide%20%28v1%29.html';
 const chinese = 'file:///D:/中文目录/示例文档.html', spaced = 'file:///D:/示例 目录/guide (v1).pdf';
 const initial = '# Links\n\n' + address + '\n\n[示例文档](' + chinese + ')\n\n<' + spaced + '>\n\n[参考][ref]\n\n[ref]: ' + address + '\n';
-const folderAddress = 'file:///D:/papers/%E7%AB%9E%E8%B5%9B%20%23100%25%20%282026%29';
-const referenceBody = '竞赛资料\n\n[ref-1]: https://example.test/\n\n正文结尾';
-const referenceSaved = '[竞赛资料][ref-2]' + referenceBody.slice(4) + '\n\n[ref-2]: ' + folderAddress + '\n';
+const folderAddress = 'file:///D:/papers/竞赛%20%23100%25%20%282026%29';
+const linkBody = '竞赛资料\n\n[ref-1]: https://example.test/\n\n正文结尾';
+const inlineLink = '[竞赛资料](' + folderAddress + ')';
+const linkSaved = inlineLink + linkBody.slice(4);
 fs.mkdirSync(path.join(root, 'notes'));
 fs.writeFileSync(path.join(root, 'notes', 'Main.md'), initial);
 
@@ -104,15 +105,17 @@ fs.writeFileSync(path.join(root, 'notes', 'Main.md'), initial);
         if (standalone) await page.locator('menu.markdown-more:visible').getByRole('button', { name: plain ? '纯文本粘贴' : '粘贴', exact: true }).click();
         else await page.locator('[data-role="note-context-menu"] [data-note-command="' + (plain ? 'paste-plain' : 'paste') + '"]').click();
       }
-      async function showReferenceCommand() {
+      async function showLinkCommand() {
         await page.keyboard.press('Shift+F10');
-        if (standalone) return page.locator('menu.markdown-more:visible').getByRole('button', { name: '插入链接引用…' });
+        if (standalone) return page.locator('menu.markdown-more:visible').getByRole('button', { name: '插入链接…' });
         await page.locator('[data-role="note-context-menu"] [data-note-submenu="insert"]').hover();
-        return page.locator('[data-role="note-context-menu"] [data-note-command="insert:link-reference"]');
+        return page.locator('[data-role="note-context-menu"] [data-note-command="insert:link"]').filter({ hasText: '链接…' });
       }
-      const referenceAddress = page.locator('[data-note-reference-field="address"]');
-      const referenceDisplay = page.locator('[data-note-reference-field="display"]');
-      const referenceInsert = page.locator('[data-note-reference-action="insert"]');
+      const linkDialog = page.getByRole('dialog', { name: '插入链接' });
+      const linkAddress = linkDialog.getByRole('textbox', { name: '地址或本机路径' });
+      const linkDisplay = linkDialog.getByRole('textbox', { name: '显示文字（可选）' });
+      const linkInsert = linkDialog.getByRole('button', { name: '插入', exact: true });
+      const firstLine = page.locator('.note-live-editor-host .cm-content > .cm-line').first();
       const revealButton = page.locator('[data-note-link-reveal]');
       await boot();
       for (const mode of ['live', 'source']) {
@@ -155,34 +158,59 @@ fs.writeFileSync(path.join(root, 'notes', 'Main.md'), initial);
       assert.deepEqual(transforms, ['[标题 \\[重点\\]](' + address + ')', address, address, address]);
       await set('~~~md\n示例代码\n~~~', 'source');
       await clickText('示例代码', false);
-      assert(await (await showReferenceCommand()).isDisabled(), 'literal code cannot receive a link reference');
+      assert(await (await showLinkCommand()).isDisabled(), 'literal code cannot receive a link');
       await page.keyboard.press('Escape');
       await set('正文\n\n~~~md\n尚未闭合', 'source');
-      await clickText('正文', false);
-      await (await showReferenceCommand()).click();
-      await referenceAddress.fill('https://example.test/');
-      await referenceInsert.click();
-      assert((await page.locator('.note-link-reference-error').textContent()).includes('文末'));
-      assert.equal(await value(), '正文\n\n~~~md\n尚未闭合');
-      await page.keyboard.press('Escape'); await referenceAddress.waitFor({ state: 'hidden' });
+      await page.evaluate(editor => (0, eval)(editor).view.dispatch({ selection: { anchor: 0, head: 2 } }), editor);
+      await (await showLinkCommand()).click();
+      await linkAddress.fill('https://example.test/');
+      await linkInsert.click(); await linkAddress.waitFor({ state: 'hidden' });
+      assert.equal(await value(), '[正文](https://example.test/)\n\n~~~md\n尚未闭合');
       await set('原文', 'source');
-      await (await showReferenceCommand()).click();
-      await referenceAddress.fill('https://example.test/');
+      await (await showLinkCommand()).click();
+      await linkAddress.fill('https://example.test/');
       await page.evaluate(editor => (0, eval)(editor).view.dispatch({ changes: { from: 0, insert: '更新' } }), editor);
-      await referenceInsert.click(); await referenceAddress.waitFor({ state: 'hidden' });
+      await linkInsert.click(); await linkAddress.waitFor({ state: 'hidden' });
       assert.equal(await value(), '更新原文', 'a stale form cannot edit changed content');
       for (const mode of ['live', 'source']) {
-        await set(referenceBody, mode);
+        await set(linkBody, mode);
         await page.evaluate(editor => (0, eval)(editor).view.dispatch({ selection: { anchor: 0, head: 4 } }), editor);
-        await (await showReferenceCommand()).click();
-        assert.equal(await referenceDisplay.inputValue(), '竞赛资料');
-        await referenceAddress.fill('file://server/shared-folder');
-        await referenceInsert.click();
-        assert.equal(await referenceAddress.getAttribute('aria-invalid'), 'true');
-        assert.equal(await value(), referenceBody);
-        await referenceAddress.fill('"D:\\papers\\竞赛 #100% (2026)"');
-        await referenceAddress.press('Enter');
-        await page.waitForFunction(({ editor, referenceSaved }) => (0, eval)(editor).snapshot().value === referenceSaved, { editor, referenceSaved });
+        await (await showLinkCommand()).click();
+        assert.equal(await linkDisplay.inputValue(), '竞赛资料');
+        if (mode === 'live') {
+          const buttons = linkDialog.locator('.note-modal-actions > button');
+          const styles = await buttons.evaluateAll(items => {
+            const previousTheme = document.body.dataset.startTheme;
+            const read = theme => {
+              document.body.dataset.startTheme = theme;
+              return items.map(item => {
+                const css = getComputedStyle(item);
+                return [css.borderRadius, css.color, css.backgroundColor];
+              });
+            };
+            const styles = [read('light'), read('dark')];
+            document.body.dataset.startTheme = previousTheme;
+            return styles;
+          });
+          const outlined = ['999px', 'rgb(0, 0, 0)', 'rgb(255, 255, 255)'];
+          const filled = ['999px', 'rgb(255, 255, 255)', 'rgb(0, 0, 0)'];
+          assert.deepEqual(styles, [[outlined, filled], [filled, outlined]], 'both themes use monochrome pills');
+          await linkDialog.screenshot({ path: path.join(root, standalone ? 'standalone-link-dialog.png' : 'workspace-link-dialog.png') });
+        }
+        await linkAddress.fill('file://server/shared-folder');
+        await linkInsert.click();
+        assert.equal(await linkAddress.getAttribute('aria-invalid'), 'true');
+        assert.equal(await value(), linkBody);
+        await linkAddress.fill('"D:\\papers\\竞赛 #100% (2026)"');
+        await linkAddress.press('Enter'); await linkAddress.waitFor({ state: 'hidden' });
+        assert.equal(await value(), linkSaved);
+        assert.equal(await firstLine.textContent(), mode === 'live' ? '竞赛资料' : inlineLink);
+        if (mode === 'live') {
+          await page.keyboard.press('ArrowLeft');
+          assert.equal(await firstLine.textContent(), inlineLink, 'moving into the link exposes the source');
+          await page.keyboard.press('ArrowRight');
+          assert.equal(await firstLine.textContent(), '竞赛资料', 'moving out of the link collapses it');
+        }
         const before = (await opened()).length;
         await clickText('竞赛资料', false);
         assert.equal((await opened()).length, before);
@@ -193,23 +221,23 @@ fs.writeFileSync(path.join(root, 'notes', 'Main.md'), initial);
         const revealed = standalone ? await page.evaluate(() => fixture.reveals.at(-1)) : opens.filter(item => item.action === 'reveal').at(-1)?.target;
         assert.equal(revealed, folderAddress);
         await page.evaluate(editor => (0, eval)(editor).focus(), editor);
-        await page.keyboard.press('Control+z'); assert.equal(await value(), referenceBody, 'the pair has one undo');
-        await page.keyboard.press('Control+y'); assert.equal(await value(), referenceSaved, 'the pair has one redo');
+        await page.keyboard.press('Control+z'); assert.equal(await value(), linkBody, 'the link has one undo');
+        await page.keyboard.press('Control+y'); assert.equal(await value(), linkSaved, 'the link has one redo');
       }
       if (!standalone) {
         await page.evaluate(() => T.setViewMode('reading'));
         const link = page.locator('.note-reading-content [data-href]');
         assert.equal(await link.count(), 1);
         assert.equal(await link.textContent(), '竞赛资料');
-        assert(!((await page.locator('.note-reading-content').innerText()).includes('[ref-2]:')));
+        assert(!((await page.locator('.note-reading-content').innerText()).includes('[ref-1]:')));
         await link.click(); assert.equal((await opened()).at(-1), folderAddress);
         await link.click({ button: 'right' }); await revealButton.click();
         assert.equal(opens.at(-1)?.action, 'reveal');
         await page.evaluate(() => T.setViewMode('live'));
       }
-      if (standalone) { await page.keyboard.press('Control+s'); await page.waitForFunction(referenceSaved => fixture.saved === referenceSaved, referenceSaved); }
-      else { assert(await page.evaluate(() => T.flushSave())); assert.equal(fs.readFileSync(path.join(root, 'notes', 'Main.md'), 'utf8'), referenceSaved); }
-      await boot(); assert.equal(await value(), referenceSaved);
+      if (standalone) { await page.keyboard.press('Control+s'); await page.waitForFunction(linkSaved => fixture.saved === linkSaved, linkSaved); }
+      else { assert(await page.evaluate(() => T.flushSave())); assert.equal(fs.readFileSync(path.join(root, 'notes', 'Main.md'), 'utf8'), linkSaved); }
+      await boot(); assert.equal(await value(), linkSaved);
       await page.screenshot({ path: path.join(root, standalone ? 'standalone.png' : 'workspace.png') });
       assert.deepEqual(errors, []); assert(!requests.some(url => !url.startsWith(origin)), 'links stay inert until activated');
       await context.close();
