@@ -275,6 +275,11 @@
           displayMath: [['$$', '$$'], ['\\[', '\\]']],
           processEscapes: true,
           tags: 'ams',
+          // 复习先加载时，笔记会复用同一个 MathJax 实例。
+          macros: {
+            oiint: '\\mathop{∯}\\nolimits',
+            oiiint: '\\mathop{∰}\\nolimits',
+          },
         },
         startup: { typeset: false },
       };

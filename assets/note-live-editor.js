@@ -1895,6 +1895,12 @@
         startup: { typeset: false },
       };
     }
+    const tex = window.MathJax.tex ??= {};
+    tex.macros = {
+      oiint: '\\mathop{∯}\\nolimits',
+      oiiint: '\\mathop{∰}\\nolimits',
+      ...tex.macros,
+    };
     mathLoadPromise = new Promise((resolve, reject) => {
       const script = document.createElement('script');
       script.src = 'vendor/mathjax/tex-mml-chtml.js';
