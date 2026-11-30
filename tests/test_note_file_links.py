@@ -7,7 +7,7 @@ from unittest import mock
 
 import app
 from feature_profile import FEATURES, LaunchProfile
-from notes_library import NotesError
+from notes_library import MAX_NOTE_BYTES, NotesError
 from tests.usage_v2_test_support import IsolatedUsage
 
 
@@ -127,3 +127,23 @@ class NoteFileUrlTests(unittest.TestCase):
                 code, response = fixture.request('/api/open-external', body)
                 self.assertEqual((code, response['code']), (403, 'feature-disabled'))
                 opener.assert_not_called()
+
+    def test_file_links_validate_owner_without_reading_its_body(self):
+        with IsolatedUsage() as fixture:
+            owner = fixture.notes / 'Source.md'
+            target = fixture.notes / 'local.pdf'
+            target.write_bytes(b'document')
+            links = [('note-file-url', target.as_uri()), ('note-file', target.name)]
+            with mock.patch.object(app.NOTES_STORE, '_read_note_bytes', side_effect=AssertionError('read body')), \
+                    mock.patch.object(app.os, 'startfile') as opener:
+                for size, expected in ((MAX_NOTE_BYTES, 200), (MAX_NOTE_BYTES + 1, 413)):
+                    with owner.open('wb') as file:
+                        file.truncate(size)
+                    for kind, address in links:
+                        with self.subTest(kind=kind, size=size):
+                            opener.reset_mock()
+                            status, _ = fixture.request('/api/open-external', {
+                                'kind': kind, 'target': address, 'note': owner.name,
+                            })
+                            self.assertEqual(status, expected)
+                            self.assertEqual(opener.call_count, int(expected == 200))

@@ -34,6 +34,15 @@ def _tree_scan_fixture(original, folder, overrides, observed):
 
 
 class NotesLibraryTests(unittest.TestCase):
+    def test_word_count_at_script_and_joiner_boundaries(self):
+        for text, expected in (
+            ("", 0), (" _-'’ ", 0), ("one-two_three’s", 1), ("a--b__c''d", 4),
+            ("A中B-文C", 5), ("𠀀あカ한", 4), ("e\u0301lan Ⅳ²", 3),
+            ("'a' 中-a-中 a-😀-b", 6), ("ab-" * 10000, 1),
+        ):
+            with self.subTest(text=text[:24]):
+                self.assertEqual(notes_library.note_word_count(text), expected)
+
     def test_section_reference_resolution_and_move(self):
         self.store.create('', 'Papers', 'folder')
         self.store.create('Papers', 'Source', 'note', content='## Methods\n\nRead this.')

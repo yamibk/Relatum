@@ -13255,8 +13255,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 return self._send_json(403, {"error": "本次启动未启用笔记", "code": "feature-disabled"})
             try:
                 with NOTES_MUTATION_LOCK:
-                    note = NOTES_STORE.normalize_path(body.get('note'))
-                    NOTES_STORE._read_note_bytes(NOTES_STORE._absolute(note))
+                    NOTES_STORE.checked_note_path(body.get('note'))
                 open_note_file_url(raw_target, body.get('action', 'open'))
             except NotesError as error:
                 return self._send_json(error.status, {"error": str(error), "code": error.code})

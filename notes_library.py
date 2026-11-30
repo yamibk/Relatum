@@ -205,21 +205,15 @@ _MAX_IMAGE_TEXT_ITEMS = 64
 _MAX_IMAGE_TEXT_LENGTH = 1000
 
 
-def _is_cjk_code_point(code_point: int) -> bool:
-    """Match the Notes workspace's CJK-per-character word-count contract."""
-    return (
-        0x3400 <= code_point <= 0x4DBF
-        or 0x4E00 <= code_point <= 0x9FFF
-        or 0xF900 <= code_point <= 0xFAFF
-        or 0x20000 <= code_point <= 0x2FA1F
-        or 0x3040 <= code_point <= 0x30FF
-        or 0x31F0 <= code_point <= 0x31FF
-        or 0xFF66 <= code_point <= 0xFF9D
-        or 0x1100 <= code_point <= 0x11FF
-        or 0x3130 <= code_point <= 0x318F
-        or 0xA960 <= code_point <= 0xA97F
-        or 0xAC00 <= code_point <= 0xD7FF
-    )
+# Match the CJK ranges used by the Notes status bar, including supplementary Han.
+_CJK_RUN = re.compile(
+    r"[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\U00020000-\U0002FA1F"
+    r"\u3040-\u30FF\u31F0-\u31FF\uFF66-\uFF9D"
+    r"\u1100-\u11FF\u3130-\u318F\uA960-\uA97F\uAC00-\uD7FF]+"
+)
+# Count the last letter or number of each word. Looking ahead at most two
+# characters also bounds memory for long strings of hyphenated words.
+_WORD_END = re.compile(r"[^\W_](?![^\W_]|['’_-][^\W_])")
 
 
 def _markdown_image_references(value: str):
@@ -427,9 +421,12 @@ def _decode_image_text_items(encoded: str) -> list[str] | None:
 
 def note_visible_text(value: object) -> str:
     """Replace valid image-text metadata with its visible plain text for statistics."""
+    text = str(value or "")
+    if "<!--relatum:image-text:v" not in text:
+        return text
     lines: list[str] = []
-    for line in str(value or "").split("\n"):
-        metadata = _IMAGE_TEXT_COMMENT_RE.search(line)
+    for line in text.split("\n"):
+        metadata = _IMAGE_TEXT_COMMENT_RE.search(line) if "<!--relatum:image-text:v" in line else None
         if not metadata:
             lines.append(line)
             continue
@@ -447,30 +444,13 @@ def note_visible_text(value: object) -> str:
 
 def _visible_word_count(text: str) -> int:
     count = 0
-    in_word = False
-    pending_joiner = False
-    for character in text:
-        code_point = ord(character)
-        if _is_cjk_code_point(code_point):
-            if in_word:
-                count += 1
-            count += 1
-            in_word = False
-            pending_joiner = False
-            continue
-        is_word = unicodedata.category(character)[:1] in {"L", "N"}
-        is_joiner = character in {"'", "\u2019", "-", "_"}
-        if is_word:
-            in_word = True
-            pending_joiner = False
-        elif is_joiner and in_word and not pending_joiner:
-            pending_joiner = True
-        else:
-            if in_word:
-                count += 1
-            in_word = False
-            pending_joiner = False
-    return count + int(in_word)
+    start = 0
+    for run in _CJK_RUN.finditer(text):
+        if start < run.start():
+            count += sum(1 for _ in _WORD_END.finditer(text, start, run.start()))
+        count += run.end() - run.start()
+        start = run.end()
+    return count + sum(1 for _ in _WORD_END.finditer(text, start))
 
 
 def note_word_count(value: object) -> int:
@@ -871,7 +851,7 @@ class NotesStore:
             clean.append(part)
         return PurePosixPath(*clean).as_posix()
 
-    def _absolute(self, relative: str, *, allow_root: bool = False,
+    def _absolute(self, relative: object, *, allow_root: bool = False,
                   allow_assets: bool = False, require_safe_existing: bool = True) -> Path:
         normalized = self.normalize_path(relative, allow_root=allow_root, allow_assets=allow_assets)
         self.ensure_root()
@@ -928,6 +908,12 @@ class NotesStore:
         if len(content) > MAX_NOTE_BYTES:
             raise NotesError("笔记过大（单文件上限 4MB）", status=413, code="too_large")
         return content
+
+    def checked_note_path(self, relative: object) -> Path:
+        """Verify a readable owner for an attachment or link without loading its Markdown."""
+        target = self._absolute(relative)
+        with self._open_note_file(target):
+            return target
 
     @staticmethod
     def _decode_note(content: bytes) -> str:
@@ -1130,8 +1116,9 @@ class NotesStore:
         if not cached or cached['revision'] != revision:
             self.sync.cooperate()
             text = text if text is not None else self._decode_note(content)
-            document['words'] = note_word_count(text)
-            document['characters'] = len(note_visible_text(text))
+            visible = note_visible_text(text)
+            document['words'] = _visible_word_count(visible)
+            document['characters'] = len(visible)
             search_text, source_map = projection(text, self.sync.cooperate)
         else:
             with self.index.read() as conn:
@@ -2249,9 +2236,7 @@ class NotesStore:
 
     def upload_image(self, note: object, name: object, content: bytes, media_type: object = "",
                      *, prefer_filename: bool = False) -> dict:
-        note_rel = self.normalize_path(note)
-        note_path = self._absolute(note_rel)
-        self._read_note_bytes(note_path)
+        note_path = self.checked_note_path(note)
         if not isinstance(name, str) or not name.strip():
             raise NotesError("缺少图片名称")
         original_name = unicodedata.normalize("NFC", name.strip())
@@ -2343,9 +2328,7 @@ class NotesStore:
         return []
 
     def resolve_image(self, note: object, source: object, *, syntax: str = 'markdown') -> tuple[Path, str]:
-        with self._open_note_file(self._absolute(self.normalize_path(note))):
-            # The owner authorizes the attachment; its Markdown is not needed here.
-            pass
+        self.checked_note_path(note)
         candidates = self._image_candidates(note, source, syntax)
         if len(candidates) > 1:
             raise NotesError('图片文件名不唯一，请使用库内完整路径', status=409, code='ambiguous_image')
@@ -2372,9 +2355,7 @@ class NotesStore:
 
     def resolve_link_target(self, note: object, source: object) -> Path:
         """Resolve a Markdown file link relative to its note, within the vault."""
-        note_rel = self.normalize_path(note)
-        note_path = self._absolute(note_rel)
-        self._read_note_bytes(note_path)
+        note_path = self.checked_note_path(note)
         if not isinstance(source, str) or not source.strip():
             raise NotesError("缺少链接路径")
         raw = urllib.parse.unquote(source.strip().split("#", 1)[0].split("?", 1)[0])
@@ -2493,9 +2474,7 @@ class NotesStore:
         return result
 
     def assets_directory(self, note: object) -> Path:
-        note_rel = self.normalize_path(note)
-        note_path = self._absolute(note_rel)
-        self._read_note_bytes(note_path)
+        note_path = self.checked_note_path(note)
         target = note_path.with_name(note_path.stem + ".assets")
         if not target.is_dir():
             raise NotesError("当前笔记还没有伴生素材", status=404, code="not_found")
