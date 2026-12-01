@@ -33,8 +33,8 @@ assert(start.includes("librarySearch.toggleAttribute('inert', !active)")
   '关闭搜索必须退出交互并通过增量协调器恢复列表');
 assert(start.includes("normalize('NFKC')") && start.includes('tokens.every((token) => title.includes(token))'),
   '搜索必须使用 NFKC、忽略大小写并按多关键词 AND 匹配');
-assert(start.includes('stableAllCanvasFiles()') && start.includes('return bt - at'),
-  '全库搜索必须使用稳定的最近打开顺序');
+assert(start.includes('stableAllCanvasFiles(matches)') && start.includes('return bt - at'),
+  '全库搜索必须按稳定的最近打开顺序排列匹配项');
 assert(start.includes('requestAnimationFrame(applyLibrarySearchInput)'),
   '输入事件必须按帧合并且不能增加可感知防抖');
 

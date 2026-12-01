@@ -757,27 +757,26 @@
       }
     }
     function scheduleCadenceInteraction(event) {
+      if (prefersReduced) return;
       pointerEvent = event;
       if (!interactionFrame) interactionFrame = requestAnimationFrame(renderCadenceInteraction);
     }
+    function resetCadenceInteraction() {
+      if (interactionFrame) cancelAnimationFrame(interactionFrame);
+      interactionFrame = 0;
+      pointerEvent = null;
+      geometry = null;
+      clearCadenceWave();
+    }
     cadenceInteractionCleanup = function () {
-      if (interactionFrame) cancelAnimationFrame(interactionFrame);
-      interactionFrame = 0;
-      pointerEvent = null;
-      geometry = null;
-      clearCadenceWave();
+      host.removeEventListener('pointerenter', refreshCadenceGeometry);
+      host.removeEventListener('pointermove', scheduleCadenceInteraction);
+      host.removeEventListener('pointerleave', resetCadenceInteraction);
+      resetCadenceInteraction();
     };
-    host.addEventListener('pointerenter', () => refreshCadenceGeometry());
-    host.addEventListener('pointermove', (event) => {
-      scheduleCadenceInteraction(event);
-    });
-    host.addEventListener('pointerleave', () => {
-      if (interactionFrame) cancelAnimationFrame(interactionFrame);
-      interactionFrame = 0;
-      pointerEvent = null;
-      geometry = null;
-      clearCadenceWave();
-    });
+    host.addEventListener('pointerenter', refreshCadenceGeometry);
+    host.addEventListener('pointermove', scheduleCadenceInteraction);
+    host.addEventListener('pointerleave', resetCadenceInteraction);
     if (wrap && tooltip) {
       wrap.addEventListener('scroll', () => { geometry = null; }, { passive: true });
       wrap.addEventListener('pointermove', (event) => {

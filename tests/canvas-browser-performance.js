@@ -20,9 +20,23 @@ function installProbe(options) {
       module = value;
       const init = value.init;
       value.init = function (opts) {
-        opts.initialViewport = { scale: 1, centerX: 330, centerY: 280 };
+        opts.initialViewport = options.fitOpening ? null : { scale: 1, centerX: 330, centerY: 280 };
         window.__testData = opts.data;
-        window.__testApi = init(opts);
+        if (options.probeOpening) {
+          const clearRect = CanvasRenderingContext2D.prototype.clearRect;
+          window.__testOpeningPaints = [];
+          CanvasRenderingContext2D.prototype.clearRect = function (...args) {
+            if (this.canvas === opts.edgesCanvas) __testOpeningPaints.push(opts.surface.style.transform);
+            return clearRect.apply(this, args);
+          };
+          try {
+            window.__testApi = init(opts);
+          } finally {
+            CanvasRenderingContext2D.prototype.clearRect = clearRect;
+          }
+        } else {
+          window.__testApi = init(opts);
+        }
         return window.__testApi;
       };
     },
@@ -78,6 +92,51 @@ async function openCanvas(page, config, name) {
     longestTaskMs: Math.max(0, ...__testLongTasks.map((task) => task.ms)) }));
   assert.deepEqual(page.testErrors, []);
   return opening;
+}
+
+async function openingGeometryChecks(browser, config) {
+  const results = [];
+  for (const [fixture, fitOpening] of [['perf-3000', false], ['perf-interactions', true]]) {
+    const page = await makePage(browser, { protectFixtures: true, probeOpening: true, fitOpening });
+    try {
+      const opening = await openCanvas(page, config, fixture);
+      const scene = await page.evaluate(() => {
+        const surface = document.querySelector('.canvas-surface');
+        const viewport = document.querySelector('.canvas-viewport').getBoundingClientRect();
+        const nodes = Array.from(surface.querySelectorAll('.node[data-id]'));
+        const camera = new DOMMatrix(surface.style.transform);
+        const marginX = viewport.width * 0.8, marginY = viewport.height * 0.8;
+        const cullMismatches = nodes.filter(node => {
+          const rect = node.getBoundingClientRect();
+          const offscreen = rect.right < viewport.left - marginX || rect.left > viewport.right + marginX
+            || rect.bottom < viewport.top - marginY || rect.top > viewport.bottom + marginY;
+          return offscreen !== node.classList.contains('culled');
+        }).length;
+        const fullyVisible = nodes.every(node => {
+          const rect = node.getBoundingClientRect();
+          return rect.left >= viewport.left && rect.right <= viewport.right
+            && rect.top >= viewport.top && rect.bottom <= viewport.bottom;
+        });
+        return { paints: __testOpeningPaints, transform: surface.style.transform, scale: camera.a,
+          center: [(viewport.width / 2 - camera.e) / camera.a, (viewport.height / 2 - camera.f) / camera.a],
+          cullMismatches, fullyVisible, minimapNodes: document.querySelectorAll('.minimap-node').length,
+          geometry: __relatumPerfSnapshot().edges.geometryCache };
+      });
+      assert.deepEqual(scene.paints, [scene.transform], 'first synchronous edge paint uses the final camera');
+      assert.equal(scene.cullMismatches, 0, 'culling uses the first displayed viewport');
+      assert.equal(scene.minimapNodes, fitOpening ? 4 : 3000);
+      assert.equal(scene.geometry, fitOpening ? 3 : 2970);
+      if (fitOpening) assert(scene.fullyVisible, 'a new document fits all nodes');
+      else {
+        assert.equal(scene.scale, 1);
+        assert.deepEqual(scene.center, [330, 280], 'saved camera is restored at the first paint');
+      }
+      results.push({ fixture, opening, scene });
+    } finally {
+      await page.context().close();
+    }
+  }
+  return results;
 }
 
 async function edgePoint(page, a = 'a', b = 'b') {
@@ -844,7 +903,7 @@ async function startRegression(browser, config) {
     await page.goto(config.url + '/index.html');
     await page.locator('.study-spine-tab[data-action="study-view"]').waitFor({ state: 'visible' });
     await page.waitForTimeout(700);
-    const views = ['study', 'tree-page', 'notes', 'cadence', 'calendar', 'review', 'focus'];
+    const views = ['study', 'tree-page', 'notes', 'cadence', 'review'];
     const frames = {};
     for (const view of views) {
       await page.evaluate(() => __testBeginFrames());
@@ -854,12 +913,13 @@ async function startRegression(browser, config) {
     }
     await page.evaluate(() => RelatumI18n.setLanguage('en'));
     await page.evaluate(() => __testBeginFrames());
-    for (const view of ['study', 'calendar', 'study', 'focus', 'tree-page', 'notes']) {
+    for (const view of ['study', 'cadence', 'study', 'review', 'tree-page', 'notes']) {
       await page.locator('.study-spine-tab[data-action="' + view + '-view"]').evaluate((button) => button.click());
       await page.waitForTimeout(60);
     }
     await page.waitForTimeout(800);
     frames.reversal = await page.evaluate(() => __testEndFrames());
+    assert(await page.locator('.notes-spine-tab.active').count(), 'rapid page turns settle on the last requested page');
     await page.evaluate(() => RelatumI18n.setLanguage('zh-CN'));
     assert.deepEqual(page.testErrors, []);
     return frames;
@@ -894,7 +954,7 @@ async function benchmark(playwright, config) {
 async function main() {
   const [url, runtimeRoot, outputPath, mode = 'all'] = process.argv.slice(2);
   if (!url || !runtimeRoot || !outputPath) {
-    console.log('Optional browser test: node tests/canvas-browser-performance.js <local URL> <isolated runtime root> <report.json> [all|regression|benchmark]');
+    console.log('Optional browser test: node tests/canvas-browser-performance.js <local URL> <isolated runtime root> <report.json> [all|regression|benchmark|opening]');
     return;
   }
   const root = fs.realpathSync(runtimeRoot);
@@ -908,16 +968,19 @@ async function main() {
     const browser = await playwright.chromium.launch({ headless: true, executablePath: config.edge });
     try {
       report.browser = browser.version();
-      report.regressions = [];
-      for (const options of [{}, { dark: true, dpr: 2, reduced: true }, { fallback: true }]) {
-        report.regressions.push(await interactionRegression(browser, config, options));
+      report.opening = await openingGeometryChecks(browser, config);
+      if (mode !== 'opening') {
+        report.regressions = [];
+        for (const options of [{}, { dark: true, dpr: 2, reduced: true }, { fallback: true }]) {
+          report.regressions.push(await interactionRegression(browser, config, options));
+        }
+        report.lifecycle = await lifecycleRegression(browser, config);
+        report.translationAndDual = await translationAndDualRegression(browser, config);
+        report.start = await startRegression(browser, config);
       }
-      report.lifecycle = await lifecycleRegression(browser, config);
-      report.translationAndDual = await translationAndDualRegression(browser, config);
-      report.start = await startRegression(browser, config);
     } finally { await browser.close(); }
   }
-  if (mode !== 'regression') report.benchmarks = await benchmark(playwright, config);
+  if (mode === 'benchmark' || mode === 'all') report.benchmarks = await benchmark(playwright, config);
   fs.writeFileSync(outputPath, JSON.stringify(report, null, 2) + '\n');
   console.log('Browser report: ' + outputPath);
 }

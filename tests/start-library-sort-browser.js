@@ -44,6 +44,29 @@ async function sortChecks(browser,locale){
       report.samples.push({locale,count,...sample});
     }
     report.checks.push({locale,sorting:true});
+    for (const count of [2000, 10000]) {
+      const sample = await page.evaluate(({ before, after, input }) => {
+        const old = new Function('lastFiles', before + 'return matches => stableAllCanvasFiles().filter(matches);')(input);
+        const current = new Function('lastFiles', after + 'return matches => stableAllCanvasFiles(matches);')(input);
+        const matches = file => {
+          const title = file.title.normalize('NFKC').toLocaleLowerCase();
+          return title.includes('math') && title.includes('12');
+        };
+        const samples = { baseline: [], current: [] };
+        const expected = old(matches).map(file => file.path).join('\n');
+        for (let run = 0; run < 5; run++) {
+          for (const version of run % 2 ? ['current', 'baseline'] : ['baseline', 'current']) {
+            const start = performance.now();
+            const result = (version === 'current' ? current : old)(matches);
+            samples[version].push(performance.now() - start);
+            if (result.map(file => file.path).join('\n') !== expected) throw new Error('matched order changed');
+          }
+        }
+        return { matches: expected ? expected.split('\n').length : 0, ...samples };
+      }, { before: extracted(baseline), after: extracted(current), input: files(count) });
+      assert(sample.matches > 0 && sample.matches < count / 4);
+      (report.searchSamples ||= []).push({ locale, count, ...sample });
+    }
   }finally{await context.close();}
 }
 async function uiChecks(browser,url){

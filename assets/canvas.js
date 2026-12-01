@@ -4691,14 +4691,13 @@
       });
     }
 
-    function restoreViewport() {
+    function restoreViewport(vRect) {
       if (!initialViewport || typeof initialViewport !== 'object') return false;
       const s = Number(initialViewport.scale);
       const centerX = Number(initialViewport.centerX);
       const centerY = Number(initialViewport.centerY);
       if (!Number.isFinite(s) || !Number.isFinite(centerX) || !Number.isFinite(centerY)
           || s < MIN_SCALE || s > MAX_SCALE) return false;
-      const vRect = viewport.getBoundingClientRect();
       const px = vRect.width / 2 - centerX * s;
       const py = vRect.height / 2 - centerY * s;
       viewportHasUserPosition = true;
@@ -4788,7 +4787,7 @@
     }
 
     // Ctrl+1 / 初始打开：缩放并平移到刚好容纳所有节点
-    function fitToContent(immediate) {
+    function fitToContent(immediate, initialRect) {
       const inkBox = inkBounds();
       const connectedNodeIds = new Set();
       data.edges.forEach((edge) => {
@@ -4818,7 +4817,7 @@
       const padding = 80;
       const contentW = (maxX - minX) + padding * 2;
       const contentH = (maxY - minY) + padding * 2;
-      const vRect = viewport.getBoundingClientRect();
+      const vRect = initialRect || viewport.getBoundingClientRect();
       let s = Math.min(vRect.width / contentW, vRect.height / contentH, 1);
       s = clamp(s, MIN_SCALE, MAX_SCALE);
       const cx = (minX + maxX) / 2;
@@ -15299,7 +15298,7 @@
     }
 
     // ── reconcile（DOM ↔ data 同步）────────────
-    function reconcileAll(changes) {
+    function reconcileAll(changes, opening = false) {
       normalizeTextBindings();
       contentBoundsCache = null;
       const groupedNodeIds = !changes || changes.topology ? new Set() : null;
@@ -15307,7 +15306,7 @@
       if (!changes || changes.ink) renderInk();
       reconcileNodes(changes);
       primeNodeSizeCache();
-      reconcileEdges(changes);
+      reconcileEdges(changes, opening);
       if (!changes || changes.timers) renderTimers();
       if (!changes || changes.topology || changes.taskbook) refreshTaskbookVisibility();
       if (!changes || changes.topology) {
@@ -15316,7 +15315,8 @@
       }
       applySelection();
       updateEmptyHint();
-      updateCulling();   // 阶段 2：节点增删 / 撤销重做后，按当前视口重算屏外裁剪集
+      // Opening applies culling and paints edges once the camera is in place.
+      if (!opening) updateCulling();
     }
 
     function primeNodeSizeCache() {
@@ -15394,7 +15394,7 @@
       if (!changes || changes.topology || changes.contentNodeIds.size) syncDecorationStackingOrder();
     }
 
-    function reconcileEdges(changes) {
+    function reconcileEdges(changes, deferPaint) {
       rebuildEdgeIndex();
       const seen = new Set();
       const affected = changes ? new Set(changes.edgeIds) : null;
@@ -15445,7 +15445,7 @@
           selectedEdgeIds.delete(id);
         }
       }
-      renderEdgesCanvas();   // 阶段①：增删/改样式后重描 canvas 连线层（开关关时空操作）
+      if (!deferPaint) renderEdgesCanvas();
     }
 
     function applySelection(force) {
@@ -27468,11 +27468,12 @@
     setupTableCreateButtons();
 
     // ── 初始渲染 + 视口适配 ──────────────────
-    reconcileAll();
+    const openingRect = refreshViewportRect();
+    reconcileAll(null, true);
     renderRuler();
     if (opts.fresh) window.setTimeout(showRelevantOnboardingHint, 360);
     // 有保存的观看位置时优先恢复；首次打开才自动适配内容。
-    if (!restoreViewport()) fitToContent(/* immediate */ true);
+    if (!restoreViewport(openingRect)) fitToContent(true, openingRect);
 
     // MathJax 由首个公式源按需触发；无公式画布不下载、不轮询。
 

@@ -2785,12 +2785,14 @@
     return librarySearchActive() && librarySearchMode === 'all';
   }
 
-  function stableAllCanvasFiles() {
+  function stableAllCanvasFiles(matches) {
+    const files = lastFiles.filter((file) => file && file.path && (!matches || matches(file)));
+    if (files.length < 2) return files;
     const compareTitles = (libraryTitleCollator || (libraryTitleCollator = new Intl.Collator(undefined, {
       numeric: true,
       sensitivity: 'base',
     }))).compare;
-    return lastFiles.slice().filter((file) => file && file.path).sort((a, b) => {
+    return files.sort((a, b) => {
       const at = openedAtValue(a);
       const bt = openedAtValue(b);
       if (!!at !== !!bt) return at ? -1 : 1;
@@ -2802,14 +2804,12 @@
 
   function visibleLibraryFiles() {
     const tokens = librarySearchEnabled ? librarySearchTokens() : [];
-    const base = tokens.length && librarySearchMode === 'all'
-      ? stableAllCanvasFiles()
-      : filesOf(activeGroup);
-    if (!tokens.length) return base;
-    return base.filter((file) => {
+    if (!tokens.length) return filesOf(activeGroup);
+    const matches = (file) => {
       const title = normalizeLibrarySearch(file && file.title || '');
       return tokens.every((token) => title.includes(token));
-    });
+    };
+    return librarySearchMode === 'all' ? stableAllCanvasFiles(matches) : filesOf(activeGroup).filter(matches);
   }
 
   function fileGroupName(file) {

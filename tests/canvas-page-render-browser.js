@@ -324,6 +324,108 @@ async function checkStudy(browser, url, { mode, count, preload, failFirst }) {
   }
 }
 
+async function checkStudyProgressCardUpdates(browser, url) {
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' });
+  try {
+    await installProbes(page, { mode: 'progress' });
+    const payload = fixture(400);
+    payload.tasks.forEach(task => { task.status = 'active'; });
+    const task = payload.tasks[1];
+    await controlGet(page, 'study', payload);
+    let fail = false;
+    await page.route('**/api/study-task-update', async route => {
+      const patch = route.request().postDataJSON();
+      assert.equal(patch.id, task.id);
+      await route.fulfill(fail
+        ? { status: 500, json: { error: 'Test save failure' } }
+        : { json: { task: { ...task, status: patch.status } } });
+    });
+    await page.goto(url + '/index.html');
+    await click(page, studySpine);
+    const active = page.locator('[data-role="study-progress-list"]');
+    const done = page.locator('[data-role="study-completed-list"]');
+    const cardSelector = '.study-progress-card[data-id="task-1"]';
+    await active.locator(cardSelector).waitFor();
+    const saved = page.waitForResponse(response => response.url().endsWith('/api/study-task-update') && response.ok());
+    const result = await active.evaluate(async (list, selector) => {
+      const card = list.querySelector(selector);
+      const title = list.querySelector('[data-id="task-2"] .study-progress-card-head strong');
+      title.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+      title.textContent = 'Editing another task';
+      const observer = new MutationObserver(() => {});
+      observer.observe(list, { childList: true });
+      const start = performance.now();
+      card.querySelector('.study-progress-check').click();
+      const syncMs = performance.now() - start;
+      const removed = observer.takeRecords().flatMap(record => Array.from(record.removedNodes)).map(el => el.dataset.id);
+      observer.disconnect();
+      const frameMs = await new Promise(resolve => requestAnimationFrame(() => resolve(performance.now() - start)));
+      return { syncMs, frameMs, removed, editing: document.activeElement === title && title.textContent === 'Editing another task' };
+    }, cardSelector);
+    assert.deepEqual(result.removed, ['task-1'], 'completing one task leaves other cards mounted');
+    assert.equal(result.editing, true, 'another title keeps its draft and focus');
+    await page.keyboard.press('Escape');
+    await saved;
+    await done.locator(cardSelector).waitFor();
+    fail = true;
+    const rejected = page.waitForResponse(response => response.url().endsWith('/api/study-task-update') && response.status() === 500);
+    await click(page, '[data-role="study-completed-list"] ' + cardSelector + ' .study-progress-check');
+    await rejected;
+    await done.locator(cardSelector).waitFor();
+    assert.equal(await active.locator(cardSelector).count(), 0, 'failed restore returns the task to the completed column');
+    console.log(JSON.stringify({ page: 'study', count: 400, ...result }));
+  } finally {
+    await page.close();
+  }
+}
+
+async function checkActivityRefreshInteraction(browser, url, reducedMotion) {
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion });
+  try {
+    await page.addInitScript(() => {
+      localStorage.setItem('canvas:startWorkspace:v1', 'canvas');
+      localStorage.setItem('canvas:globalSystem:v1', JSON.stringify({ preload: false }));
+    });
+    const year = new Date().getFullYear();
+    await page.route('**/api/study-activity*', route => route.fulfill({ json: { year, years: [year], days: {} } }));
+    await page.goto(url + '/index.html');
+    await click(page, '.cadence-spine-tab');
+    await page.locator('.cadence-cell').first().waitFor({ state: 'attached' });
+    const session = await page.context().newCDPSession(page);
+    const { result } = await session.send('Runtime.evaluate', {
+      expression: 'document.querySelector(\'[data-role="study-cadence"]\')',
+    });
+    const countListeners = async () => {
+      const { listeners } = await session.send('DOMDebugger.getEventListeners', { objectId: result.objectId });
+      return ['pointerenter', 'pointermove', 'pointerleave'].map(type => listeners.filter(listener => listener.type === type).length);
+    };
+    assert.deepEqual(await countListeners(), [1, 1, 1]);
+    for (let i = 0; i < 6; i++) {
+      assert(await page.evaluate(async () => {
+        StudyActivity.reload();
+        return StudyActivity.awaitReady();
+      }));
+    }
+    await page.evaluate(() => RelatumI18n.setLanguage('en'));
+    assert.deepEqual(await countListeners(), [1, 1, 1], 'refresh and language replacement release the previous hover handlers');
+    const requests = await page.locator('[data-role="study-cadence"]').evaluate(host => {
+      const frame = window.requestAnimationFrame;
+      let count = 0;
+      window.requestAnimationFrame = callback => { count++; return frame(callback); };
+      try {
+        host.dispatchEvent(new PointerEvent('pointermove', { bubbles: true }));
+        return count;
+      } finally {
+        window.requestAnimationFrame = frame;
+      }
+    });
+    assert.equal(requests, reducedMotion === 'reduce' ? 0 : 1);
+    console.log(JSON.stringify({ page: 'cadence', reducedMotion, listeners: await countListeners(), requests }));
+  } finally {
+    await page.close();
+  }
+}
+
 async function checkTreeFreeItemComposition(browser, url) {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' });
   page.setDefaultTimeout(8000);
@@ -1353,6 +1455,11 @@ async function main() {
       headless: true,
       executablePath: process.env.RELATUM_EDGE_PATH || 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
     });
+    if (process.argv.includes('--workspace-hotpaths')) {
+      await checkStudyProgressCardUpdates(browser, url);
+      for (const reducedMotion of ['no-preference', 'reduce']) await checkActivityRefreshInteraction(browser, url, reducedMotion);
+      return;
+    }
     if (process.argv.includes('--tree-visual-merges')) {
       for (const scenario of ['basic', 'visual-only', 'blocked', 'split', 'fallback', 'branch']) {
         await checkTreeVisualMerges(browser, url, dataRoot, scenario);

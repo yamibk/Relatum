@@ -51,6 +51,8 @@
   let optimisticTaskSeq = 0;
   const reorderTimers = new Map();
   const reorderChains = new Map();
+  const progressCardSignatures = new WeakMap();
+  const progressCardExitTimers = new WeakMap();
   let progressDrag = null;            // 进度面板拖拽排序状态
   let progressFlipAnims = new Map();  // 拖拽让位 FLIP 动画
   let progressDragClickGuard = '';    // 拖拽松手后吞掉紧随的 click
@@ -2459,6 +2461,10 @@
     }
   }
 
+  function progressCardSignature(task, progress = taskProgress(task)) {
+    return JSON.stringify([task.status, task.title, task.color, progress.current, progress.target, progress.milestones]);
+  }
+
   function buildProgressCard(task, completed) {
     const progress = taskProgress(task);
     const goalReady = !completed && studyGoalReady(task, progress);
@@ -2545,6 +2551,7 @@
 
     card.appendChild(detailGroup);
     applyTaskColor(card, task);
+    progressCardSignatures.set(card, progressCardSignature(task, progress));
     return card;
   }
 
@@ -3107,7 +3114,7 @@
     }
   }
 
-  function syncProgressCardFromTask(card, task) {
+  function syncProgressCardFromTask(card, task, signature) {
     if (!card || !task) return;
     const progress = taskProgress(task);
     const completed = task.status === 'done';
@@ -3134,7 +3141,8 @@
 
     // 标题
     const title = card.querySelector('.study-progress-card-head strong');
-    if (title) title.textContent = task.title || '未命名任务';
+    const renaming = card.classList.contains('renaming');
+    if (title && !renaming) title.textContent = task.title || '未命名任务';
 
     // 进度数值
     const value = card.querySelector('.study-progress-value');
@@ -3161,89 +3169,90 @@
 
     // 颜色（增量同步时也要跟随）
     applyTaskColor(card, task);
+    if (renaming) progressCardSignatures.delete(card);
+    else progressCardSignatures.set(card, signature ?? progressCardSignature(task, progress));
   }
 
   // —— 增量同步：不销毁卡片，只更新 / 移动 / 新增 / 移除 ——
   function incrementalSyncCardList(container, tasks, completed, emptyMessage, options) {
     if (!container) return;
-    // 切页静音：整版淡出淡入期间不叠加卡片级退场/入场动画，旧卡片直接移除、新卡片直接就位
-    var silent = !!(options && options.pageSwitch);
-
-    // 收集现有卡片
-    var existing = {};
-    var cardList = Array.from(container.querySelectorAll('.study-progress-card'));
-    cardList.forEach(function (card) {
-      if (card.dataset.id) existing[card.dataset.id] = card;
-    });
-
-    var desiredIds = {};
-    tasks.forEach(function (t) { desiredIds[t.id] = true; });
-
-    // 移除不在目标集合中的卡片（带退场动画）
-    cardList.forEach(function (card) {
-      if (!desiredIds[card.dataset.id]) {
-        if (!silent && !prefersReduced) {
-          card.classList.add('is-leaving');
-          setTimeout(function () { if (card.parentNode) card.parentNode.removeChild(card); }, 280);
-        } else {
-          if (card.parentNode) card.parentNode.removeChild(card);
+    const animate = !options?.pageSwitch && !prefersReduced;
+    const desiredIds = new Set(tasks.map(task => task.id));
+    const existing = new Map();
+    for (const card of Array.from(container.children)) {
+      if (!card.classList.contains('study-progress-card')) continue;
+      if (desiredIds.has(card.dataset.id)) {
+        const exitTimer = progressCardExitTimers.get(card);
+        if (exitTimer !== undefined) {
+          clearTimeout(exitTimer);
+          progressCardExitTimers.delete(card);
+          card.classList.remove('is-leaving');
         }
+        existing.set(card.dataset.id, card);
+      } else if (animate && tasks.length) {
+        if (progressCardExitTimers.has(card)) continue;
+        card.classList.add('is-leaving');
+        container.appendChild(card);
+        progressCardExitTimers.set(card, setTimeout(function () {
+          progressCardExitTimers.delete(card);
+          card.remove();
+        }, 280));
+      } else {
+        clearTimeout(progressCardExitTimers.get(card));
+        progressCardExitTimers.delete(card);
+        card.remove();
       }
-    });
+    }
 
-    // 空态处理
+    let empty = container.querySelector('.study-progress-empty');
     if (!tasks.length) {
-      container.innerHTML = '';
       if (emptyMessage) {
-        var empty = document.createElement('p');
-        empty.className = 'study-progress-empty';
-        empty.textContent = emptyMessage;
-        container.appendChild(empty);
+        if (!empty) {
+          empty = document.createElement('p');
+          empty.className = 'study-progress-empty';
+          container.appendChild(empty);
+        }
+        if (empty.textContent !== emptyMessage) empty.textContent = emptyMessage;
+      } else {
+        empty?.remove();
       }
       return;
     }
+    empty?.remove();
 
-    // 移除空态占位
-    var existingEmpty = container.querySelector('.study-progress-empty');
-    if (existingEmpty) existingEmpty.remove();
-
-    // 按顺序摆放：已存在的移动位置 + 同步内容，不存在的创建新卡片
-    // 若卡片结构不匹配（如新增/移除了进度条），则重建而非同步
-    var fragment = document.createDocumentFragment();
-    tasks.forEach(function (task) {
-      var card = existing[task.id];
-      if (card && cardProgressStructureOk(card, task, completed)) {
-        syncProgressCardFromTask(card, task);
-        fragment.appendChild(card);   // 从原位置移入 fragment
-      } else {
-        if (card && card.parentNode) card.parentNode.removeChild(card);
+    let next = container.firstElementChild;
+    const entering = [];
+    tasks.forEach(function (task, index) {
+      const old = existing.get(task.id);
+      const signature = progressCardSignature(task);
+      const changed = signature !== progressCardSignatures.get(old);
+      let card = old;
+      if (!old || (changed && !cardProgressStructureOk(old, task, completed))) {
         card = buildProgressCard(task, completed);
-        if (!silent && !prefersReduced && !completed) card.classList.add('is-entering');
-        fragment.appendChild(card);
+        if (old) {
+          old.replaceWith(card);
+          if (next === old) next = card;
+        }
+        if (animate && !completed) {
+          card.classList.add('is-entering');
+          entering.push(card);
+        }
+      } else if (changed) {
+        syncProgressCardFromTask(card, task, signature);
       }
-    });
-
-    // 保留正在退场的卡片，其余清空后放入新 fragment
-    var leavingCards = [];
-    Array.from(container.children).forEach(function (child) {
-      if (child.classList.contains('study-progress-card') && child.classList.contains('is-leaving')) {
-        leavingCards.push(child);
+      if (card === next) {
+        next = next.nextElementSibling;
+      } else if (card.parentNode === container && typeof container.moveBefore === 'function') {
+        container.moveBefore(card, next);
+      } else {
+        container.insertBefore(card, next);
       }
+      const row = String(Math.min(index, 7));
+      if (card.style.getPropertyValue('--study-row-index') !== row) card.style.setProperty('--study-row-index', row);
     });
-    container.innerHTML = '';
-    container.appendChild(fragment);
-    // 为错峰入场动画设置行序号（复刻专注页 --daily-row-index）
-    var allCards = container.querySelectorAll('.study-progress-card:not(.is-leaving)');
-    allCards.forEach(function (card, i) {
-      card.style.setProperty('--study-row-index', String(Math.min(i, 7)));
-    });
-    leavingCards.forEach(function (card) { container.appendChild(card); });
-
-    // 清除入场类（动画播完后）
-    if (!silent && !prefersReduced) {
-      var enteringCards = container.querySelectorAll('.study-progress-card.is-entering');
+    if (entering.length) {
       setTimeout(function () {
-        enteringCards.forEach(function (el) { el.classList.remove('is-entering'); });
+        entering.forEach(function (card) { card.classList.remove('is-entering'); });
       }, 460);
     }
   }
