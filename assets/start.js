@@ -179,7 +179,7 @@
   const workspaceRuntime = window.RelatumWorkspaceRuntime.create({
     turnSpeed: () => startTurnSpeed,
     onChange: () => syncStartPageActivity(),
-    onCanvasReveal: () => syncActiveSpineOrb({ animate: false }),
+    onCanvasReveal: () => spineView?.invalidate({ animate: false }),
     notice: (title, message) => showStartNotice(message, title),
   });
 

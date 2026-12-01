@@ -3,6 +3,7 @@
 (function () {
   'use strict';
 
+  const CARRIER_SIZE = 38;
   const COLORS = {
     review: ['#d8796d', 'rgba(216,121,109,.3)'],
     calendar: ['#b6814d', 'rgba(182,129,77,.3)'],
@@ -131,6 +132,11 @@
     }
     function measure() {
       const rect = spine.getBoundingClientRect();
+      // The carrier only translates, so its displayed size gives the scale
+      // inherited from the workspace entrance. Keep marker offsets in local CSS pixels.
+      const carrier = orb.getBoundingClientRect();
+      const scaleX = carrier.width / CARRIER_SIZE;
+      const scaleY = carrier.height / CARRIER_SIZE;
       const scrollTop = spine.scrollTop;
       const height = spine.clientHeight;
       const nextBoxes = new Map();
@@ -139,8 +145,9 @@
         const box = target.getBoundingClientRect();
         if (!box.width || !box.height) return;
         nextBoxes.set(target, {
-          x: box.left - rect.left, y: box.top - rect.top + scrollTop,
-          width: box.width, height: box.height, right: box.right, top: box.top
+          x: (box.left - rect.left) / scaleX, y: (box.top - rect.top) / scaleY + scrollTop,
+          width: box.width / scaleX, height: box.height / scaleY,
+          viewportRight: box.right, viewportCenterY: box.top + box.height / 2
         });
         if (!target.classList.contains('study-spine-tab')) return;
         const glyph = target.querySelector(':scope > span:not(.dot-bubble)');
@@ -214,16 +221,16 @@
       restoreFrame = 0;
       toggle(spine, 'spine-marker-no-transition', noMotion);
       toggle(spine, 'spine-motion-suspended', false);
-      const x = activeBox.x + (activeBox.width - 38) / 2;
-      const y = activeBox.y + (activeBox.height - 38) / 2;
+      const x = activeBox.x + (activeBox.width - CARRIER_SIZE) / 2;
+      const y = activeBox.y + (activeBox.height - CARRIER_SIZE) / 2;
       const activeShape = shape(active);
       if (orb.dataset.shape !== activeShape) orb.dataset.shape = activeShape;
       style(orb, 'transform', 'translate3d(' + x + 'px,' + y + 'px,0)');
       style(track, 'transform', 'translate3d(' + (-x) + 'px,' + (-y) + 'px,0)');
       const hoverShape = shape(marker);
       if (hover.dataset.shape !== hoverShape) hover.dataset.shape = hoverShape;
-      style(hover, 'transform', 'translate3d(' + (markerBox.x + (markerBox.width - 38) / 2)
-        + 'px,' + (markerBox.y + (markerBox.height - 38) / 2) + 'px,0)');
+      style(hover, 'transform', 'translate3d(' + (markerBox.x + (markerBox.width - CARRIER_SIZE) / 2)
+        + 'px,' + (markerBox.y + (markerBox.height - CARRIER_SIZE) / 2) + 'px,0)');
       style(rail, 'transform', 'translate3d(0,' + (markerBox.y + markerBox.height / 2 - 9) + 'px,0)');
       const palette = color(marker);
       style(spine, '--spine-hover-color', palette[0]);
@@ -231,8 +238,8 @@
       const bubble = bubbleTarget && bubbleTarget.querySelector('.dot-bubble');
       if (bubble) {
         const box = boxes.get(bubbleTarget);
-        style(bubble, 'left', Math.round(box.right + 8) + 'px');
-        style(bubble, 'top', Math.round(box.top + box.height / 2) + 'px');
+        style(bubble, 'left', Math.round(box.viewportRight + 8) + 'px');
+        style(bubble, 'top', Math.round(box.viewportCenterY) + 'px');
       }
       toggle(orb, 'show', true);
       toggle(spine, 'spine-marker-visible', true);

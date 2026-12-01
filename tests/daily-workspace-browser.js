@@ -7,6 +7,19 @@ const repo = path.resolve(__dirname, '..');
 const python = process.env.RELATUM_PYTHON || 'python';
 const edge = process.env.RELATUM_EDGE_PATH;
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+function spineAlignment() {
+  const target = document.querySelector('.left-spine .is-target[data-group-id="__inbox__"]').getBoundingClientRect();
+  const orb = document.querySelector('.spine-active-orb.show').getBoundingClientRect();
+  const rail = document.querySelector('.spine-hover-rail').getBoundingClientRect();
+  const centerY = target.top + target.height / 2;
+  return {
+    orb: Math.hypot(target.left + target.width / 2 - orb.left - orb.width / 2,
+      centerY - orb.top - orb.height / 2),
+    rail: Math.abs(centerY - rail.top - rail.height / 2),
+  };
+}
+
 (async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'relatum-daily-'));
   const net = require('node:net'), socket = net.createServer();
@@ -20,6 +33,8 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
     browser = await chromium.launch({ executablePath: edge, headless: true, args: ['--disable-gpu-sandbox'] });
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     const page = await context.newPage(), errors = [], requests = [];
+    assert((await page.request.post(base + '/api/new', { data: {} })).ok());
+    await context.addInitScript(() => localStorage.setItem('canvas:activeGroup', '__inbox__'));
     page.on('pageerror', e => { errors.push(e.message); console.log('PAGE ERROR:', e.message); });
     page.on('request', r => requests.push(new URL(r.url()).pathname));
     page.on('console', msg => { if (msg.type() === 'error') console.log('CONSOLE:', msg.text()); });
@@ -36,6 +51,24 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
     await page.evaluate(() => RelatumStartWorkspace.set('daily'));
     assert.equal(attempts, 2, 'failed workspace script can be retried');
     await page.waitForSelector('.daily-navigation');
+    await page.waitForSelector('.focus-daily-list');
+    await page.evaluate(async () => {
+      await RelatumStartWorkspace.set('canvas');
+      const panel = document.querySelector('[data-start-workspace-panel="canvas"]');
+      const entrance = panel.getAnimations().find(animation => animation.animationName === 'startWorkspaceEnterBack');
+      entrance.pause();
+      entrance.currentTime = 24;
+      await entrance.ready;
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    });
+    const duringEntrance = await page.evaluate(spineAlignment);
+    assert(duringEntrance.orb < .15 && duringEntrance.rail < .15,
+      `Canvas spine stays centered during the scaled workspace entrance: ${JSON.stringify(duringEntrance)}`);
+    await page.waitForFunction(() => !document.querySelector('[data-start-workspace-panel="canvas"].workspace-entering'));
+    const afterEntrance = await page.evaluate(spineAlignment);
+    assert(afterEntrance.orb < .15 && afterEntrance.rail < .15,
+      `Canvas spine stays centered after the workspace entrance: ${JSON.stringify(afterEntrance)}`);
+    await page.evaluate(() => RelatumStartWorkspace.set('daily'));
     await page.waitForSelector('.focus-daily-list');
     await page.locator('[data-action="daily-compose-toggle"]').click();
     await page.locator('[data-role="focus-daily-input"]').fill('每天阅读');
