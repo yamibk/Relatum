@@ -68,4 +68,26 @@ assert.strictEqual(concurrent.highestPage, 9);
 model.removeEntry(concurrent, 'd');
 assert.strictEqual(concurrent.entries.some((entry) => entry.id === 'd'), false);
 
+const large = { version: 2, revision: 1, highestPage: 2, pageUnits: {}, entries: Array.from({ length: 12000 }, (_, i) => ({
+  id: String(i), type: i % 2 ? 'expense' : 'income', amountCents: i + 1, ledgerPage: i % 2 + 1,
+  date: i % 3 ? '2026-08-28' : '2026-07-01', createdAt: '2026-07-01T10:00:00',
+})) };
+const august = { year: 2026, month: 8, page: 1 };
+const july = { ...august, month: 7 };
+const all = { ...august, viewMode: 'cumulative' };
+const expected = model.derivePayload(large, august);
+model.indexLedger(large);
+const indexed = model.derivePayload(large, august);
+assert.deepStrictEqual(indexed, expected);
+assert.strictEqual(model.derivePayload(large, august).entries, indexed.entries);
+const untouched = model.derivePayload(large, { ...august, page: 2 }).entries;
+const oldRow = large.entries[0];
+model.upsertEntry(large, oldRow.id, { ...oldRow, date: '2026-08-28', amountCents: 500 });
+assert.strictEqual(model.derivePayload(large, august).summary.incomeCents, expected.summary.incomeCents + 500n);
+assert(!model.derivePayload(large, july).entries.some(entry => entry.id === oldRow.id));
+assert.strictEqual(model.derivePayload(large, { ...august, page: 2 }).entries, untouched);
+assert.equal(model.derivePayload(large, all).entries.length, 6000);
+model.upsertEntry(large, oldRow.id, oldRow);
+assert.deepStrictEqual(model.derivePayload(large, august), expected);
+
 console.log('ledger model regression tests passed');

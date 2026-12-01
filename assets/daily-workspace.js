@@ -17,10 +17,12 @@
     'study-palette.js': () => window.RelatumStudyPalette, 'ledger-model.js': () => window.RelatumLedgerModel,
     'focus-service.js': () => window.RelatumFocusService, 'start-sticky-notes.js': () => window.RelatumStartPageNotes,
     'image-markup-core.js': () => window.RelatumImageMarkupCore, 'review-controls.js': () => window.RelatumReviewControls };
-  const instances = new Map(), snapshots = new Map(), prepared = new Map(), styles = new Map();
+  const instances = new Map(), snapshots = new Map(), sharedReads = new Map(), styles = new Map();
+  const dailySummaryPath = '/api/daily?view=summary';
+  const focusDataPath = '/api/focus';
   let active = false, current = '', releaseTimer = 0, leavingWorkspace = false;
   let releaseVersion = 0, leftAt = null, exitFinished = false;
-  let warmup = null, dataVersion = 0, pending = null, pageHidden = false;
+  let warmup = null, dataDay = new Date().toDateString(), pending = null, pageHidden = false;
   let composing = null, inputVersion = 0, retiring = null;
   let sliderTarget = '', sliderFrame = 0, sliderRestore = 0, sliderInstant = false, sliderReady = false, navResize = null;
   let wheelAccum = 0, wheelResetTimer = 0;
@@ -34,7 +36,7 @@
   element.addEventListener('compositionend', event => {
     if (composing !== event.target) return;
     composing = null;
-    if (pending) scheduleNavigation(pending, pageTurnDelay);
+    if (pending) scheduleNavigation(pending);
   }, true);
   const visible = () => active && !pageHidden && !document.hidden && document.documentElement.dataset.desktopMinimized !== '1';
   const available = () => pageLayout.items('daily').map(item => item.id);
@@ -151,27 +153,52 @@
     });
     styles.set(src, pending); return pending;
   }
-  function changed() { dataVersion++; prepared.clear(); }
-  async function read(path, options = {}) {
-    if (path === '/api/daily' && !features.enabled('daily.tasks')) return { tasks: [], groups: [] };
-    const cached = prepared.get(path);
-    if (cached && !options.signal?.aborted) { prepared.delete(path); return cached; }
-    const response = await fetch(path, options), json = await response.json();
+  function invalidateRead(path) {
+    sharedReads.get(path)?.controller.abort();
+    sharedReads.delete(path);
+  }
+  function changed(event) {
+    const path = String(event?.detail?.path || '');
+    if (!path || path.startsWith('/api/daily-')) invalidateRead(dailySummaryPath);
+    if (!path || path.startsWith('/api/focus-')) invalidateRead(focusDataPath);
+  }
+  async function fetchData(path, signal) {
+    const response = await fetch(path, { signal }), json = await response.json();
     if (!response.ok || json.ok === false) throw new Error(json.error || '读取失败');
     return json;
+  }
+  async function read(path, { signal, fresh = false } = {}) {
+    if (signal?.aborted) throw signal.reason;
+    if (path === dailySummaryPath && !features.enabled('daily.tasks')) return { tasks: [], groups: [] };
+    if (path !== dailySummaryPath && path !== focusDataPath) return fetchData(path, signal);
+    const today = new Date().toDateString();
+    if (today !== dataDay) { dataDay = today; changed(); }
+    if (fresh) invalidateRead(path);
+    let entry = sharedReads.get(path);
+    if (!entry) {
+      const controller = new AbortController();
+      entry = { controller, promise: fetchData(path, controller.signal).catch(error => {
+        if (sharedReads.get(path)?.controller === controller) sharedReads.delete(path);
+        throw error;
+      }) };
+      sharedReads.set(path, entry);
+    }
+    const data = await entry.promise;
+    if (signal?.aborted) throw signal.reason;
+    if (entry.controller.signal.aborted) throw entry.controller.signal.reason;
+    return data;
   }
   function cancelWarmup() { warmup?.abort(); warmup = null; }
   function prepare() {
     cancelWarmup();
     if (!visible() || !current || features.preloadEnabled === false) return;
-    const controller = warmup = new AbortController(), version = dataVersion;
+    const controller = warmup = new AbortController();
     (async () => {
-      for (const [feature, path] of [['tasks', '/api/daily'], ['focus', '/api/focus']]) {
-        if (!available().includes(feature) || current === feature || prepared.has(path)) continue;
+      for (const [feature, path] of [['tasks', dailySummaryPath], ['focus', focusDataPath]]) {
+        if (!available().includes(feature) || current === feature || sharedReads.has(path)) continue;
         await window.RelatumWorkspaceRuntime.preparation().waitForIdle(controller.signal);
-        if (!visible() || !available().includes(feature) || version !== dataVersion) return;
-        const json = await read(path, { signal: controller.signal });
-        if (!controller.signal.aborted && visible() && version === dataVersion) prepared.set(path, json);
+        if (!visible() || !available().includes(feature) || controller.signal.aborted) return;
+        await read(path, { signal: controller.signal });
       }
     })().catch(() => {}).finally(() => { if (warmup === controller) warmup = null; });
   }
@@ -230,7 +257,7 @@
       if (Math.abs(wheelAccum) < 24) return;
       wheelAccum = 0;
       const next = order[index + direction];
-      if (next) requestPage(next, {}, pageTurnDelay);
+      if (next) requestPage(next, {}, 0, { instant: true });
     };
     nav.addEventListener('wheel', turnWithWheel, { passive: false });
     stage.addEventListener('wheel', turnWithWheel, { passive: false });
@@ -395,6 +422,8 @@
   function stopPreparation(request) {
     if (!request) return;
     clearTimeout(request.timer);
+    cancelAnimationFrame(request.frame);
+    request.timer = request.frame = 0;
     request.controller?.abort();
     request.controller = null;
   }
@@ -411,10 +440,17 @@
     else { holdRetiring(''); restorePage(); }
     queueSlider(instant);
   }
-  function scheduleNavigation(request, delay) {
+  function scheduleNavigation(request) {
     if (composing?.isConnected) return;
+    if (request.instant) {
+      request.frame = requestAnimationFrame(() => {
+        request.frame = 0;
+        prepareNavigation(request);
+      });
+      return;
+    }
     if (request.id !== current) previewPage();
-    request.timer = setTimeout(() => prepareNavigation(request), delay);
+    request.timer = setTimeout(() => prepareNavigation(request), request.delay);
   }
   async function prepareNavigation(request) {
     if (pending !== request || !visible()) return;
@@ -436,7 +472,7 @@
         } while (savedInput !== inputVersion);
       }
       if (commitLayout && !commitLayout()) return;
-      if (changing) showPage(id, entry, params, Math.sign(order.indexOf(id) - request.previousIndex) || 1);
+      if (changing) showPage(id, entry, params, Math.sign(order.indexOf(id) - request.previousIndex) || 1, request.instant);
       else if (entry && params.day) locateDay(entry, params);
       ok = true;
     } catch (error) {
@@ -448,28 +484,35 @@
       }
     }
   }
-  function requestPage(id, params, delay, { order = available(), commitLayout } = {}) {
+  function requestPage(id, params, delay, { order = available(), commitLayout, instant = false } = {}) {
     if (!visible() || leavingWorkspace || (id && !order.includes(id))) {
       if (pages[id] && !available().includes(id)) hiddenPageNotice();
       return Promise.resolve(false);
     }
     const hasParams = !!Object.keys(params).length;
-    if (pending?.id === id && !hasParams && !commitLayout && !pending.commitLayout) return pending.promise;
+    if (pending?.id === id && pending.instant === instant && !hasParams && !commitLayout && !pending.commitLayout) return pending.promise;
     if (current === id && instances.get(id)?.front && !hasParams && !commitLayout) {
-      if (pending) cancelNavigation(false);
+      if (pending) cancelNavigation(instant);
       return Promise.resolve(true);
+    }
+    if (instant && pending?.instant && pending.frame) {
+      pending.id = id; pending.order = order;
+      sliderTarget = id; queueSlider();
+      return pending.promise;
     }
     settleNavigation(false);
     const previous = instances.get(current);
     if (previous) previous.action = null;
     const currentIndex = order.indexOf(current);
-    const request = { id, params, commitLayout, order, previousIndex: currentIndex < 0 ? available().indexOf(current) : currentIndex };
+    const request = { id, params, commitLayout, order, delay, instant,
+      previousIndex: currentIndex < 0 ? available().indexOf(current) : currentIndex };
     request.promise = new Promise(resolve => { request.resolve = resolve; });
     pending = request;
     sliderTarget = id; queueSlider();
     if (id === current) restorePage(false);
-    holdRetiring(id);
-    scheduleNavigation(request, delay);
+    if (instant) restorePage(true);
+    else holdRetiring(id);
+    scheduleNavigation(request);
     return request.promise;
   }
   function navigate(id, params = {}) {
@@ -483,12 +526,12 @@
       if (isCurrent()) return entry.api.showDay?.(params.day, params.sessionId, { isCurrent });
     }).catch(error => { if (isCurrent() && error.name !== 'AbortError') notice(error); });
   }
-  function showPage(id, entry, params = {}, direction = 1) {
+  function showPage(id, entry, params = {}, direction = 1, instant = false) {
     cancelWarmup();
     const previous = instances.get(current);
     const change = previous && previous !== entry && !previous.root.hidden;
-    const animate = change && previous.front && canAnimate();
-    const resume = !!entry && canAnimate() && entry.root.classList.contains('daily-motion-frozen');
+    const animate = !instant && change && previous.front && canAnimate();
+    const resume = !instant && !!entry && canAnimate() && entry.root.classList.contains('daily-motion-frozen');
     const incoming = resume && retiring === entry ? pageFrame(entry) : null;
     const outgoing = animate ? pageFrame(previous) : null;
     if (retiring) {
@@ -515,7 +558,7 @@
     entry.root.hidden = false;
     entry.root.scrollTop = entry.state.scrollTop || 0;
     if (animate) playEntrance(entry, direction, incoming);
-    const activation = startEntry(entry, { resumeMotion: resume });
+    const activation = startEntry(entry, { resumeMotion: resume, instant });
     if (params.day) locateDay(entry, params, activation);
     if (restoreFocus) element.querySelector('[data-daily-page="' + id + '"]')?.focus({ preventScroll: true });
     try { localStorage.setItem('daily:page:v1', id); } catch (_) {}
@@ -533,7 +576,7 @@
   function notice(error) {
     window.RelatumDailyLoader.toast(typeof error === 'string' ? error : error.message);
   }
-  function startEntry(entry, { resumeMotion = false } = {}) {
+  function startEntry(entry, { resumeMotion = false, instant = false } = {}) {
     if (resumeMotion) {
       entry.root.classList.remove('daily-motion-frozen');
       entry.scopes.forEach(scope => scope.resumeMotion());
@@ -549,7 +592,7 @@
     if (scroller) scroller.scrollTop = entry.state.innerScrollTop || 0;
     const pendingScroll = scroller && entry.state.innerScrollTop > scroller.scrollTop;
     const activation = Promise.resolve().then(() => {
-      if (isCurrent()) return entry.api.activate?.({ workspaceReturn, resumeMotion });
+      if (isCurrent()) return entry.api.activate?.({ workspaceReturn, resumeMotion, instant });
     }).then(() => {
       if (isCurrent()) {
         if (pendingScroll && !scroller.scrollTop) scroller.scrollTop = entry.state.innerScrollTop;
@@ -578,7 +621,7 @@
   function afterLeave() {
     if (active || exitFinished) return;
     exitFinished = true; leftAt = Date.now();
-    navResize?.disconnect(); navResize = null; prepared.clear();
+    navResize?.disconnect(); navResize = null; changed();
     instances.forEach(clearInnerMotion);
     scheduleRelease();
   }
@@ -588,12 +631,14 @@
     cancelNavigation();
     stopSlider(); navResize?.disconnect(); navResize = null;
     instances.forEach((entry, id) => { clearPageMotion(entry); entry.api.destroy?.(); snapshots.set(id, { ...entry.state }); entry.scopes.forEach(scope => scope.destroy()); entry.root.remove(); });
-    instances.clear(); prepared.clear(); element.replaceChildren(); current = '';
+    instances.clear(); changed(); element.replaceChildren(); current = '';
     styles.forEach(pending => pending.then(link => link.remove()).catch(() => {})); styles.clear();
   }
   async function activate() {
     if (!active && exitFinished && leftAt !== null && Date.now() - leftAt >= retentionMs()) release();
-    cancelRelease(); leftAt = null; exitFinished = false; active = true;
+    cancelRelease(); leftAt = null; exitFinished = false;
+    if (!active) changed();
+    active = true;
     await css('daily-workspace.css');
     if (!active) return false;
     makeShell();
@@ -622,7 +667,7 @@
     } finally { leavingWorkspace = false; }
     if (!active) return true;
     cancelNavigation();
-    stopSlider(); cancelWarmup(); deactivatePage({ freeze: canAnimate() }); active = false;
+    stopSlider(); cancelWarmup(); deactivatePage({ freeze: canAnimate() }); active = false; changed();
     instances.forEach(entry => { entry.workspaceReturn = true; });
     cancelRelease(); leftAt = null; exitFinished = false;
     return true;
@@ -632,7 +677,7 @@
     const entry = instances.get(current);
     if (!visible()) {
       cancelNavigation();
-      composing = null; stopSlider(); deactivatePage();
+      composing = null; stopSlider(); deactivatePage(); changed();
       if (entry) clearInnerMotion(entry);
     } else if (entry && available().includes(current)) {
       queueSlider(true);
@@ -657,7 +702,7 @@
   document.addEventListener('relatum:page-layout', event => {
     if (event.detail.workspace !== 'daily') return;
     if (pending?.id && !available().includes(pending.id)) cancelNavigation();
-    cancelWarmup(); prepared.clear(); orderNavigation();
+    cancelWarmup(); changed(); orderNavigation();
     if (visible() && !available().includes(current)) {
       const target = available()[0];
       if (target) navigate(target);

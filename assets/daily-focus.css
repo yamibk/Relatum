@@ -467,6 +467,7 @@ html[data-ui-language="en"] .focus-mode-caption {
   to { transform: scale(1); opacity: 1; }
 }
 @media (prefers-reduced-motion: reduce){ .focus-dot { animation: none; }}
+.focus-dot.focus-dot-direct { animation: none; }
 
 .focus-footprint-note { margin: 0; font-size: 12px; color: var(--text-secondary); }
 [data-role="focus-view"][data-has-sessions="0"] .focus-footprint { gap: 0; }

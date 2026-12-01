@@ -49,6 +49,8 @@
     state.year = host.state.year; state.month = host.state.month; state.activatedOnce = true;
   }
   const dayGroups = new Map();
+  const closingPopovers = new Set();
+  let railPage = 0, railLabel = '';
   // 视图按页独立：viewMode 只镜像当前页，切页与保存视图时同步；
   // 隐藏小数点同样按页独立，hideDecimals 只镜像当前页。
   state.viewMode = viewForPage(state.page);
@@ -275,7 +277,7 @@
   function applyLedgerPayload(payload) {
     if (!payload || payload.version !== 2 || !Number.isSafeInteger(payload.revision)
         || !Array.isArray(payload.entries)) return;
-    state.ledger = payload;
+    state.ledger = model.indexLedger(payload);
     if (state.draft && state.draft.clientId
         && payload.entries.some((entry) => entry.id === state.draft.clientId)) {
       state.highlightId = state.draft.clientId; state.draft = null;
@@ -304,10 +306,16 @@
       body: JSON.stringify(body) });
   }
 
-  function postInOrder(id, path, body) {
+  function postInOrder(id, path, body, commit, rollback) {
     const previous = state.mutationChains.get(id) || Promise.resolve();
     state.pendingMutations += 1;
-    const next = previous.catch(() => {}).then(() => post(path, body));
+    const next = previous.catch(() => {}).then(() => post(path, body)).then((result) => {
+      commit(result);
+      return true;
+    }).catch((error) => {
+      rollback(error);
+      return false;
+    });
     state.mutationChains.set(id, next);
     next.finally(() => {
       if (state.mutationChains.get(id) === next) state.mutationChains.delete(id);
@@ -315,16 +323,6 @@
       flushScheduledReload();
     }).catch(() => {});
     return next;
-  }
-
-  function postTracked(path, body) {
-    state.pendingMutations += 1;
-    const pending = post(path, body);
-    pending.finally(() => {
-      state.pendingMutations = Math.max(0, state.pendingMutations - 1);
-      flushScheduledReload();
-    }).catch(() => {});
-    return pending;
   }
 
   function acceptMutationRevision(value) {
@@ -342,7 +340,7 @@
   }
 
   function flushScheduledReload() {
-    if (!state.needsReload || state.pendingMutations || state.reloadPromise) return;
+    if (!state.active || !state.needsReload || state.pendingMutations || state.reloadPromise) return;
     state.needsReload = false;
     state.reloadPromise = loadLedger({ force: true, skipFlip: true })
       .finally(() => { state.reloadPromise = null; if (state.needsReload) flushScheduledReload(); });
@@ -511,10 +509,22 @@
     const focusedPage = dom.pageRail.contains(document.activeElement)
       && document.activeElement.dataset ? document.activeElement.dataset.ledgerPage : '';
     const total = Math.min(PAGE_MAX, Math.max(pageRailCapacity(), state.page, state.highestPage));
-    const fragment = document.createDocumentFragment();
-    for (let page = 1; page <= total; page += 1) fragment.appendChild(createPageButton(page));
-    dom.pageList.replaceChildren(fragment);
-    const active = dom.pageList.querySelector('.study-task-page-button.is-active');
+    const buttons = dom.pageList.children;
+    while (buttons.length > total) buttons[buttons.length - 1].remove();
+    for (let page = buttons.length + 1; page <= total; page += 1) dom.pageList.append(createPageButton(page));
+    if (railPage !== state.page) {
+      buttons[railPage - 1]?.classList.remove('is-active');
+      buttons[railPage - 1]?.removeAttribute('aria-current');
+      railPage = state.page;
+      buttons[railPage - 1].classList.add('is-active');
+      buttons[railPage - 1].setAttribute('aria-current', 'page');
+    }
+    const label = T('账本第 {page} 页');
+    if (label !== railLabel) {
+      railLabel = label;
+      Array.from(buttons).forEach((button, index) => button.setAttribute('aria-label', label.replace('{page}', index + 1)));
+    }
+    const active = buttons[railPage - 1];
     scrollActivePageIntoView(active);
     if (focusedPage) {
       const focusTarget = dom.pageList.querySelector('[data-ledger-page="' + focusedPage + '"]') || active;
@@ -583,11 +593,9 @@
   }
 
   function displayEntries() {
-    const entries = (state.payload && state.payload.entries || []).slice();
+    const entries = state.payload?.entries || [];
     const draft = draftVisible();
-    if (draft) entries.push(draft);
-    entries.sort(model.entrySort);
-    return entries;
+    return draft ? [...entries, draft].sort(model.entrySort) : entries;
   }
 
   function groupedEntries() {
@@ -812,9 +820,15 @@
       })();
     return pending.then((payload) => {
       if (requestId !== state.requestSeq) return null;
+      if (state.pendingMutations || payload?.revision < state.ledger?.revision) {
+        root.classList.remove('is-loading');
+        state.needsReload = state.pendingMutations > 0 || !opts.force;
+        if (!opts.force) flushScheduledReload();
+        return null;
+      }
       applyLedgerPayload(payload);
       root.classList.remove('is-loading');
-      syncLedger({ skipFlip: true });
+      syncLedger({ skipFlip: true, silent: opts.instant || opts.force });
       if (opts.entrance) startPageEntrance();
       return payload;
     }).catch((error) => {
@@ -998,14 +1012,22 @@
     if (state.settingsPositionFrame) cancelAnimationFrame(state.settingsPositionFrame);
     state.settingsPositionFrame = 0; state.settings = null; state.settingsPopover = null; state.settingsTrigger = null;
     if (trigger) trigger.setAttribute('aria-expanded', 'false');
+    dismissPopover(popover, restoreFocus ? trigger : null, instant);
+  }
+
+  function dismissPopover(popover, focusTarget, instant) {
     const finish = () => {
-      if (popover.isConnected) popover.remove();
-      if (restoreFocus && trigger && trigger.isConnected) trigger.focus({ preventScroll: true });
+      closingPopovers.delete(popover);
+      popover.remove();
+      if (state.active && focusTarget?.isConnected) focusTarget.focus({ preventScroll: true });
     };
-    if (instant || reducedMotion) finish();
-    else {
-      popover.classList.remove('is-open'); popover.classList.add('is-closing'); setTimeout(finish, 190);
-    }
+    if (instant || reducedMotion) { finish(); return; }
+    popover.inert = true;
+    popover.removeAttribute('id');
+    popover.classList.remove('is-open');
+    popover.classList.add('is-closing');
+    closingPopovers.add(popover);
+    setTimeout(finish, 190);
   }
 
   function buildUnitSettings() {
@@ -1130,12 +1152,7 @@
     if (!box) return;
     state.unitPopover = null; state.unitTrigger = null; state.unitSaving = false;
     if (trigger) trigger.setAttribute('aria-expanded', 'false');
-    const finish = () => {
-      if (box.isConnected) box.remove();
-      if (restoreFocus && trigger && trigger.isConnected) trigger.focus({ preventScroll: true });
-    };
-    if (instant || reducedMotion) finish();
-    else { box.classList.remove('is-open'); box.classList.add('is-closing'); setTimeout(finish, 190); }
+    dismissPopover(box, restoreFocus ? trigger : null, instant);
   }
 
   function saveUnitSettings() {
@@ -1175,12 +1192,12 @@
     const save = box.querySelector('[data-ledger-unit-save]'); if (save) save.textContent = T('正在保存');
     applyLocalPageUnit(page, unit); syncDisplayChange();
     const seq = nextMutation('unit:' + page);
-    postInOrder('unit:' + page, '/api/ledger-page-unit', { page, unit }).then((result) => {
+    postInOrder('unit:' + page, '/api/ledger-page-unit', { page, unit }, (result) => {
       acceptMutationRevision(result.revision);
       if (!mutationCurrent('unit:' + page, seq)) return;
       applyLocalPageUnit(result.page, result.unit); closeUnitSettings(false);
       syncLedger({ skipFlip: true });
-    }).catch((requestError) => {
+    }, (requestError) => {
       scheduleLedgerReload();
       if (!mutationCurrent('unit:' + page, seq)) return;
       applyLocalPageUnit(page, previousUnit);
@@ -1223,15 +1240,15 @@
 
   // 乐观更新只改目标账目；mutation 成功合并服务端增量，失败也只回滚该目标。
   function applyLocalEntry(previousEntry, nextEntry) {
-    if (!state.ledger) state.ledger = { version: 2, revision: 0,
-      highestPage: 1, pageUnits: {}, entries: [] };
+    if (!state.ledger) state.ledger = model.indexLedger({ version: 2, revision: 0,
+      highestPage: 1, pageUnits: {}, entries: [] });
     model.upsertEntry(state.ledger, previousEntry.id, nextEntry);
     recomputeHighestPage();
   }
 
   function applyLocalPageUnit(page, unit) {
-    if (!state.ledger) state.ledger = { version: 2, revision: 0,
-      highestPage: 1, pageUnits: {}, entries: [] };
+    if (!state.ledger) state.ledger = model.indexLedger({ version: 2, revision: 0,
+      highestPage: 1, pageUnits: {}, entries: [] });
     model.setPageUnit(state.ledger, page, unit);
     recomputeHighestPage();
   }
@@ -1269,13 +1286,13 @@
       state.hideDecimals = hideDecimalsForPage(state.page); saveCurrentPage(); renderPageRail();
       state.highlightId = optimisticEntry.id;
       syncLedger({ previousRects, newIds: new Set([optimisticEntry.id]) });
-      postTracked('/api/ledger-entry-create', { id: optimisticEntry.id, ...values,
+      postInOrder(optimisticEntry.id, '/api/ledger-entry-create', { id: optimisticEntry.id, ...values,
         ledgerPage: optimisticEntry.ledgerPage,
-        color: optimisticEntry.color }).then((result) => {
+        color: optimisticEntry.color }, (result) => {
         acceptMutationRevision(result.revision);
         applyLocalEntry(optimisticEntry, result.entry);
         syncLedger();
-      }).catch((error) => {
+      }, (error) => {
         scheduleLedgerReload();
         const current = findEntry(optimisticEntry.id);
         if (current && current.pending) removeLocalEntry(current);
@@ -1296,11 +1313,11 @@
       beginMonthMotion(nextMonth.year * 12 + nextMonth.month > oldMonth.year * 12 + oldMonth.month ? 1 : -1);
     }
     state.highlightId = id; syncLedger({ previousRects });
-    postInOrder(id, '/api/ledger-entry-update', { id, ...values }).then((result) => {
+    postInOrder(id, '/api/ledger-entry-update', { id, ...values }, (result) => {
       acceptMutationRevision(result.revision);
       if (!mutationCurrent(id, seq)) return;
       applyLocalEntry(nextEntry, result.entry); syncLedger();
-    }).catch((error) => {
+    }, (error) => {
       scheduleLedgerReload();
       if (!mutationCurrent(id, seq)) return;
       applyLocalEntry(nextEntry, oldEntry);
@@ -1377,12 +1394,12 @@
       row.classList.add('is-leaving');
       removalTimer = setTimeout(finishRemovalMotion, 250);
     } else finishRemovalMotion();
-    postInOrder(id, '/api/ledger-entry-delete', { id }).then((result) => {
+    postInOrder(id, '/api/ledger-entry-delete', { id }, (result) => {
       acceptMutationRevision(result.revision);
       if (!mutationCurrent(id, seq)) return;
       // 乐观删除已经更新数据与界面；成功响应只确认修订，避免在退场计时器之外再次补位。
       removeLocalEntry(oldEntry);
-    }).catch((error) => {
+    }, (error) => {
       scheduleLedgerReload();
       if (!mutationCurrent(id, seq)) return;
       cancelRemovalMotion();
@@ -1403,11 +1420,11 @@
     applyLocalEntry(entry, nextEntry);
     const row = entryRows.get(entry.id);
     if (row) { syncEntryRow(row, nextEntry); replayClass(row, 'ledger-entry-color-updated', 380); }
-    postInOrder(entry.id, '/api/ledger-entry-update', { id: entry.id, color: value }).then((result) => {
+    postInOrder(entry.id, '/api/ledger-entry-update', { id: entry.id, color: value }, (result) => {
       acceptMutationRevision(result.revision);
       if (!mutationCurrent(entry.id, seq)) return;
       applyLocalEntry(nextEntry, result.entry); if (row) syncEntryRow(row, result.entry);
-    }).catch((error) => {
+    }, (error) => {
       scheduleLedgerReload();
       if (!mutationCurrent(entry.id, seq)) return;
       applyLocalEntry(nextEntry, oldEntry); if (row) syncEntryRow(row, oldEntry); showToast(error.message);
@@ -1715,7 +1732,7 @@
   mount();
 
   return {
-    activate({ resumeMotion = false } = {}) {
+    activate({ resumeMotion = false, instant = false } = {}) {
       state.active = true;
       // 保险清理：切页交接若被离页/重入打断，不能残留透明度、位移或入场动画。
       clearPageSwitchMotion();
@@ -1724,27 +1741,39 @@
         const today = new Date(); state.year = today.getFullYear(); state.month = today.getMonth() + 1;
         state.activatedOnce = true;
       }
-      renderPageRail(); requestAnimationFrame(renderPageRail);
-      syncLedger({ skipFlip: true });
-      if (!resumeMotion || dom.page?.classList.contains('is-revealing')) startPageEntrance();
+      renderPageRail();
+      if (!state.payload || state.payload.year !== state.year || state.payload.month !== state.month) {
+        syncLedger({ skipFlip: true, silent: instant });
+      }
+      if (!instant && (!resumeMotion || dom.page?.classList.contains('is-revealing'))) startPageEntrance();
       if (resumeMotion && dom.flow?.matches('.ledger-month-next, .ledger-month-previous')) {
         state.monthMotionTimer = setTimeout(() => dom.flow.classList.remove('ledger-month-next', 'ledger-month-previous'), 380);
       }
-      loadLedger({ sync: false });
+      flushScheduledReload();
+      if (!state.reloadPromise) loadLedger({ sync: false, instant });
     },
     deactivate({ freeze = false } = {}) {
       Object.assign(host.state, { year: state.year, month: state.month });
       state.active = false;
+      if (state.reloadPromise) state.needsReload = true;
       resetFlowHeightFloor();
       setPageRailVisible(false);
       discardDraft({ instant: true }); cancelMainRequest(); closeSettings(false, true);
       closeUnitSettings(false, true);
       if (paletteController) paletteController.close(false, true);
+      closingPopovers.forEach(popover => popover.remove());
+      closingPopovers.clear();
       scope.stop({ freeze });
       if (!freeze) finalizePageEntranceExit();
     },
     finalizeExitMotion: finalizePageEntranceExit,
-    async beforeLeave(){await Promise.allSettled([...state.mutationChains.values()]);return !state.pendingMutations;},
+    async beforeLeave() {
+      while (state.mutationChains.size) {
+        const results = await Promise.allSettled(state.mutationChains.values());
+        if (results.some(result => result.status !== 'fulfilled' || !result.value)) return false;
+      }
+      return true;
+    },
     destroy(){this.deactivate();paletteController?.destroy?.();scope.destroy();entryRows.clear();dayGroups.clear();state.ledger=null;root.replaceChildren();},
     getMonth() { return { year: state.year, month: state.month }; },
   };

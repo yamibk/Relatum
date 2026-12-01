@@ -175,9 +175,8 @@
     context.stroke(); context.restore();
   }
   function clearCache(cache) { if (cache) { cache.forEach(canvas => { canvas.width = canvas.height = 0; }); cache.clear(); } }
-  function render(context, scene, source, options = {}) {
+  function renderBase(context, scene, source, options) {
     const factory = options.createCanvas || (() => document.createElement('canvas')), cache = options.cache, used = new Set();
-    context.save(); context.beginPath(); context.rect(scene.crop.x, scene.crop.y, scene.crop.w, scene.crop.h); context.clip();
     context.drawImage(source, 0, 0);
     // Pixelate the source first, so later labels remain legible over redacted areas.
     for (const object of scene.objects) {
@@ -202,7 +201,13 @@
         bytes -= canvas.width * canvas.height * 4; canvas.width = canvas.height = 0; cache.delete(key);
       }
     }
-    for (const object of scene.objects) if (object.type !== 'mosaic' && object.id !== options.skipText) drawObject(context, object);
+  }
+  function render(context, scene, source, options = {}) {
+    context.save(); context.beginPath(); context.rect(scene.crop.x, scene.crop.y, scene.crop.w, scene.crop.h); context.clip();
+    if (options.layer !== 'marks') renderBase(context, scene, source, options);
+    if (options.layer !== 'base') {
+      for (const object of scene.objects) if (object.type !== 'mosaic' && object.id !== options.skipText) drawObject(context, object);
+    }
     context.restore();
   }
   return Object.freeze({ LIMITS, FONT, clamp, cloneObject, snapshot, initial, createSession, commit, travel, dimensionsValid, imageHeader,

@@ -4015,13 +4015,13 @@ def _daily_valid_group_id(data: dict, gid: object) -> str:
     return gid if any(g.get("id") == gid for g in data.get("groups", [])) else ""
 
 
-def daily_public_payload(data: dict | None = None) -> dict:
+def daily_public_payload(data: dict | None = None, *, include_history: bool = True) -> dict:
     """对前端的安全视图：每条任务带派生字段 doneToday（今天是否已完成），不外泄 undo 快照。"""
     daily = data if isinstance(data, dict) else load_daily()
     today = _today_iso()
     out = []
     for task in daily.get("tasks", []):
-        out.append({
+        item = {
             "id": task.get("id"),
             "name": task.get("name") or "",
             "targetMinutes": _daily_nat(task.get("targetMinutes")),
@@ -4032,12 +4032,13 @@ def daily_public_payload(data: dict | None = None) -> dict:
             "bestStreak": _daily_nat(task.get("bestStreak")),
             "totalMinutes": _daily_nat(task.get("totalMinutes")),
             "todayMinutes": _daily_nat(task.get("todayMinutes")),
-            "doneDates": _daily_date_list(task.get("doneDates")),
-            "minutesByDate": _daily_minutes_by_date(task.get("minutesByDate")),
             "lastDoneDate": task.get("lastDoneDate") or "",
             "doneToday": task.get("lastDoneDate") == today,
             "groupId": task.get("groupId") or "",
-        })
+        }
+        if include_history:
+            item.update(daily_task_history(task))
+        out.append(item)
     groups_out = [{
         "id": g.get("id"),
         "name": g.get("name") or "",
@@ -4045,6 +4046,13 @@ def daily_public_payload(data: dict | None = None) -> dict:
         "collapsed": bool(g.get("collapsed")),
     } for g in daily.get("groups", [])]
     return {"version": 3, "date": daily.get("date") or today, "tasks": out, "groups": groups_out}
+
+
+def daily_task_history(task: dict) -> dict:
+    return {
+        "doneDates": _daily_date_list(task.get("doneDates")),
+        "minutesByDate": _daily_minutes_by_date(task.get("minutesByDate")),
+    }
 
 
 def daily_create(body: dict) -> dict:
@@ -5595,7 +5603,29 @@ def _calendar_study_completed(day: str, records: list | None = None) -> dict:
     return {"count": len(items), "items": items}
 
 
-def calendar_payload(year_value: object, month_value: object, selected_value: object) -> dict:
+def _calendar_selected_payload(selected, focus, archive_records, all_archive_records, canvas_data, daily_data):
+    summary = focus.get("days", {}).get(selected, {"sec": 0, "count": 0})
+    return {
+        "date": selected,
+        "diary": load_diary(selected),
+        "tasks": [],
+        "overdue": [],
+        "focus": {
+            "count": int(summary.get("count") or 0),
+            "durationSec": int(summary.get("sec") or 0),
+            "sessions": [session for session in focus.get("sessions", []) if _focus_day_key(session) == selected],
+        },
+        "archives": [
+            {"title": record.get("title") or "未命名", "at": record.get("completedAt") or ""}
+            for record in archive_records if record["day"] == selected
+        ],
+        "canvasActivity": _calendar_canvas_activity(selected, canvas_data),
+        "daily": _calendar_daily_summary(selected, daily_data),
+        "studyCompleted": _calendar_study_completed(selected, all_archive_records),
+    }
+
+
+def calendar_payload(year_value: object, month_value: object, selected_value: object, *, view: str = "") -> dict:
     today = date.today()
     try:
         year = int(year_value or today.year)
@@ -5608,10 +5638,15 @@ def calendar_payload(year_value: object, month_value: object, selected_value: ob
     focus = load_focus()
     _, all_archive_records = study_activity_records()
     archive_records = [record for record in all_archive_records if record.get("kind") != "study"]
-    diaries = diary_index()
     canvas_data = canvas_activity_snapshot()
     daily_data = load_daily()
+    if view == "day":
+        return {
+            "today": today.isoformat(),
+            "day": _calendar_selected_payload(selected, focus, archive_records, all_archive_records, canvas_data, daily_data),
+        }
 
+    diaries = diary_index()
     days: dict[str, dict] = {}
 
     def bucket(day: str) -> dict:
@@ -5655,37 +5690,19 @@ def calendar_payload(year_value: object, month_value: object, selected_value: ob
         if record_day.startswith(month_prefix):
             bucket(record_day)["study"] = 1
 
-    selected_sessions = [
-        session for session in focus.get("sessions", [])
-        if _focus_day_key(session) == selected
-    ]
-    selected_archives = [
-        {"title": record.get("title") or "未命名", "at": record.get("completedAt") or ""}
-        for record in archive_records if record["day"] == selected
-    ]
-    focus_summary = focus.get("days", {}).get(selected, {"sec": 0, "count": 0})
-    return {
+    result = {
         "year": year,
         "month": month,
         "today": today.isoformat(),
         "days": days,
+    }
+    if view == "month":
+        return result
+    return {
+        **result,
         "diaries": diaries,
         "countdown": load_countdown(),
-        "day": {
-            "date": selected,
-            "diary": load_diary(selected),
-            "tasks": [],
-            "overdue": [],
-            "focus": {
-                "count": int(focus_summary.get("count") or 0),
-                "durationSec": int(focus_summary.get("sec") or 0),
-                "sessions": selected_sessions,
-            },
-            "archives": selected_archives,
-            "canvasActivity": _calendar_canvas_activity(selected, canvas_data),
-            "daily": _calendar_daily_summary(selected, daily_data),
-            "studyCompleted": _calendar_study_completed(selected, all_archive_records),
-        },
+        "day": _calendar_selected_payload(selected, focus, archive_records, all_archive_records, canvas_data, daily_data),
     }
 
 
@@ -10673,8 +10690,19 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if parsed.path == "/api/focus":
             return self._send_json(200, load_focus())
         if parsed.path == "/api/daily":
+            q = urllib.parse.parse_qs(parsed.query)
+            view = q.get("view", [""])[0]
             with DAILY_LOCK:
-                return self._send_json(200, daily_public_payload())
+                if view == "detail":
+                    task_id = q.get("id", [""])[0]
+                    try:
+                        task = _daily_find(load_daily(), task_id)
+                    except KeyError:
+                        return self._send_json(404, {"error": "任务不存在"})
+                    payload = {"id": task["id"], **daily_task_history(task)}
+                else:
+                    payload = daily_public_payload(include_history=view != "summary")
+            return self._send_json(200, payload)
         if parsed.path == "/api/ledger":
             try:
                 with DATA_MUTATION_LOCK:
@@ -10693,6 +10721,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                     q.get("year", [None])[0],
                     q.get("month", [None])[0],
                     q.get("day", [None])[0],
+                    view=q.get("view", [""])[0],
                 )
             except ValueError as err:
                 return self._send_json(400, {"error": str(err)})

@@ -119,12 +119,10 @@
     return String(year) + '-' + String(month).padStart(2, '0');
   }
 
-  function calendarRequest(day, year, month, options) {
-    const query = new URLSearchParams({
-      year: String(year),
-      month: String(month),
-      day: String(day),
-    });
+  function calendarRequest(day, year, month, options, view) {
+    const query = new URLSearchParams({ year: String(year), month: String(month) });
+    if (day) query.set('day', day);
+    if (view) query.set('view', view);
     return request('/api/calendar?' + query.toString(), options);
   }
 
@@ -277,14 +275,13 @@
         else state.diaries.push(local);
       });
     }
-    state.monthCache.set(monthKey(payload.year, payload.month), {
-      year: payload.year,
-      month: payload.month,
-      today: payload.today,
-      days: payload.days || {},
+    if (payload.days) state.monthCache.set(monthKey(payload.year, payload.month), {
+      year: payload.year, month: payload.month, today: payload.today, days: payload.days,
     });
-    state.dayCache.set(payload.day.date, payload.day);
-    diaryDraft(payload.day.date, payload.day.diary);
+    if (payload.day) {
+      state.dayCache.set(payload.day.date, payload.day);
+      diaryDraft(payload.day.date, payload.day.diary);
+    }
     if (includeDiaryIndex !== false && payload.countdown) {
       state.countdown = Object.assign({}, payload.countdown);
     }
@@ -299,14 +296,8 @@
     state.prefetching.add(key);
     const controller = new AbortController();
     state.prefetchControllers.set(key, controller);
-    const day = localDay(value);
-    const query = new URLSearchParams({
-      year: String(value.getFullYear()),
-      month: String(value.getMonth() + 1),
-      day,
-    });
-    request('/api/calendar?' + query.toString(), { signal: controller.signal }).then((payload) => {
-      absorbPayload(payload, false);
+    calendarRequest('', value.getFullYear(), value.getMonth() + 1, { signal: controller.signal }, 'month').then((payload) => {
+      if (!controller.signal.aborted && state.active) absorbPayload(payload, false);
     }).catch(() => {}).finally(() => {
       if (state.prefetchControllers.get(key) === controller) {
         state.prefetchControllers.delete(key);
@@ -407,17 +398,23 @@
     if (requestedDay !== previousDay) state.expandedDays.clear();
     const sameDayRefresh = wasLoaded && requestedDay === previousDay
       && motion && motion.kind === 'refresh';
+    const instant = motion?.instant || motionPreference.matches;
+    const options = { signal: controller.signal };
+    const month = state.monthCache.get(monthKey(requestedYear, requestedMonth));
+    const dayOnly = wasLoaded && !state.stale && motion?.kind !== 'refresh'
+      && month?.today === localDay(new Date());
     try {
-      const payloadPromise = takeInitialPreload(
-        requestedDay, requestedYear, requestedMonth, { signal: controller.signal }
-      ) || calendarRequest(requestedDay, requestedYear, requestedMonth, { signal: controller.signal });
+      const payloadPromise = dayOnly
+        ? calendarRequest(requestedDay, requestedYear, requestedMonth, options, 'day')
+        : takeInitialPreload(requestedDay, requestedYear, requestedMonth, options)
+          || calendarRequest(requestedDay, requestedYear, requestedMonth, options);
       if (!wasLoaded) {
         state.year = requestedYear;
         state.month = requestedMonth;
         state.day = requestedDay;
         state.payload = cachedPayload(requestedDay, requestedYear, requestedMonth);
         state.loaded = true;
-        render({ kind: 'initial', direction: 0 });
+        render({ kind: 'initial', direction: 0, instant });
       }
       // 切天 / 翻月：退场动画在点击瞬间就起跑、与后端请求并行（退场不需要新数据），把等待藏在退场后面。
       // navFinish=未缓存时留到数据到达再写入；navCached=已缓存则乐观阶段直接揭示、完全不等后端，
@@ -444,19 +441,22 @@
           navFinish = finish;  // 未缓存：退场已起，写入留到数据到达
         }
       }
-      const payload = await payloadPromise;
+      let payload = await payloadPromise;
+      if (dayOnly && payload.today !== month.today && requestId === state.requestSeq) {
+        payload = await calendarRequest(requestedDay, requestedYear, requestedMonth, options);
+      }
       if (requestId !== state.requestSeq) return;
       absorbPayload(payload);
-      scheduleNeighborPrefetch(payload.year, payload.month);
-      state.year = payload.year;
-      state.month = payload.month;
+      state.year = payload.year ?? requestedYear;
+      state.month = payload.month ?? requestedMonth;
+      scheduleNeighborPrefetch(state.year, state.month);
       state.day = payload.day.date;
-      state.payload = cachedPayload(payload.day.date, payload.year, payload.month);
+      state.payload = cachedPayload(state.day, state.year, state.month);
       state.loaded = true;
       state.stale = false;
-      reconcileCalendarPanel();
-      if (!wasLoaded) revealColumnFirstOpen(requestId);
-      else if (sameDayRefresh) renderDayPanel();
+      if (payload.days) reconcileCalendarPanel(!instant);
+      if (!wasLoaded && !instant) revealColumnFirstOpen(requestId);
+      else if (!wasLoaded || sameDayRefresh) renderDayPanel(!instant);
       else if (navFinish) navFinish();        // 未缓存：退场跑完后写入新一天
       else if (!navCached) renderDayPanel();   // 兜底；navCached 已在乐观阶段揭示，跳过
     } catch (error) {
@@ -1819,7 +1819,7 @@
       + renderCountdown() + renderDateRangeTrigger() + '</div>'
       + '<div class="calendar-search-row">' + renderSearch() + renderRefresh() + '</div>'
       + '</div></div><div class="calendar-layout"><div>' + renderCalendar()
-      + '</div><div class="calendar-day-column">' + renderDiary() + renderDayRecords(true) + '</div></div>';
+      + '</div><div class="calendar-day-column">' + renderDiary() + renderDayRecords(!motion?.instant) + '</div></div>';
     bindCalendarControls();
     bindDayControls();
     if (state.preview) renderPreview();
@@ -1849,7 +1849,6 @@
     if (head) head.classList.remove('calendar-page-head-enter');
     if (card) card.classList.remove('calendar-card-enter');
     if (records) records.classList.remove('calendar-records-enter');
-    root.classList.remove('calendar-refreshing');
     root.querySelectorAll('.calendar-countdown-revealing, .calendar-countdown-updated, .calendar-editor-enter, .calendar-day-arrived, .calendar-grid-from-next, .calendar-grid-from-prev, .calendar-month-title-enter').forEach(element => {
       element.classList.remove('calendar-countdown-revealing', 'calendar-countdown-updated', 'calendar-editor-enter', 'calendar-day-arrived', 'calendar-grid-from-next', 'calendar-grid-from-prev', 'calendar-month-title-enter');
     });
@@ -1864,7 +1863,7 @@
   // 首次加载入场：页头错峰淡入 + 左侧网格格子错峰浮现。
   // 后续重新进入由 enterAfterRefresh 复用同一套 class。
   function activateEntranceMotion(motion) {
-    if (motionPreference.matches || !motion || motion.kind !== 'initial') return;
+    if (motionPreference.matches || motion?.kind !== 'initial' || motion.instant) return;
     const head = root.querySelector('.calendar-page-head');
     const card = root.querySelector('.calendar-month-card');
     if (head) head.classList.add('calendar-page-head-enter');
@@ -1898,18 +1897,19 @@
     });
   }
 
-  function reconcileCalendarPanel() {
+  function reconcileCalendarPanel(animate = true) {
     const card = root.querySelector('.calendar-month-card');
     if (!card) return;
     const countdownCard = root.querySelector('[data-calendar-countdown]');
-    const revealCountdown = !!(countdownCard && countdownCard.hidden
+    const revealCountdown = !!(animate && countdownCard && countdownCard.hidden
       && state.countdownEnabled && state.countdown);
     const title = card.querySelector('.calendar-month-head h1 span');
     if (title) title.textContent = state.year + ' 年 ' + state.month + ' 月';
     root.querySelectorAll('[data-calendar-day]').forEach((button) => {
       const marks = (state.payload.days || {})[button.dataset.calendarDay] || {};
       const dots = button.querySelector('b');
-      if (dots) dots.innerHTML = renderCalendarDots(marks);
+      const nextDots = renderCalendarDots(marks);
+      if (dots && dots.innerHTML !== nextDots) dots.innerHTML = nextDots;
       button.classList.toggle('today', button.dataset.calendarDay === state.payload.today);
     });
     syncCalendarSelection();
@@ -1918,19 +1918,22 @@
     restoreKeyboardDayFocus();
   }
 
-  function renderRecordsPanel() {
+  function renderRecordsPanel(animate = true) {
     const oldRecords = root.querySelector('.calendar-records');
     if (!oldRecords) return;
-    const previous = new Map();
-    oldRecords.querySelectorAll('[data-calendar-record-key]').forEach((item) => {
-      previous.set(item.dataset.calendarRecordKey, item.getBoundingClientRect());
-    });
     const holder = document.createElement('div');
     holder.innerHTML = renderDayRecords(false);
     const nextRecords = holder.firstElementChild;
+    if (oldRecords.isEqualNode(nextRecords)) return;
+    const previous = new Map();
+    if (animate && !prefersReduced) {
+      oldRecords.querySelectorAll('[data-calendar-record-key]').forEach((item) => {
+        previous.set(item.dataset.calendarRecordKey, item.getBoundingClientRect());
+      });
+    }
     oldRecords.replaceWith(nextRecords);
     bindRecordControls(nextRecords);
-    if (prefersReduced) return;
+    if (!animate || prefersReduced) return;
     nextRecords.querySelectorAll('[data-calendar-record-key]').forEach((item) => {
       const key = item.dataset.calendarRecordKey;
       const before = previous.get(key);
@@ -1963,10 +1966,15 @@
     const draft = currentDraft();
     // 有未落盘改动时整篇字段都保留本地输入，避免后台刷新用旧版本覆盖正在编辑的内容
     const hasUnsavedEdits = draft.version > draft.savedVersion;
+    let bodyChanged = false;
     ['[data-diary-title]', '[data-diary-tags]', '[data-diary-body]'].forEach((selector) => {
       const current = oldDiary.querySelector(selector);
       const next = nextDiary.querySelector(selector);
-      if (current && next && !hasUnsavedEdits && (!draft.touched || document.activeElement !== current)) current.value = next.value;
+      if (current && next && current.value !== next.value && !hasUnsavedEdits
+          && (!draft.touched || document.activeElement !== current)) {
+        current.value = next.value;
+        if (selector === '[data-diary-body]') bodyChanged = true;
+      }
     });
     const currentHeading = oldDiary.querySelector('.calendar-diary-head h2');
     const nextHeading = nextDiary.querySelector('.calendar-diary-head h2');
@@ -1992,13 +2000,13 @@
     const expand = oldDiary.querySelector('[data-diary-expand]');
     if (expand) expand.textContent = state.diaryExpanded ? '收起' : '展开书写';
     syncDiaryStatus();
-    if (state.preview) renderPreview();
+    if (state.preview && bodyChanged) renderPreview();
   }
 
-  function renderDayPanel() {
+  function renderDayPanel(animate = true) {
     const oldDiary = root.querySelector('.calendar-diary-card');
     if (oldDiary) reconcileDiaryCard(oldDiary);
-    renderRecordsPanel();
+    renderRecordsPanel(animate);
     syncDiaryStatus();
   }
 
@@ -2726,12 +2734,13 @@
   }
 
   listen(document, 'canvas:data-changed', () => {
+    cancelCalendarNetworkWork();
     state.stale = true;
     state.monthCache.clear();
     state.dayCache.clear();
     if (!state.active) return;
     clearTimeout(state.reloadTimer);
-    state.reloadTimer = setTimeout(() => load(state.day, { kind: 'refresh', direction: 0 }), 180);
+    state.reloadTimer = setTimeout(() => load(state.day, { kind: 'refresh', direction: 0, instant: true }), 180);
   });
 
   listen(document, 'calendar:countdown-visibility', (event) => {
@@ -2862,12 +2871,8 @@
     state.resumeAfterPageShow = false;
     activateCalendarPanel();
   });
-  // stale 刷新完成：先解除「等待期隐藏」，再与数据渲染同帧启动入场
-  // （同步加类 + 直接创建 WAAPI 动画，不经过 rAF）——内容从第一帧就以动画起点呈现，
-  // 不会出现「先完整显示 → 消失 → 再入场」。
-  function enterAfterRefresh() {
+  function playCalendarEntrance() {
     if (!state.active) return;
-    root.classList.remove('calendar-refreshing');
     if (motionPreference.matches) return;
     const head = root.querySelector('.calendar-page-head');
     const card = root.querySelector('.calendar-month-card');
@@ -2877,38 +2882,19 @@
     if (column) animateDayColumn(column, { kind: 'enter', direction: 0 });
   }
 
-  function activateCalendarPanel({ workspaceReturn = false, resumeMotion = false } = {}) {
+  function activateCalendarPanel({ workspaceReturn = false, resumeMotion = false, instant = false } = {}) {
     state.active = true;
     if (state.loaded && (workspaceReturn || state.payload?.today !== localDay(new Date()))) {
-      // Reuse the retained frame while checking authoritative data, including
-      // midnight and changes made while this workspace was suspended.
-      root.classList.remove('calendar-refreshing');
-      if (!resumeMotion) enterAfterRefresh();
+      state.monthCache.clear();
+      state.dayCache.clear();
       state.stale = true;
-      load(state.day, { kind: 'refresh', direction: 0 });
-      scheduleCountdownProgressBreath(900);
-      return;
     }
-    if (resumeMotion && state.loaded) {
-      if (state.stale || root.querySelector('.calendar-records-loading')) {
-        root.classList.remove('calendar-refreshing');
-        load(state.day, { kind: 'refresh', direction: 0 });
-      }
-    } else if (!state.loaded || state.stale) {
-      // 首次进入由 render 的 initial 入场负责；非首次（stale 刷新）时：
-      // 等待数据期间先隐藏整个日历内容区（calendar-refreshing），
-      // 禁止旧内容无动画生硬展示；数据到达后同帧解除隐藏并启动入场。
-      const isFirst = !state.loaded;
-      if (!isFirst) root.classList.add('calendar-refreshing');
-      Promise.resolve(load(state.day, { kind: state.loaded ? 'refresh' : 'initial', direction: 0 }))
-        .then(() => {
-          if (!state.active) return;
-          if (isFirst) return;
-          enterAfterRefresh();
-        })
-        .catch(() => {});
-    } else {
-      enterAfterRefresh();
+    if (!state.loaded) {
+      load(state.day, { kind: 'initial', direction: 0, instant });
+    } else if (state.stale || root.querySelector('.calendar-records-loading')) {
+      load(state.day, { kind: 'refresh', direction: 0, instant: true });
+    } else if (!resumeMotion && !instant) {
+      playCalendarEntrance();
     }
     scheduleCountdownProgressBreath(900);
   }

@@ -370,10 +370,6 @@ body.start-page[data-start-theme="dark"] .calendar-date-range-summary.is-error {
   flex: 0 0 36px; width: 36px; height: 36px; justify-content: center;
   padding: 0; border-radius: 14px;
 }
-.calendar-refreshing .calendar-page-head,
-.calendar-refreshing .calendar-layout {
-  opacity: 0;
-}
 .calendar-head-main { flex: 1 1 auto; min-width: 0; }
 .calendar-title-row {
   display: flex; align-items: center; gap: 14px 22px; flex-wrap: wrap; width: 100%;

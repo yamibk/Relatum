@@ -9,6 +9,7 @@
   const PAGE_MAX = 99;
   const MULTIPLIER_SCALE = 10000n;
   const MAX_SAFE_CENTS = BigInt(Number.MAX_SAFE_INTEGER);
+  const indexedLedgers = new WeakMap();
 
   function normalizePage(value) {
     const page = Number(value);
@@ -74,6 +75,66 @@
       || String(right.id || '').localeCompare(String(left.id || ''));
   }
 
+  function indexLedger(ledger) {
+    const pages = new Map();
+    for (const entry of ledger.entries) updateIndex(pages, entry, true);
+    indexedLedgers.set(ledger, pages);
+    return ledger;
+  }
+
+  function updateIndex(pages, entry, add) {
+    if (!pages || !entry) return;
+    const page = normalizePage(entry.ledgerPage);
+    let group = pages.get(page);
+    if (!group) {
+      if (!add) return;
+      group = { all: new Set(), months: new Map(), views: new Map() };
+      pages.set(page, group);
+    }
+    const date = dateParts(entry.date);
+    const key = date && date.year + '/' + date.month;
+    if (add) {
+      group.all.add(entry);
+      if (key) {
+        if (!group.months.has(key)) group.months.set(key, new Set());
+        group.months.get(key).add(entry);
+      }
+    } else {
+      group.all.delete(entry);
+      const month = group.months.get(key);
+      if (month?.delete(entry) && !month.size) group.months.delete(key);
+      if (!group.all.size) pages.delete(page);
+    }
+    group.views.delete('all');
+    if (key) group.views.delete(key);
+  }
+
+  function summarize(entries) {
+    entries.sort(entrySort);
+    let incomeCents = 0n, expenseCents = 0n;
+    for (const entry of entries) {
+      const amount = effectiveAmountCents(entry);
+      if (entry.type === 'income') incomeCents += amount;
+      else expenseCents += amount;
+    }
+    return { entries, summary: { incomeCents, expenseCents,
+      balanceCents: incomeCents - expenseCents, count: entries.length } };
+  }
+  const emptyView = { entries: Object.freeze([]),
+    summary: Object.freeze({ incomeCents: 0n, expenseCents: 0n, balanceCents: 0n, count: 0 }) };
+
+  function indexedView(pages, page, key) {
+    const group = pages.get(page);
+    const rows = key === 'all' ? group?.all : group?.months.get(key);
+    if (!rows?.size) return emptyView;
+    let view = group.views.get(key);
+    if (!view) {
+      view = summarize([...rows]);
+      group.views.set(key, view);
+    }
+    return view;
+  }
+
   function derivePayload(ledger, options) {
     const source = ledger && typeof ledger === 'object' ? ledger : null;
     const opts = options || {};
@@ -81,23 +142,14 @@
     const year = Number(opts.year);
     const month = Number(opts.month);
     const cumulative = opts.viewMode === 'cumulative';
-    const entries = [];
-    (source && Array.isArray(source.entries) ? source.entries : []).forEach((entry) => {
-      if (normalizePage(entry.ledgerPage) !== page) return;
-      if (!cumulative) {
+    const index = indexedLedgers.get(source);
+    const view = index ? indexedView(index, page, cumulative ? 'all' : year + '/' + month)
+      : summarize((source && Array.isArray(source.entries) ? source.entries : []).filter((entry) => {
+        if (normalizePage(entry.ledgerPage) !== page) return false;
+        if (cumulative) return true;
         const parts = dateParts(entry.date);
-        if (!parts || parts.year !== year || parts.month !== month) return;
-      }
-      entries.push(entry);
-    });
-    entries.sort(entrySort);
-    let incomeCents = 0n;
-    let expenseCents = 0n;
-    entries.forEach((entry) => {
-      const amount = effectiveAmountCents(entry);
-      if (entry.type === 'income') incomeCents += amount;
-      else expenseCents += amount;
-    });
+        return parts?.year === year && parts.month === month;
+      }));
     return {
       version: source && source.version || 2,
       revision: source && Number.isSafeInteger(source.revision) ? source.revision : 0,
@@ -105,17 +157,18 @@
       highestPage: source ? normalizePage(source.highestPage) : 1,
       scope: cumulative ? 'all' : 'month',
       unit: source && source.pageUnits ? String(source.pageUnits[String(page)] || '') : '',
-      summary: { incomeCents, expenseCents, balanceCents: incomeCents - expenseCents,
-        count: entries.length },
-      entries,
+      ...view,
     };
   }
 
   function recomputeHighestPage(ledger) {
     let highest = 1;
-    (ledger && Array.isArray(ledger.entries) ? ledger.entries : []).forEach((entry) => {
-      highest = Math.max(highest, normalizePage(entry.ledgerPage));
-    });
+    const pages = indexedLedgers.get(ledger);
+    if (pages) {
+      for (const page of pages.keys()) highest = Math.max(highest, page);
+    } else {
+      for (const entry of Array.isArray(ledger?.entries) ? ledger.entries : []) highest = Math.max(highest, normalizePage(entry.ledgerPage));
+    }
     Object.keys(ledger && ledger.pageUnits || {}).forEach((page) => {
       highest = Math.max(highest, normalizePage(page));
     });
@@ -126,8 +179,11 @@
   function upsertEntry(ledger, previousId, entry) {
     if (!ledger || !Array.isArray(ledger.entries) || !entry) return false;
     const index = ledger.entries.findIndex((item) => item.id === previousId);
+    const pages = indexedLedgers.get(ledger);
+    if (index >= 0) updateIndex(pages, ledger.entries[index], false);
     if (index >= 0) ledger.entries[index] = entry;
     else ledger.entries.push(entry);
+    updateIndex(pages, entry, true);
     recomputeHighestPage(ledger);
     return true;
   }
@@ -135,7 +191,12 @@
   function removeEntry(ledger, id) {
     if (!ledger || !Array.isArray(ledger.entries)) return false;
     const length = ledger.entries.length;
-    ledger.entries = ledger.entries.filter((entry) => entry.id !== id);
+    const pages = indexedLedgers.get(ledger);
+    ledger.entries = ledger.entries.filter((entry) => {
+      if (entry.id !== id) return true;
+      updateIndex(pages, entry, false);
+      return false;
+    });
     recomputeHighestPage(ledger);
     return ledger.entries.length !== length;
   }
@@ -169,6 +230,7 @@
     multiplierScaled,
     effectiveAmountCents,
     entrySort,
+    indexLedger,
     derivePayload,
     recomputeHighestPage,
     upsertEntry,

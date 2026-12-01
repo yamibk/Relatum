@@ -7,6 +7,19 @@ const repo = path.resolve(__dirname, '..');
 const python = process.env.RELATUM_PYTHON || 'python';
 const edge = process.env.RELATUM_EDGE_PATH;
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+const frames = page => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+
+async function pauseRequest(page, pattern, finish = route => route.continue()) {
+  let arrive, release;
+  const started = new Promise(resolve => { arrive = resolve; });
+  const gate = new Promise(resolve => { release = resolve; });
+  await page.route(pattern, async route => {
+    arrive();
+    await gate;
+    await finish(route).catch(() => {});
+  });
+  return { started, release, remove: () => page.unroute(pattern) };
+}
 
 function spineAlignment() {
   const target = document.querySelector('.left-spine .is-target[data-group-id="__inbox__"]').getBoundingClientRect();
@@ -74,8 +87,10 @@ function spineAlignment() {
     await page.locator('[data-role="focus-daily-input"]').fill('每天阅读');
     await page.locator('.focus-daily-add-btn').click();
     await page.waitForSelector('.focus-daily-row');
+    const detailRead = page.waitForResponse(response => new URL(response.url()).searchParams.get('view') === 'detail');
     await page.locator('[data-action="daily-detail-open"]').first().click();
     await page.waitForSelector('.focus-daily-detail-shell');
+    assert((await detailRead).ok());
     await page.keyboard.press('Escape');
     const checked = page.waitForResponse(response => response.url().endsWith('/api/daily-toggle'));
     await page.locator('[data-role="daily-check"]').first().click(); await checked;
@@ -171,14 +186,77 @@ function spineAlignment() {
     await page.waitForFunction(() => window.RelatumDailyWorkspace.current === 'tasks');
     const diaryFiles = fs.readdirSync(path.join(root, 'data/diary'));
     assert(diaryFiles.some(name => fs.readFileSync(path.join(root, 'data/diary', name), 'utf8').includes('第一行\n第二行')));
+    const bindings = page.locator('[data-role="focus-task"] option').filter({ hasText: '每天阅读' });
+    await page.evaluate(() => RelatumDailyWorkspace.navigate('focus'));
+    await bindings.waitFor({ state: 'attached' });
+    const readCount = () => requests.filter(url => ['/api/daily', '/api/focus'].includes(url)).length;
+    const beforeWarmSwitch = readCount();
+    await page.evaluate(() => RelatumDailyWorkspace.navigate('tasks'));
+    await frames(page);
+    await page.evaluate(() => RelatumDailyWorkspace.navigate('focus'));
+    await frames(page);
+    assert.equal(readCount(), beforeWarmSwitch, 'task and focus warm switches reuse their snapshots');
+
+    const fullCalendarRequest = url => url.pathname === '/api/calendar' && !url.searchParams.has('view');
+    const calendarRead = await pauseRequest(page, fullCalendarRequest);
+    await page.evaluate(() => document.dispatchEvent(new CustomEvent('canvas:data-changed', { detail: { path: '/api/daily-toggle' } })));
+    await page.locator('[data-daily-page="focus"]').hover();
+    await page.mouse.wheel(0, -60);
+    await calendarRead.started;
+    await frames(page);
+    const retainedCalendar = await page.evaluate(() => {
+      const root = document.querySelector('.daily-page-calendar');
+      return { current: RelatumDailyWorkspace.current, opacity: getComputedStyle(root).opacity,
+        header: getComputedStyle(root.querySelector('.calendar-page-head')).opacity,
+        content: getComputedStyle(root.querySelector('.calendar-layout')).opacity,
+        motion: root.dataset.dailyMotion };
+    });
+    assert.deepEqual(retainedCalendar, { current: 'calendar', opacity: '1', header: '1', content: '1', motion: undefined });
+    assert.equal(await page.locator('[data-diary-body]').inputValue(), '第一行\n第二行');
+    const calendarResult = page.waitForResponse(response => fullCalendarRequest(new URL(response.url())));
+    calendarRead.release(); assert((await calendarResult).ok());
+    await page.waitForFunction(() => !document.querySelector('.daily-page-calendar').classList.contains('is-loading'));
+    await calendarRead.remove();
+    const dayRead = page.waitForResponse(response => new URL(response.url()).searchParams.get('view') === 'day');
+    await page.locator('[data-calendar-day]:not(.selected):not(.outside)').nth(10).click();
+    assert((await dayRead).ok());
+
     await page.locator('[data-daily-page="ledger"]').click();
     await page.waitForSelector('[data-ledger-add]');
     await page.locator('[data-ledger-add]').click();
     await page.locator('[data-ledger-entry-open]').first().click();
     await page.waitForSelector('[data-ledger-amount]');
     await page.locator('[data-ledger-amount]').fill('12.50');
-    const ledgerSave = page.waitForResponse(response => response.url().endsWith('/api/ledger-entry-create'));
-    await page.locator('[data-ledger-save]').click(); await ledgerSave;
+    const ledgerSave = await pauseRequest(page, '**/api/ledger-entry-create');
+    await page.locator('[data-ledger-save]').click();
+    await ledgerSave.started;
+    await page.locator('[data-daily-page="ledger"]').hover();
+    await page.mouse.wheel(0, -60);
+    await page.mouse.wheel(0, -60);
+    await frames(page);
+    assert.equal(await page.evaluate(() => RelatumDailyWorkspace.current), 'ledger', 'an in-flight write holds the page');
+    ledgerSave.release();
+    await page.waitForFunction(() => RelatumDailyWorkspace.current === 'calendar');
+    await ledgerSave.remove();
+    assert.equal(await page.locator('.ledger-settings-popover').count(), 0, 'saving and leaving clears the closing popover');
+    await page.evaluate(() => RelatumDailyWorkspace.navigate('ledger'));
+    await page.locator('[data-ledger-add]').click();
+    await page.locator('[data-ledger-entry="ledger-local-draft"] [data-ledger-entry-open]').click();
+    await page.locator('[data-ledger-amount]').fill('42.00');
+    const failedLedger = await pauseRequest(page, '**/api/ledger-entry-create', route => route.fulfill({
+      status: 500, contentType: 'application/json', body: '{"error":"测试账目保存失败"}',
+    }));
+    await page.locator('[data-ledger-save]').click();
+    await failedLedger.started;
+    await page.locator('[data-daily-page="ledger"]').hover();
+    await page.mouse.wheel(0, -60);
+    await frames(page);
+    failedLedger.release();
+    await page.locator('[data-ledger-entry="ledger-local-draft"]').waitFor();
+    assert.equal(await page.evaluate(() => RelatumDailyWorkspace.current), 'ledger');
+    await page.locator('[data-ledger-entry="ledger-local-draft"] [data-ledger-entry-open]').click();
+    assert.equal(await page.locator('[data-ledger-amount]').inputValue(), '42.00');
+    await failedLedger.remove();
     await page.keyboard.press('Escape');
     for (const width of [820, 600]) {
       await page.setViewportSize({ width, height: 780 });

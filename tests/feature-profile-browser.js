@@ -213,10 +213,12 @@ const cases = [
           assert.deepEqual(errors, [], `${name}: navigation errors`);
         }
         if (choices) {
+          const hasWorkspace = await page.evaluate(() => !!window.RelatumFeatures?.availableWorkspaces?.length);
           for (const item of catalog.features) {
             if (enabled(item.id)) continue;
             for (const src of item.scripts || []) {
               // Shared assets can remain available for another enabled owner.
+              if (hasWorkspace && ['review-controls.js', 'review-controls.css'].includes(src)) continue;
               const shared = (catalog.sharedScripts[src] || []).some(enabled)
                 || catalog.features.some(owner => enabled(owner.id) && owner.scripts?.includes(src));
               if (shared) continue;
@@ -235,6 +237,8 @@ const cases = [
           if (name === 'editor') assert.equal((await fetch(base + '/%5Cignored')).status, 403, 'Windows path alias must not serve an unfiltered homepage');
           assert.equal((await fetch(base + '/api/study-activity')).status, 200, 'historical activity stays readable');
           assert.equal((await fetch(base + '/api/career/report')).status, enabled('career')?200:403, 'new frozen report follows the Career feature');
+          assert.equal((await fetch(base + '/api/daily?view=summary')).status, enabled('daily.tasks') ? 200 : 403);
+          assert.equal((await fetch(base + '/api/calendar?view=month')).status, enabled('daily.calendar') ? 200 : 403);
         }
         if (name === 'full') {
           const state = await page.evaluate(() => ({ study: !!window.StudyView, activity: !!window.StudyActivity, career: !!window.RelatumCareerReport }));

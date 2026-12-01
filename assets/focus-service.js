@@ -507,9 +507,6 @@ function logSession(durationSec, goal, outcome) {
         ? post('/api/daily-add-minutes', { id: dailyId, minutes: mins, requestId: session.id }) : Promise.resolve();
       return dailyUpdate.then(() => {
         toast(session.taskTitle ? '专注 ' + mins + ' 分 · ' + session.taskTitle + ' ✦ 已记下' : '专注 ' + mins + ' 分 ✦ 已记下');
-        document.dispatchEvent(new CustomEvent('canvas:data-changed', {
-          detail: { source: 'focus', path: '/api/focus-log' },
-        }));
         return session;
       });
     }).catch((error) => {

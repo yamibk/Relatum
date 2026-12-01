@@ -114,8 +114,9 @@ async function pageTurnChecks(page) {
     await new Promise(resolve => document.addEventListener('daily:pagechange', resolve, { once: true }));
     const batched = [...visits];
     const focus = document.querySelector('.daily-page-focus');
+    const direct = { ...tell(focus), inert: focus.inert, motion: !!focus.dataset.dailyMotion };
     await finish(root); await nextFrame();
-    const cleared = canvas.width === 0 && root.hidden;
+    const cleared = canvas.width === 0 && root.querySelector('.images-mark-canvas').width === 0 && root.hidden;
     const forward = await workspace.navigate('images');
     const forwardX = new DOMMatrix((root.getAnimations()[0].effect.getKeyframes()[0].transform)).m41;
     const retiring = focus.getAnimations()[0]; await retiring.ready; retiring.finish();
@@ -132,7 +133,7 @@ async function pageTurnChecks(page) {
     document.removeEventListener('daily:pagechange', observe);
     style.setProperty('--start-turn-ms', '210ms');
     style.setProperty('--start-turn-leave-ms', '193ms');
-    return { startColor, exiting, backwardX, returned, settled, batched, cleared, forward, forwardX, beforeMinimum, minimized };
+    return { startColor, exiting, backwardX, returned, settled, batched, direct, cleared, forward, forwardX, beforeMinimum, minimized };
   });
   assert.deepEqual(result.startColor, [36, 102, 187, 255]);
   assert.deepEqual(result.exiting.pixels, result.startColor, 'retiring image keeps its painted pixels');
@@ -146,6 +147,7 @@ async function pageTurnChecks(page) {
   assert(Math.abs(result.returned.x - result.exiting.x) < 1, 'reversal begins at the displayed position');
   assert.equal(result.settled, 1);
   assert.deepEqual(result.batched, ['focus'], 'wheel burst commits only its last intended page');
+  assert.deepEqual(result.direct, { opacity: 1, x: 0, inert: false, motion: false }, 'wheel reveals an interactive, stationary page');
   assert(result.cleared, 'completed image exit releases the backing canvas');
   assert.equal(result.forward, true);
   assert.equal(result.forwardX, 42);
@@ -178,6 +180,15 @@ async function pageTurnChecks(page) {
     ['calendar', 'forward', true], ['focus', 'forward', true], ['ledger', 'forward', true], ['images', 'forward', true],
     ['ledger', 'back', true], ['focus', 'back', true], ['calendar', 'back', true], ['tasks', 'back', true],
   ]);
+  const warmWheel = await page.evaluate(async () => {
+    const nav = document.querySelector('.daily-navigation');
+    for (let i = 0; i < 4; i++) nav.dispatchEvent(new WheelEvent('wheel', { deltaY: 60, bubbles: true, cancelable: true }));
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const page = document.querySelector('.daily-page-images');
+    return { current: RelatumDailyWorkspace.current, visible: !page.hidden && !page.inert,
+      opacity: getComputedStyle(page).opacity, entering: page.classList.contains('images-entering') };
+  });
+  assert.deepEqual(warmWheel, { current: 'images', visible: true, opacity: '1', entering: false });
   console.log('Daily page turns: frozen image, reversible layers, wheel batching and minimize passed');
 }
 async function point(page, x, y, width = 800, height = 500) {
@@ -220,10 +231,31 @@ async function tap(page, tool, dx = 0, dy = 0) {
   const p = await point(page, 250, 190);
   await page.mouse.move(p.x, p.y); await page.mouse.down(); await page.mouse.move(p.x + dx, p.y + dy, { steps: 2 }); await page.mouse.up(); await frames(page);
 }
+async function trackImageLayers(page) {
+  await page.evaluate(() => {
+    const base = document.querySelector('.images-canvas').getContext('2d');
+    const marks = document.querySelector('.images-mark-canvas').getContext('2d');
+    const drawImage = base.drawImage, clearRect = marks.clearRect;
+    const outline = document.querySelector('.images-selection');
+    const counts = { base: 0, marks: 0 };
+    base.drawImage = function (...args) { counts.base++; return drawImage.apply(this, args); };
+    marks.clearRect = function (...args) { counts.marks++; return clearRect.apply(this, args); };
+    window.readImageLayers = () => ({ ...counts, sameOutline: outline === document.querySelector('.images-selection') });
+    window.stopImageLayers = () => { delete base.drawImage; delete marks.clearRect; delete window.readImageLayers; delete window.stopImageLayers; };
+  });
+}
+
 async function interactionChecks(page) {
   await load(page, await imageFile(page));
   await drag(page, 'rect', 100, 100, 300, 220); const rectangle = await digest(page);
   await drag(page, 'ellipse', 180, 140, 360, 280); const original = await digest(page);
+  await trackImageLayers(page);
+  await tap(page, 'select');
+  assert.deepEqual(await page.evaluate(() => readImageLayers()), { base: 0, marks: 0, sameOutline: true });
+  await drag(page, 'select', 250, 190, 280, 215);
+  const layerDraws = await page.evaluate(() => { const result = readImageLayers(); stopImageLayers(); return result; });
+  assert(layerDraws.marks > 0 && layerDraws.base === 0 && layerDraws.sameOutline, JSON.stringify(layerDraws));
+  await page.keyboard.press('Control+z'); assert.deepEqual(await digest(page), original);
   for (const tool of ['rect', 'ellipse', 'arrow', 'line', 'pen', 'mosaic', 'text', 'crop', 'select']) {
     for (const jitter of [0, 3, 4]) {
       await tap(page, tool, jitter);
@@ -473,7 +505,21 @@ async function interactionChecks(page) {
         await independent.page.waitForFunction(() => document.querySelector('[data-images-action="copy"]')?.disabled === false);
       }
       await cdp.send('HeapProfiler.collectGarbage'); assert(await count() <= before + 8, 'workbench listeners do not accumulate after repeated teardown');
-      assert.equal((await copy(independent.page)).width, 800, 'repeated teardown still restores image'); await cdp.detach();
+      assert.equal((await copy(independent.page)).width, 800, 'repeated teardown still restores image');
+      await cdp.detach();
+      const large = independent.page;
+      await load(large, await imageFile(large, { width: 4096, height: 2560, color: '#eee' }));
+      await trackImageLayers(large);
+      await large.locator('[data-images-tool="pen"]').click();
+      const from = await point(large, 800, 900, 4096, 2560);
+      const to = await point(large, 2200, 1300, 4096, 2560);
+      await large.mouse.move(from.x, from.y); await large.mouse.down();
+      await large.mouse.move(to.x, to.y, { steps: 12 }); await large.mouse.up(); await frames(large);
+      const draws = await large.evaluate(() => { const result = readImageLayers(); stopImageLayers(); return result; });
+      assert(draws.marks > 0 && draws.base === 0 && draws.sameOutline, JSON.stringify(draws));
+      const exported = await digest(large);
+      assert.deepEqual([exported.width, exported.height], [4096, 2560]);
+      console.log('DPR 2 large-image drag backing draws', draws);
     } finally { await independent.close(); }
   }
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -43,13 +43,10 @@ assert(appPy.includes('continue'));
 assert(calendar.includes('--calendar-item-delay:'));
 assert(styles.includes('.calendar-records { display: grid; gap: 12px;'));
 
-// —— 每次翻进日历页完整重播错峰入场（页头/月卡 CSS 类 + 右侧整列 WAAPI）——
+// —— 已准备好的点击入场继续使用 CSS 和 WAAPI，后台刷新保留画面 ——
 assert(calendar.includes("animateDayColumn(column, { kind: 'enter', direction: 0 })"));
-assert(calendar.includes('function enterAfterRefresh()'));   // stale 刷新：渲染与入场同帧生效
-assert(calendar.includes("root.classList.add('calendar-refreshing')"));  // 等待期隐藏内容
-assert(calendar.includes("root.classList.remove('calendar-refreshing')"));
-assert(styles.includes('.calendar-refreshing .calendar-page-head,'));
-assert(styles.includes('.calendar-refreshing .calendar-layout {'));
+assert(calendar.includes('function playCalendarEntrance()'));
+assert(!calendar.includes('calendar-refreshing') && !styles.includes('calendar-refreshing'));
 assert(calendar.includes("records.classList.remove('calendar-records-enter')"));
 // 倒数日数据未到时卡片隐藏（不渲染占位按钮），避免占位→重建闪现
 assert(calendar.includes('const hidden = !state.countdownEnabled || !countdown;'));

@@ -44,6 +44,7 @@
     let selected = '', gesture = null, draftScene = null, pendingCrop = null, textDraft = null, composing = false, textBlurPending = false, space = false;
     let menu = null, copyJob = null, metrics = null;
     const mosaicCache = new Map();
+    let baseFrame = '', marksFrame = '', markVersion = 0;
     const visible = () => active && !destroyed && host.isActive();
     const uid = () => crypto.randomUUID();
     root.dataset.i18nManaged = 'true';
@@ -57,7 +58,7 @@
       + '<label class="images-option" hidden><span data-images-label="block"></span><select data-images-setting="block"></select></label></div>'
       + '<div class="images-history"><button type="button" data-images-action="undo">' + icon('undo') + '</button><button type="button" data-images-action="redo">' + icon('redo') + '</button></div>'
       + '<div class="images-crop-actions" hidden><button type="button" data-images-action="apply">' + icon('apply') + '<span data-images-label="apply"></span></button><button type="button" data-images-action="cancel" data-images-label="cancel"></button></div></div>'
-      + '<div class="images-viewport" tabindex="0"><canvas class="images-canvas"></canvas><div class="images-image-frame" hidden aria-hidden="true"></div><svg class="images-overlay" aria-hidden="true"></svg>'
+      + '<div class="images-viewport" tabindex="0"><canvas class="images-canvas"></canvas><canvas class="images-mark-canvas"></canvas><div class="images-image-frame" hidden aria-hidden="true"></div><svg class="images-overlay" aria-hidden="true"></svg>'
       + '<div class="images-empty">' + icon('choose') + '<strong data-images-label="empty"></strong><span data-images-label="temporary"></span><button type="button" data-images-action="choose" data-images-label="choose"></button></div>'
       + '<div class="images-loading" role="status" hidden></div><button type="button" class="images-delete" data-images-action="remove">' + icon('remove') + '</button>'
       + '<textarea class="images-text-editor" hidden spellcheck="false"></textarea></div>'
@@ -66,8 +67,12 @@
       + '<output class="images-zoom">100%</output><button type="button" data-images-action="in">' + icon('in') + '</button><span class="images-dimensions"></span></div></footer>'
       + '<input type="file" class="images-file-input" accept="image/png,image/jpeg,image/webp,image/bmp,image/gif" hidden></div>';
     const $ = selector => root.querySelector(selector), viewport = $('.images-viewport'), canvas = $('.images-canvas'), overlay = $('.images-overlay');
+    const markCanvas = $('.images-mark-canvas'), markContext = markCanvas.getContext('2d');
     const editor = $('.images-text-editor'), file = $('.images-file-input'), context = canvas.getContext('2d');
     const imageFrame = $('.images-image-frame');
+    const shade = svg('path', { 'fill-rule': 'evenodd', class: 'images-crop-shade' });
+    const outline = svg('rect', { class: 'images-selection' });
+    const grips = Array.from({ length: 4 }, () => svg('rect', { width: 8, height: 8, rx: 2, class: 'images-handle' }));
     const controls = [...root.querySelectorAll('button')];
     const choicePortal = document.createElement('div'); choicePortal.className = 'images-choice-popovers'; choicePortal.dataset.i18nManaged = 'true'; document.body.append(choicePortal);
     const choices = window.RelatumReviewControls.createManager($('.images-toolbar'), choicePortal);
@@ -114,7 +119,7 @@
       viewport.dataset.tool = space ? 'pan' : session.settings.tool;
       $('[data-images-action="copy"]').setAttribute('aria-busy', String(copying));
     }
-    function closeResource() { resource?.close(); resource = null; imageId = ''; imageFrame.hidden = true; C.clearCache(mosaicCache); }
+    function closeResource() { resource?.close(); resource = null; imageId = ''; imageFrame.hidden = true; clearLayers(); C.clearCache(mosaicCache); }
     async function decode(blob) {
       if (typeof createImageBitmap === 'function') {
         const image = await createImageBitmap(blob); return { image, close: () => image.close() };
@@ -185,7 +190,27 @@
     }
     function svg(tag, attributes) {
       const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
-      for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value); overlay.append(node); return node;
+      setSvg(node, attributes);
+      node.setAttribute('hidden', '');
+      overlay.append(node);
+      return node;
+    }
+    function setSvg(node, attributes) {
+      for (const [key, value] of Object.entries(attributes)) {
+        const next = String(value);
+        if (node.getAttribute(key) !== next) node.setAttribute(key, next);
+      }
+    }
+    function clearLayers() {
+      baseFrame = marksFrame = '';
+      for (const layer of [canvas, markCanvas]) if (layer.width || layer.height) layer.width = layer.height = 0;
+      for (const node of [shade, outline, ...grips]) node.toggleAttribute('hidden', true);
+    }
+    function beginLayer(layer, drawing, m, width, height, dpr) {
+      if (layer.width !== width) layer.width = width;
+      if (layer.height !== height) layer.height = height;
+      drawing.setTransform(dpr, 0, 0, dpr, 0, 0);
+      drawing.clearRect(0, 0, m.w, m.h);
     }
     function handles(object) {
       if (object.type === 'line' || object.type === 'arrow') return [{ key: 'start', x: object.x, y: object.y }, { key: 'end', x: object.x2, y: object.y2 }];
@@ -196,28 +221,54 @@
       paint = 0; if (finalFrame !== true && !visible()) return;
       const m = measure(), dpr = window.devicePixelRatio || 1, scene = draftScene || session.scene;
       const width = Math.round(m.w * dpr), height = Math.round(m.h * dpr);
-      if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
-      context.setTransform(dpr, 0, 0, dpr, 0, 0); context.clearRect(0, 0, m.w, m.h);
-      overlay.setAttribute('viewBox', '0 0 ' + m.w + ' ' + m.h); overlay.replaceChildren();
       imageFrame.hidden = !scene || !resource || imageId !== scene.source.id;
       if (!scene || !resource || imageId !== scene.source.id) return;
+      setSvg(overlay, { viewBox: '0 0 ' + m.w + ' ' + m.h });
       const corner = screen(scene.crop);
       for (const [key, value] of Object.entries({ left: corner.x + 'px', top: corner.y + 'px', width: scene.crop.w * m.scale + 'px', height: scene.crop.h * m.scale + 'px' })) {
         if (imageFrame.style[key] !== value) imageFrame.style[key] = value;
       }
-      context.fillStyle = getComputedStyle(root).getPropertyValue('--images-paper') || '#fff';
-      context.fillRect(corner.x, corner.y, scene.crop.w * m.scale, scene.crop.h * m.scale);
-      context.save(); context.translate(m.x, m.y); context.scale(m.scale, m.scale);
-      C.render(context, scene, resource.image, { cache: mosaicCache, skipText: textDraft?.object.id }); context.restore();
+      const { x, y, w, h } = scene.crop;
+      const viewportKey = [imageId, x, y, w, h, width, height, dpr, m.x, m.y, m.scale].join('/');
+      const mosaicKey = scene.objects.filter(object => object.type === 'mosaic')
+        .map(object => [object.x, object.y, object.w, object.h, object.block].join('/')).join(';');
+      const baseKey = viewportKey + ':' + mosaicKey;
+      if (baseFrame !== baseKey) {
+        baseFrame = baseKey;
+        beginLayer(canvas, context, m, width, height, dpr);
+        context.fillStyle = getComputedStyle(root).getPropertyValue('--images-paper') || '#fff';
+        context.fillRect(corner.x, corner.y, w * m.scale, h * m.scale);
+        context.translate(m.x, m.y); context.scale(m.scale, m.scale);
+        C.render(context, scene, resource.image, { cache: mosaicCache, layer: 'base' });
+      }
+      const textId = textDraft?.object.id;
+      const markKey = JSON.stringify([viewportKey, revision, gesture?.markVersion || 0, textId]);
+      if (marksFrame !== markKey) {
+        marksFrame = markKey;
+        beginLayer(markCanvas, markContext, m, width, height, dpr);
+        markContext.translate(m.x, m.y); markContext.scale(m.scale, m.scale);
+        C.render(markContext, scene, resource.image, { layer: 'marks', skipText: textId });
+      }
       const selectedObject = pendingCrop ? { type: 'rect', ...pendingCrop } : scene.objects.find(object => object.id === selected);
-      if (selectedObject && !textDraft) {
+      const showSelection = !!selectedObject && !textDraft;
+      shade.toggleAttribute('hidden', !showSelection || !pendingCrop);
+      outline.toggleAttribute('hidden', !showSelection);
+      const positions = showSelection ? handles(selectedObject) : [];
+      grips.forEach((node, index) => {
+        const handle = positions[index];
+        node.toggleAttribute('hidden', !handle);
+        if (handle) {
+          const p = screen(handle);
+          setSvg(node, { x: p.x - 4, y: p.y - 4 });
+        }
+      });
+      if (showSelection) {
         const b = C.bounds(selectedObject), p = screen(b);
         if (pendingCrop) {
           const right = p.x + b.w * m.scale, bottom = p.y + b.h * m.scale;
-          svg('path', { d: 'M0 0H' + m.w + 'V' + m.h + 'H0Z M' + p.x + ' ' + p.y + 'V' + bottom + 'H' + right + 'V' + p.y + 'Z', 'fill-rule': 'evenodd', class: 'images-crop-shade' });
+          setSvg(shade, { d: 'M0 0H' + m.w + 'V' + m.h + 'H0Z M' + p.x + ' ' + p.y + 'V' + bottom + 'H' + right + 'V' + p.y + 'Z' });
         }
-        svg('rect', { x: p.x, y: p.y, width: Math.max(1, b.w * m.scale), height: Math.max(1, b.h * m.scale), class: 'images-selection' });
-        handles(selectedObject).forEach(handle => { const h = screen(handle); svg('rect', { x: h.x - 4, y: h.y - 4, width: 8, height: 8, rx: 2, class: 'images-handle' }); });
+        setSvg(outline, { x: p.x, y: p.y, width: Math.max(1, b.w * m.scale), height: Math.max(1, b.h * m.scale) });
       }
       if (textDraft) {
         const object = textDraft.object, p = screen(object);
@@ -304,6 +355,7 @@
           } else if (object.type === 'line' || object.type === 'arrow') { object.x2 = p.x; object.y2 = p.y; }
           else Object.assign(object, C.rectangle(g.start, p));
           if (g.distance > TAP_DISTANCE && !draftScene.objects.some(item => item.id === object.id)) { draftScene.objects.push(object); selected = object.id; }
+          if (object.type !== 'mosaic' && g.distance > TAP_DISTANCE) g.markVersion = ++markVersion;
         } else {
           if (g.kind === 'move' && g.distance <= TAP_DISTANCE) return;
           let next;
@@ -312,6 +364,7 @@
           else if (g.handle === 'end') next = { ...g.object, x2: p.x, y2: p.y };
           else next = C.resized(g.object, resizeBox(g.object, g.handle, p));
           draftScene.objects = draftScene.objects.map(object => object.id === g.object.id ? next : object);
+          if (next.type !== 'mosaic') g.markVersion = ++markVersion;
         }
       }
       queuePaint();
@@ -511,10 +564,10 @@
       if (event.animationName === 'dailyImagesReveal' && event.target.matches('.images-footer')) root.classList.remove('images-entering');
     }
     scope.listen(root, 'animationend', finishEntrance);
-    function activate({ resumeMotion = false } = {}) {
+    function activate({ resumeMotion = false, instant = false } = {}) {
       if (destroyed || active) return;
       active = true; epoch++; composing = false; textBlurPending = false; foreground = new AbortController();
-      if (!resumeMotion && !matchMedia('(prefers-reduced-motion: reduce)').matches) root.classList.add('images-entering');
+      if (!instant && !resumeMotion && !matchMedia('(prefers-reduced-motion: reduce)').matches) root.classList.add('images-entering');
       const listen = (target, type, callback, options = {}) => target.addEventListener(type, callback, { ...options, signal: foreground.signal });
       listen(document, 'paste', event => {
         if (!visible() || composing || inputTarget(event.target) || document.querySelector('dialog[open]')) return;
@@ -535,7 +588,7 @@
     function finalizeExitMotion() {
       root.classList.remove('images-entering');
       if (active) return;
-      closeResource(); canvas.width = canvas.height = 0; overlay.replaceChildren();
+      closeResource();
     }
     function deactivate({ freeze = false } = {}) {
       if (!active) return;

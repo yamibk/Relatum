@@ -79,8 +79,10 @@ let dailyRequestSeq = 0;
 let dailyRequestController = null;
 const replayCleanupTimers = new WeakMap();
 let sessions = [];
-let loadedSessions = false;
-let footprintDay = todayStr();
+const sessionsByDay = new Map();
+let sessionsSnapshot = null, taskSnapshot = null;
+let footprintSignature = '', taskOptionsSignature = '';
+let footprintDay = '';
 let footprintSessionId = '';
 
 let editingSessionId = '';
@@ -424,7 +426,7 @@ function syncDisplay() {
     if (goalEl) goalEl.disabled = service.running || !!service.pendingSession;
     root.dataset.running = service.running && !service.paused && !service.pendingSession ? '1' : '0';
     root.dataset.state = viewState;
-    root.dataset.hasSessions = sessions.some((session) => sessionDay(session) === (footprintDay || todayStr())) ? '1' : '0';
+    root.dataset.hasSessions = sessionsByDay.has(footprintDay || todayStr()) ? '1' : '0';
     if (timeEl) {
       timeEl.classList.toggle('is-editable', service.mode === 'pomodoro' && !service.running && !service.pendingSession);
       timeEl.title = service.mode === 'pomodoro' ? T('双击修改专注时长') : T('正计时从 00:00 开始');
@@ -440,10 +442,21 @@ function sessionDay(session) {
     return ended.getFullYear() + '-' + String(ended.getMonth() + 1).padStart(2, '0')
       + '-' + String(ended.getDate()).padStart(2, '0');
   }
-function renderFootprint() {
+function indexSessions() {
+    sessionsByDay.clear();
+    for (const session of sessions) {
+      const day = sessionDay(session);
+      if (!sessionsByDay.has(day)) sessionsByDay.set(day, []);
+      sessionsByDay.get(day).push(session);
+    }
+  }
+function renderFootprint({ instant = false } = {}) {
     if (!scope.alive || !host.isActive()) return;
     const day = footprintDay || todayStr();
-    const daySessions = sessions.filter((session) => sessionDay(session) === day);
+    const daySessions = sessionsByDay.get(day) || [];
+    const signature = JSON.stringify([day, todayStr(), footprintSessionId, daySessions]);
+    if (signature === footprintSignature) return;
+    footprintSignature = signature;
     const totalSec = daySessions.reduce((sum, session) => sum + (Number(session.durationSec) || 0), 0);
     const dayDate = new Date(day + 'T00:00:00');
     const dayLabel = day === todayStr() ? '今日' : (dayDate.getMonth() + 1) + '月' + dayDate.getDate() + '日';
@@ -457,7 +470,7 @@ function renderFootprint() {
       daySessions.slice(-36).forEach((session, index) => {
         const dot = document.createElement('button');
         dot.type = 'button';
-        dot.className = 'focus-dot';
+        dot.className = instant ? 'focus-dot focus-dot-direct' : 'focus-dot';
         dot.dataset.sessionId = session.id || '';
         if (footprintSessionId && session.id === footprintSessionId) dot.classList.add('is-located');
         if (editingSessionId && session.id === editingSessionId) dot.classList.add('is-active');
@@ -470,14 +483,14 @@ function renderFootprint() {
         dotsEl.appendChild(dot);
       });
     }
-    pulseStats();
+    if (!instant) pulseStats();
     if (footnoteEl) {
       const noteText = daySessions.length
         ? dayLabel + ' ' + daySessions.length + ' 段 · ' + fmtLong(Math.round(totalSec / 60)) + ' · 点击圆点可回看'
         : dayLabel + '没有专注记录';
       if (footnoteEl.textContent !== noteText) {
         footnoteEl.textContent = noteText;
-        replayClass(footnoteEl, 'focus-note-flip');
+        if (!instant) replayClass(footnoteEl, 'focus-note-flip');
       }
     }
     root.dataset.hasSessions = daySessions.length ? '1' : '0';
@@ -553,6 +566,7 @@ async function deleteSessionEdit() {
     try {
       await post('/api/focus-session-delete', { id: session.id });
       sessions = sessions.filter((item) => item.id !== session.id);
+      indexSessions();
       closeSessionEditor();
       renderFootprint();
       document.dispatchEvent(new CustomEvent('canvas:data-changed', {
@@ -570,32 +584,37 @@ function syncModeUI() {
     });
     if (modeSlider) modeSlider.style.transform = service.mode === 'countup' ? 'translateX(100%)' : 'translateX(0)';
   }
-function focusJsonSource(source,path,options) { return host.read(path,options); }
 async function refreshFocus(btn) {
     if (btn) btn.classList.add('is-refreshing');
     try {
-      await Promise.all([loadDaily(), loadSessions()]);
+      await Promise.all([loadDaily(true), loadSessions({ fresh: true })]);
       toast('专注数据已更新');
+    } catch (error) {
+      if (error.name !== 'AbortError') toast(error.message);
     } finally {
       if (btn) btn.classList.remove('is-refreshing');
     }
   }
 function renderTaskOptions() {
     if (!taskSelect) return;
-    taskSelect.innerHTML = '<option value="">' + T('不绑定 · 只是专注') + '</option>';
-    if (dailyTasks.length) {
-      const group = document.createElement('optgroup');
-      group.label = T('每日任务');
-      dailyTasks.forEach((task) => {
-        const option = document.createElement('option');
-        option.value = 'daily:' + task.id;
+    const unboundLabel = T('不绑定 · 只是专注'), groupLabel = T('每日任务');
+    const options = dailyTasks.map((task) => {
         const g = task.groupId ? dailyGroupById(task.groupId) : null;
         const prefix = g ? dailyGroupPathLabel(g) + ' · ' : '';
-        option.textContent = (task.doneToday ? '✓ ' : '') + prefix + (task.name || T('未命名'));
-        group.appendChild(option);
+        return [task.id, (task.doneToday ? '✓ ' : '') + prefix + (task.name || T('未命名'))];
       });
-      taskSelect.appendChild(group);
+    const signature = JSON.stringify([unboundLabel, groupLabel, options]);
+    if (signature !== taskOptionsSignature) {
+      taskOptionsSignature = signature;
+      taskSelect.replaceChildren(new Option(unboundLabel, ''));
+      if (options.length) {
+        const group = document.createElement('optgroup');
+        group.label = groupLabel;
+        for (const [id, label] of options) group.append(new Option(label, 'daily:' + id));
+        taskSelect.append(group);
+      }
     }
+    taskSelect.value = '';
     // 还原当前绑定的选中态；绑定的目标若已不存在且未在计时，则解绑
     if (service.boundKind === 'daily') {
       const task = dailyTasks.find((item) => item.id === service.boundTaskId);
@@ -620,17 +639,25 @@ function onTaskChange() {
   }
 function loadSessions(options) {
     const opts = options || {};
-    return focusJsonSource(opts.source, '/api/focus').then((json) => {
+    return host.read('/api/focus', { fresh: opts.fresh }).then((json) => {
       if (!scope.alive || !host.isActive()) return;
       if (opts.isCurrent && !opts.isCurrent()) return;
-      sessions = json && Array.isArray(json.sessions) ? json.sessions : [];
-      loadedSessions = true;
-      renderFootprint();
-    }).catch(() => { if (!opts.isCurrent || opts.isCurrent()) renderFootprint(); });
+      if (json !== sessionsSnapshot) {
+        sessionsSnapshot = json;
+        sessions = Array.isArray(json?.sessions) ? json.sessions.map(session => ({ ...session })) : [];
+        indexSessions();
+      }
+      renderFootprint(opts);
+    }).catch((error) => {
+      if (opts.fresh) throw error;
+      if (error.name !== 'AbortError' && (!opts.isCurrent || opts.isCurrent())) renderFootprint(opts);
+    });
   }
-async function loadDaily() {
-  const json = await host.read('/api/daily');
+async function loadDaily(fresh = false) {
+  const json = await host.read('/api/daily?view=summary', { fresh });
   if (!scope.alive || !host.isActive()) return;
+  if (json === taskSnapshot) return;
+  taskSnapshot = json;
   dailyTasks = json.daily?.tasks || json.tasks || [];
   dailyGroups = json.daily?.groups || json.groups || [];
   dailyGroupsById.clear(); dailyGroups.forEach(group => dailyGroupsById.set(group.id, group));
@@ -821,14 +848,20 @@ function updateFromService() {
   else if (wrapupEl) wrapupEl.hidden = true;
   syncDisplay();
 }
-listen(document, 'canvas:data-changed', () => { if (host.isActive()) loadSessions(); });
+listen(document, 'canvas:data-changed', (event) => {
+  if (!host.isActive()) return;
+  const path = event.detail?.path;
+  if (!path || path.startsWith('/api/focus-')) loadSessions();
+  if (!path || path.startsWith('/api/daily-')) loadDaily().catch(() => {});
+});
+listen(document, 'relatum:languagechange', () => { if (host.isActive()) renderTaskOptions(); });
 goalEl.value=service.goal;outcomeEl.value=service.outcome;syncSettingsInputs();syncModeUI();updateNoiseVolRow();
 return {
-  activate({ resumeMotion = false } = {}) {
+  activate({ resumeMotion = false, instant = false } = {}) {
     if (!unsubscribe) unsubscribe = service.subscribe(updateFromService);
     syncDisplay(); if (service.pendingSession) renderPendingWrapup();
-    if (resumeMotion) setTimeout(finalizeFocusEntrance, 2600); else replayEntrance();
-    return Promise.allSettled([loadDaily(), loadSessions()]);
+    if (resumeMotion) setTimeout(finalizeFocusEntrance, 2600); else if (!instant) replayEntrance();
+    return Promise.allSettled([loadDaily(), loadSessions({ instant })]);
   },
   deactivate({ freeze = false } = {}) {
     unsubscribe?.(); unsubscribe = null;

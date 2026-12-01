@@ -53,6 +53,8 @@ let dailyLoaded = false;
 let dailySignature = '';
 let dailyRequestSeq = 0;
 let dailyRequestController = null;
+let dailyDetailRead = null;
+let dailyDetailError = '';
 let dailyRevealKey = '';
 let taskLifecycleActive = false;
 let taskActivationSeq = 0;
@@ -179,7 +181,8 @@ function cancelDailyRead() {
 function post(path, body) {
     // A mutation is newer than any background snapshot requested before it.
     // Abort that read so a slow GET can never repaint stale task state over the mutation.
-    if (String(path || '').startsWith('/api/daily-')) cancelDailyRead();
+    cancelDailyRead();
+    dailyDetailRead?.abort();
     return fetch(path, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -187,6 +190,7 @@ function post(path, body) {
     }).then(async (response) => {
       const json = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(json.error || '操作失败');
+      document.dispatchEvent(new CustomEvent('canvas:data-changed', { detail: { source: 'daily', path } }));
       return json;
     });
   }
@@ -196,14 +200,18 @@ function dailyPayload(json) {
   }
 function dailyPayloadSignature(payload) {
     return JSON.stringify({
-      tasks: Array.isArray(payload.tasks) ? payload.tasks : [],
+      tasks: Array.isArray(payload.tasks) ? payload.tasks.map(dailyTaskSummary) : [],
       groups: Array.isArray(payload.groups) ? payload.groups : [],
     });
   }
+function dailyTaskSummary({ doneDates, minutesByDate, ...summary }) {
+    return summary;
+  }
 function applyDailyPayload(json) {
     const payload = dailyPayload(json);
-    if (Array.isArray(payload.tasks)) dailyTasks = payload.tasks;
-    if (Array.isArray(payload.groups)) dailyGroups = payload.groups;
+    if (Array.isArray(payload.tasks)) dailyTasks = payload.tasks.map((task) =>
+      task.id === dailyDetailTaskId ? { ...task } : dailyTaskSummary(task));
+    if (Array.isArray(payload.groups)) dailyGroups = payload.groups.map(group => ({ ...group }));
     rebuildDailyIndexes();
     dailySignature = dailyPayloadSignature({ tasks: dailyTasks, groups: dailyGroups });
   }
@@ -281,7 +289,7 @@ function loadDaily(options) {
     const wasLoaded = dailyLoaded;
     if (!wasLoaded) setDailyLoading(true);
     const fetchOptions = controller ? { signal: controller.signal } : undefined;
-    return host.read('/api/daily', fetchOptions).then((json) => {
+    return host.read('/api/daily?view=summary', fetchOptions).then((json) => {
       if (requestId !== dailyRequestSeq) return false;
       const payload = dailyPayload(json);
       const nextSignature = dailyPayloadSignature(payload);
@@ -292,8 +300,9 @@ function loadDaily(options) {
         dailyWasAllDone = allDailyDone();
         renderDaily({ initial: !wasLoaded, flip: wasLoaded });
       }
+      if (dailyDetailTaskId) loadDailyDetail(dailyDetailTaskId);
 
-      setDailyLoading(false, !wasLoaded && opts.reveal !== false);
+      setDailyLoading(false, !wasLoaded && opts.reveal !== false && opts.entrance !== false);
       if (!wasLoaded && taskLifecycleActive
         && opts.reveal !== false && opts.entrance !== false) {
         replayDailyViewEntrance(opts.revealKey || ('load-' + taskActivationSeq), { waitForData: false });
@@ -815,6 +824,9 @@ function closeDailyDetail(options) {
     const opts = options || {};
     const old = getDailyDetailShell();
     const returnEl = dailyDetailReturnEl;
+    dailyDetailRead?.abort();
+    dailyDetailRead = null;
+    dailyDetailError = '';
     clearTimeout(dailyDetailCloseTimer);
     clearTimeout(dailyDetailMonthMotionTimer);
     dailyDetailCloseTimer = 0;
@@ -868,9 +880,31 @@ function openDailyDetail(id, returnEl) {
     clearTimeout(dailyDetailCloseTimer);
     dailyDetailCloseTimer = 0;
     dailyDetailTaskId = id;
+    dailyDetailError = '';
     dailyDetailMonth = monthKeyFromDay(task.lastDoneDate || todayStr());
     dailyDetailReturnEl = returnEl || document.activeElement;
     renderDailyDetail();
+    loadDailyDetail(id);
+  }
+function loadDailyDetail(id) {
+    dailyDetailRead?.abort();
+    const controller = dailyDetailRead = new AbortController();
+    dailyDetailError = '';
+    host.read('/api/daily?view=detail&id=' + encodeURIComponent(id), { signal: controller.signal }).then((history) => {
+      if (controller.signal.aborted || dailyDetailTaskId !== id || !host.isActive()) return;
+      const task = dailyTasks.find(item => item.id === id);
+      if (!task || history.id !== id) return;
+      task.doneDates = history.doneDates;
+      task.minutesByDate = history.minutesByDate;
+      refreshDailyDetail(task);
+    }).catch((error) => {
+      if (controller.signal.aborted || dailyDetailTaskId !== id || !host.isActive()) return;
+      dailyDetailError = error.message;
+      const task = dailyTasks.find(item => item.id === id);
+      if (task) refreshDailyDetail(task);
+    }).finally(() => {
+      if (dailyDetailRead === controller) dailyDetailRead = null;
+    });
   }
 function moveDailyDetailMonth(delta) {
     if (!dailyDetailTaskId) return;
@@ -976,6 +1010,13 @@ function fillDailyDetailCalendar(grid, task) {
   }
 function fillDailyDetailHistorySummary(recent, note, task) {
     if (!recent || !note || !task) return;
+    if (!Array.isArray(task.doneDates)) {
+      recent.replaceChildren();
+      recent.setAttribute('aria-busy', String(!dailyDetailError));
+      note.textContent = dailyDetailError || T('正在读取打卡记录…');
+      return;
+    }
+    recent.removeAttribute('aria-busy');
     const today = todayStr();
     const orderedDates = Array.from(dailyDoneDateSet(task)).sort();
     recent.innerHTML = '';
@@ -2709,10 +2750,11 @@ function toggleDailyTask(id) {
     const targetDays = dailyGoalState(task).target;
     task.doneToday = want;
     const today = todayStr();
-    const prevDates = Array.isArray(task.doneDates) ? task.doneDates.slice() : [];
-    const nextDates = prevDates.slice();
-    if (want && nextDates.indexOf(today) < 0) nextDates.push(today);
-    task.doneDates = want ? nextDates.sort() : nextDates.filter((day) => day !== today);
+    if (Array.isArray(task.doneDates)) {
+      const nextDates = task.doneDates.filter(day => day !== today);
+      if (want) nextDates.push(today);
+      task.doneDates = nextDates.sort();
+    }
     task.totalDays = want ? prevTotalDays + 1 : Math.max(0, prevTotalDays - 1);
     const reachedNow = want && targetDays > 0 && prevTotalDays < targetDays && task.totalDays >= targetDays;
     const crossedMilestones = want ? dailyMilestoneList(task)
@@ -2881,11 +2923,15 @@ function toggleDailyTask(id) {
   });
 
 listen(document,'keydown',event=>{if(!host.isActive()||event.key!=='Escape')return; if(dailyMilestoneDialog)closeDailyMilestoneDialog(false,true);else if(dailyDetailTaskId)closeDailyDetail({restore:false,instant:true});else if(dailyEditId)closeDailyEdit();else closeDailyComposer({focus:false});});
+  listen(document, 'canvas:data-changed', (event) => {
+    const { source, path } = event.detail || {};
+    if (host.isActive() && source !== 'daily' && (!path || path.startsWith('/api/daily-'))) loadDaily();
+  });
 return {
-  async activate({ resumeMotion = false } = {}) {
+  async activate({ resumeMotion = false, instant = false } = {}) {
     taskLifecycleActive = true; taskActivationSeq++;
     const key = 'activation-' + taskActivationSeq;
-    if (!resumeMotion || !dailyLoaded || dailyRoot?.classList.contains('is-revealing')) {
+    if (!instant && (!resumeMotion || !dailyLoaded || dailyRoot?.classList.contains('is-revealing'))) {
       replayDailyViewEntrance(key, { waitForData: !dailyLoaded });
     }
     if (resumeMotion && ['entering', 'leaving'].includes(dailyCelebratePhase)) {
@@ -2896,7 +2942,7 @@ return {
         dailyRoot.classList.remove('is-data-revealing'); dailySkeletonEl.hidden = true; dailyDataRevealTimer = 0;
       }, 520);
     }
-    await loadDaily({ reveal: !dailyLoaded, revealKey: key });
+    await loadDaily({ reveal: !dailyLoaded, revealKey: key, entrance: !instant });
   },
   deactivate({ freeze = false } = {}) {
     taskLifecycleActive = false; taskActivationSeq++;

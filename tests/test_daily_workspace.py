@@ -37,9 +37,12 @@ class DailyWorkspaceTests(unittest.TestCase):
         profile.validate()
         self.assertTrue(profile.has_home)
         self.assertEqual(profile.workspaces, ("daily",))
-        for name in ("image-markup-core.js", "daily-images.js", "daily-images.css", "review-controls.js", "review-controls.css"):
+        for name in ("image-markup-core.js", "daily-images.js", "daily-images.css"):
             self.assertTrue(profile.resource_allowed(name))
             self.assertFalse(self.only("daily", "daily.tasks").resource_allowed(name))
+        for name in ("review-controls.js", "review-controls.css"):
+            self.assertTrue(profile.resource_allowed(name))
+            self.assertTrue(self.only("daily", "daily.tasks").resource_allowed(name))
         self.assertFalse(profile.resource_allowed("note-workspace.js"))
         self.assertFalse(profile.resource_allowed("canvas.js"))
         self.assertFalse(profile.write_allowed("/api/daily-create"))
@@ -68,6 +71,33 @@ class DailyWorkspaceTests(unittest.TestCase):
                 self.assertEqual(payload["tasks"][0]["totalMinutes"], 2)
                 self.assertNotIn("focusMinuteRequests", payload["tasks"][0])
 
+    def test_lightweight_read_projections_match_full_payloads(self):
+        data = {"date": "2026-10-25", "groups": [], "tasks": [{
+            "id": "task", "name": "读书", "doneDates": ["2026-10-25"], "minutesByDate": {"2026-10-25": 20},
+        }]}
+        full = app.daily_public_payload(data)
+        summary = app.daily_public_payload(data, include_history=False)
+        self.assertEqual({**summary["tasks"][0], **app.daily_task_history(data["tasks"][0])}, full["tasks"][0])
+        self.assertNotIn("doneDates", summary["tasks"][0])
+        self.assertNotIn("minutesByDate", summary["tasks"][0])
+
+        with mock.patch.multiple(app, load_focus=mock.Mock(return_value={}),
+                                 study_activity_records=mock.Mock(return_value=({}, [])),
+                                 diary_index=mock.Mock(return_value=[]), canvas_activity_snapshot=mock.Mock(return_value={}),
+                                 load_daily=mock.Mock(return_value=data), load_countdown=mock.Mock(return_value=None),
+                                 load_diary=mock.Mock(return_value=None)):
+            args = (2026, 10, "2026-10-25")
+            full = app.calendar_payload(*args)
+            app.load_diary.reset_mock()
+            app.load_countdown.reset_mock()
+            month = app.calendar_payload(*args, view="month")
+            self.assertEqual(month, {key: full[key] for key in ("year", "month", "today", "days")})
+            app.load_diary.assert_not_called()
+            app.load_countdown.assert_not_called()
+            app.diary_index.reset_mock()
+            self.assertEqual(app.calendar_payload(*args, view="day"), {"today": full["today"], "day": full["day"]})
+            app.diary_index.assert_not_called()
+            app.load_countdown.assert_not_called()
 
 if __name__ == "__main__":
     unittest.main()
