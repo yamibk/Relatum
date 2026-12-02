@@ -281,6 +281,18 @@
       + Math.random().toString(36).slice(2, 5);
   }
 
+  function ensureInkIds(ink) {
+    const ids = new Set();
+    for (const items of [ink.strokes, ink.arrows]) {
+      for (const item of items) {
+        if (typeof item.id !== 'string' || !item.id || ids.has(item.id)) {
+          do { item.id = newInkId(); } while (ids.has(item.id));
+        }
+        ids.add(item.id);
+      }
+    }
+  }
+
   function newTimerId() {
     return 'timer_' + Date.now().toString(36) + '_'
       + Math.random().toString(36).slice(2, 6);
@@ -1195,6 +1207,7 @@
     });
     if (data.version !== 2) { data.version = 2; richMigrationChanged = true; }
     data.ink = cloneInk(data.ink);
+    ensureInkIds(data.ink);
     if (Object.prototype.hasOwnProperty.call(data, 'ruler')) {
       const normalizedRuler = Ruler && typeof Ruler.normalize === 'function'
         ? Ruler.normalize(data.ruler)
@@ -1434,6 +1447,10 @@
     }
     const paintedNodeSelection = new Set(), paintedEdgeSelection = new Set();
     const inkStrokeElements = new Map(), inkArrowElements = new Map();
+    const inkObjects = new Map(), selectedInkIds = new Set(), paintedInkSelection = new Set();
+    const inkSelectionGeometry = new WeakMap();
+    let drawingControls = null, drawingToolbar = null;
+    let decorHandleScale = 0;
     let strokeBoundsCache = new WeakMap();
     let selectionSignature = null;
     let paintedTransientDecorId = null;
@@ -1559,12 +1576,12 @@
     let taskbookTickHandle = null;
     let drawTool = 'select';
     let eraserChanged = false;
-    // 橡皮两种模式：'stroke' 整笔擦（默认，碰到就整条删）/ 'area' 局部擦（只擦橡皮圈内的一段）。再点橡皮切换。
+    // 橡皮两种模式：整笔擦（默认）和局部擦，再点橡皮打开菜单。
     let eraserMode = (function () { try { return localStorage.getItem('canvas:eraserMode') === 'area' ? 'area' : 'stroke'; } catch (e) { return 'stroke'; } })();
     const ERASER_AREA_RADIUS_PX = 14;   // 局部擦圈半径（屏幕像素；除以缩放=画布坐标，故屏幕上看着恒定）
     const ERASER_MIN_FRAG_POINTS = 2;   // 切剩不足这点数的碎片直接丢，避免留孤点
-    let selectedArrowId = null;     // 当前选中的折线箭头（仅编辑模式可选/可改）
-    let arrowHandleEls = [];        // 折线箭头的端点 + 拐点手柄（SVG 圆）
+    let selectedArrowId = null;     // 正在编辑路径的箭头，或导图模式原有的折线选区
+    let arrowHandleEls = [];
     // 阶段 4：节点搜索
     let searchOpen = false;             // 搜索栏是否打开
     let searchMatches = [];             // 命中节点 id 数组（按 data.nodes 顺序）
@@ -1722,6 +1739,10 @@
 
     function setDrawTool(tool) {
       const nextTool = tool || 'select';
+      if (nextTool !== drawTool) {
+        cancelDrawingGesture();
+        cancelDecorResize();
+      }
       if (nextTool === 'text') ensureKoseFont();
       if (drawTool === 'edge-anchor' && nextTool !== 'edge-anchor') {
         let clearedAnchorSelection = false;
@@ -1747,6 +1768,7 @@
       if (tableCreateActive) document.body.dataset.tableCreateActive = '1';
       else delete document.body.dataset.tableCreateActive;
       viewport.classList.toggle('draw-tool-active', drawTool !== 'select');
+      syncDrawingMode();
       if (rulerEl) rulerEl.classList.toggle('pen-pass-through', drawTool === 'pen');
       refreshEdgeAnchorVisibility();
       updateEraserCursor();
@@ -1810,12 +1832,8 @@
           toggleToolConfig(tool, button);
           return;
         }
-        // 再次点击已激活的橡皮 → 在「整笔擦 / 局部擦」间切换（默认整笔擦）
         if (tool === 'eraser' && drawTool === 'eraser') {
-          eraserMode = (eraserMode === 'area') ? 'stroke' : 'area';
-          try { localStorage.setItem('canvas:eraserMode', eraserMode); } catch (e) {}
-          updateEraserCursor();
-          showCanvasToast(eraserMode === 'area' ? '橡皮 · 局部擦' : '橡皮 · 整笔擦');
+          toggleEraserConfig(button);
           return;
         }
         closeToolConfig();
@@ -2100,12 +2118,50 @@
       if (drawToolbar) {
         const noteButton = drawToolbar.querySelector('[data-note-source]');
         if (noteButton) noteButton.setAttribute('aria-expanded', 'false');
+        const eraserButton = drawToolbar.querySelector('[data-canvas-tool="eraser"]');
+        if (eraserButton) eraserButton.setAttribute('aria-expanded', 'false');
       }
     }
     document.addEventListener('editor:toolbox-hidden', closeToolConfig);
     function toggleToolConfig(tool, btn) {
       if (toolConfigFor === tool) { closeToolConfig(); return; }
       openToolConfig(tool, btn);
+    }
+    function toggleEraserConfig(button) {
+      const wasOpen = toolConfigFor === 'eraser';
+      closeToolConfig();
+      if (wasOpen) return;
+      const pop = document.createElement('div');
+      pop.className = 'tool-config-pop drawing-eraser-config';
+      pop.setAttribute('role', 'group');
+      pop.setAttribute('aria-label', drawingCopy('橡皮模式', 'Eraser mode'));
+      pop.addEventListener('mousedown', (event) => event.stopPropagation());
+      const group = document.createElement('div');
+      group.className = 'tc-segs';
+      for (const [mode, label] of [['stroke', drawingCopy('整笔擦', 'Whole stroke')], ['area', drawingCopy('局部擦', 'Partial stroke')]]) {
+        const option = document.createElement('button');
+        option.type = 'button';
+        option.className = 'tc-seg';
+        option.dataset.eraserMode = mode;
+        option.textContent = label;
+        option.classList.toggle('active', eraserMode === mode);
+        option.setAttribute('aria-pressed', String(eraserMode === mode));
+        option.addEventListener('click', () => {
+          eraserMode = mode;
+          try { localStorage.setItem('canvas:eraserMode', mode); } catch (_) {}
+          updateEraserCursor();
+          closeToolConfig();
+          button.focus({ preventScroll: true });
+        });
+        group.appendChild(option);
+      }
+      pop.appendChild(group);
+      viewport.appendChild(pop);
+      toolConfigPop = pop;
+      toolConfigFor = 'eraser';
+      button.setAttribute('aria-expanded', 'true');
+      positionToolConfig(pop, button);
+      group.querySelector('.active').focus({ preventScroll: true });
     }
     function escAttr(s) { return String(s).replace(/"/g, '&quot;'); }
     function toolConfigMarkup(tool) {
@@ -3647,25 +3703,36 @@
       return changed;
     }
 
-    function appendInkStroke(stroke) {
-      if (!inkLayer) return null;
-      const path = document.createElementNS(SVG_NS, 'path');
+    function paintInkStroke(path, stroke) {
       const w = stroke.width || 3;
-      path.dataset.id = stroke.id || '';
+      path.setAttribute('d', inkStrokeD(stroke));
       if (inkStrokeFilled(stroke)) {
         path.setAttribute('class', 'canvas-ink-stroke canvas-ink-taper');
-        path.setAttribute('d', inkStrokeD(stroke));
         path.style.fill = stroke.color || '#1a1a1a';
       } else {
         path.setAttribute('class', 'canvas-ink-stroke');
-        path.setAttribute('d', inkStrokeD(stroke));
         path.style.stroke = stroke.color || '#1a1a1a';
         path.style.strokeWidth = w;
       }
       path.style.opacity = stroke.opacity == null ? 1 : stroke.opacity;
+      path.style.visibility = stroke.opacity === 0 ? 'hidden' : '';
       if (stroke.hl) path.style.mixBlendMode = 'multiply';   // 荧光笔：正片叠底，盖在字上仍可读
-      inkLayer.appendChild(path);
-      if (stroke.id) inkStrokeElements.set(stroke.id, path);
+      path.classList.toggle('drawing-selected', selectedInkIds.has(stroke.id));
+      inkSelectionGeometry.delete(path);
+    }
+
+    function appendInkStroke(stroke) {
+      if (!inkLayer) return null;
+      const path = document.createElementNS(SVG_NS, 'path');
+      path.dataset.id = stroke.id || '';
+      paintInkStroke(path, stroke);
+      const firstArrow = inkArrowElements.values().next().value?.[0];
+      if (firstArrow) firstArrow.before(path);
+      else inkLayer.appendChild(path);
+      if (stroke.id) {
+        inkStrokeElements.set(stroke.id, path);
+        inkObjects.set(stroke.id, stroke);
+      }
       if (stroke.points && stroke.points.length) strokeBBoxNear(stroke, stroke.points[0], 0);
       return path;
     }
@@ -3682,33 +3749,41 @@
       path.style.strokeWidth = arrow.width || 2.2;
       path.style.opacity = arrow.opacity == null ? 1 : arrow.opacity;
       if (selectedArrowId === arrow.id) path.classList.add('selected');
+      path.classList.toggle('drawing-selected', selectedInkIds.has(arrow.id));
       inkLayer.appendChild(path);
       const elements = [path];
-      if (arrow.id) inkArrowElements.set(arrow.id, elements);
-      // 折线箭头：加一条透明粗命中条（仅编辑模式可点，CSS 控制），用于选中 / 拖线身插拐点
-      if (isPolyArrow(arrow)) {
-        const hit = document.createElementNS(SVG_NS, 'path');
-        hit.setAttribute('class', 'canvas-free-arrow-hit');
-        hit.dataset.id = arrow.id || '';
-        hit.setAttribute('d', arrowPath(arrow));
-        hit.addEventListener('mousedown', (e) => onPolyArrowMouseDown(arrow.id, e));
-        inkLayer.appendChild(hit);
-        elements.push(hit);
+      if (arrow.id) {
+        inkArrowElements.set(arrow.id, elements);
+        inkObjects.set(arrow.id, arrow);
       }
+      const hit = document.createElementNS(SVG_NS, 'path');
+      hit.setAttribute('class', 'canvas-free-arrow-hit' + (isPolyArrow(arrow) ? ' canvas-free-arrow-poly-hit' : ''));
+      hit.dataset.id = arrow.id || '';
+      hit.setAttribute('d', path.getAttribute('d'));
+      if (arrow.opacity === 0) {
+        path.style.visibility = 'hidden';
+        hit.style.visibility = 'hidden';
+      }
+      if (isPolyArrow(arrow)) hit.addEventListener('mousedown', (e) => onPolyArrowMouseDown(arrow.id, e));
+      inkLayer.appendChild(hit);
+      elements.push(hit);
       return path;
     }
 
     function renderInk() {
       if (!inkLayer) return;
+      clearArrowHandles();
       inkLayer.innerHTML = '';
-      inkStrokeElements.clear(); inkArrowElements.clear();
+      inkStrokeElements.clear(); inkArrowElements.clear(); inkObjects.clear();
       strokeBoundsCache = new WeakMap();
-      arrowHandleEls = [];   // innerHTML 清空后手柄引用失效，避免悬空
       ensureInkDefs();
       const ink = ensureInkData();
+      ensureInkIds(ink);
       ink.strokes.forEach(appendInkStroke);
       ink.arrows.forEach(appendFreeArrow);
-      applyArrowSelection();   // 重建后恢复选中高光与手柄
+      selectedInkIds.forEach((id) => { if (!inkObjects.has(id)) selectedInkIds.delete(id); });
+      renderArrowHandles();
+      renderDrawingControls();
     }
 
     function pointDistance(a, b) {
@@ -3772,6 +3847,641 @@
         maxY = Math.max(maxY, p.y);
       });
       return { minX: minX, minY: minY, maxX: maxX, maxY: maxY };
+    }
+
+    // 主画布绘图对象。几何图形使用节点选区，墨迹使用同一选择链里的独立 ID 集合。
+    function drawingCopy(zh, en) {
+      return document.body.dataset.toolbarLanguage === 'en' ? en : zh;
+    }
+
+    function drawingSelectionAvailable() {
+      return !!inkLayer && !readOnlyCanvas && !embeddedEditor && !scenePresentationMode
+        && currentMode() === 'normal' && drawTool === 'select';
+    }
+
+    function isCanvasSketch(node) {
+      return isShapeNode(node) && (node.shapeType === 'sketch-rounded-rect'
+        || node.shapeType === 'sketch-diamond' || node.shapeType === 'sketch-ellipse');
+    }
+
+    function syncDrawingMode() {
+      viewport.classList.toggle('canvas-drawing-select', drawingSelectionAvailable());
+      if (!drawingSelectionAvailable()) {
+        const hadDrawingPath = selectedInkIds.has(selectedArrowId);
+        selectedInkIds.clear();
+        if (hadDrawingPath) clearArrowSelection();
+      }
+      applySelection(false);
+      renderDrawingControls();
+    }
+
+    function inkDrawingPath(id) {
+      return inkStrokeElements.get(id) || inkArrowElements.get(id)?.[0];
+    }
+
+    function drawingHitFromElement(el) {
+      if (!el?.closest) return null;
+      const path = el.closest('.canvas-ink-stroke, .canvas-free-arrow, .canvas-free-arrow-hit');
+      if (path?.parentNode === inkLayer) {
+        const item = inkObjects.get(path.dataset.id);
+        return item && item.opacity !== 0 ? { ink: item } : null;
+      }
+      if (!el.matches('.decor-sketch-line, .decor-sketch-fill')) return null;
+      const node = findNode(el.closest('.node')?.dataset.id);
+      return isCanvasSketch(node) && node.opacity !== 0 ? { node } : null;
+    }
+
+    function drawingHitForEvent(event) {
+      const exact = drawingHitFromElement(event.target);
+      if (exact || ![surface, viewport, emptyHint, edgesCanvas].includes(event.target)) return exact;
+      // Only ask for tolerance on exposed canvas. Let native stacking decide for actual hits.
+      for (const [dx, dy] of [[-5, 0], [5, 0], [0, -5], [0, 5], [-4, -4], [4, -4], [-4, 4], [4, 4]]) {
+        const near = drawingHitFromElement(document.elementFromPoint(event.clientX + dx, event.clientY + dy));
+        if (near) return near;
+      }
+      return null;
+    }
+
+    function inkGeometry(item) {
+      const path = inkDrawingPath(item.id);
+      if (!path) return null;
+      let geometry = inkSelectionGeometry.get(path);
+      if (!geometry) {
+        const box = path.getBBox();
+        geometry = { path, x: box.x, y: box.y, w: box.width, h: box.height, points: null };
+        inkSelectionGeometry.set(path, geometry);
+      }
+      return geometry;
+    }
+
+    function inkDrawingWeight(item) {
+      return Number(item.width) || (item.points ? 3 : 2.2);
+    }
+
+    function inkDrawingPadding(item) {
+      if (item.points && inkStrokeFilled(item)) return 0;
+      const width = inkDrawingWeight(item) / curScale;
+      return item.points || !inkArrowHasHead(item) ? width / 2 : width * 3;
+    }
+
+    function inkIdsInFrame(rect) {
+      const ids = [];
+      inkObjects.forEach((item, id) => {
+        if (item.opacity === 0 || (item.points && !item.points.length)) return;
+        const coarse = item.points && strokeBounds(item);
+        const padding = inkDrawingPadding(item);
+        const r = item.points && inkStrokeFilled(item) ? inkDrawingWeight(item) : padding;
+        if (coarse && (coarse.minX - r > rect.x + rect.w || coarse.minY - r > rect.y + rect.h
+            || coarse.maxX + r < rect.x || coarse.maxY + r < rect.y)) return;
+        const box = inkGeometry(item);
+        if (!box) return;
+        if (box.x - padding > rect.x + rect.w || box.y - padding > rect.y + rect.h
+            || box.x + box.w + padding < rect.x || box.y + box.h + padding < rect.y) return;
+        if (box.x >= rect.x && box.y >= rect.y && box.x + box.w <= rect.x + rect.w
+            && box.y + box.h <= rect.y + rect.h) {
+          ids.push(id);
+          return;
+        }
+        if (!box.points) {
+          if (item.points) box.points = strokeRenderPoints(item);
+          else {
+            const length = box.path.getTotalLength();
+            const steps = Math.max(1, Math.min(128, Math.ceil(length / 8)));
+            box.points = Array.from({ length: steps + 1 }, (_, i) => box.path.getPointAtLength(i * length / steps));
+          }
+        }
+        const left = rect.x - r, right = rect.x + rect.w + r;
+        const top = rect.y - r, bottom = rect.y + rect.h + r;
+        const points = box.points;
+        for (let i = 0; i < points.length; i++) {
+          const a = points[Math.max(0, i - 1)], b = points[i];
+          let lo = 0, hi = 1;
+          for (const [from, to, low, high] of [[a.x, b.x, left, right], [a.y, b.y, top, bottom]]) {
+            if (from === to) {
+              if (from < low || from > high) hi = -1;
+            } else {
+              const start = (low - from) / (to - from), end = (high - from) / (to - from);
+              lo = Math.max(lo, Math.min(start, end));
+              hi = Math.min(hi, Math.max(start, end));
+            }
+          }
+          if (lo <= hi) { ids.push(id); return; }
+        }
+      });
+      return ids;
+    }
+
+    function activeDrawingTargets() {
+      const ink = [...selectedInkIds].map((id) => inkObjects.get(id)).filter(Boolean);
+      const shapes = [...selectedNodeIds].map(findNode).filter(isCanvasSketch);
+      return { ink, shapes, count: ink.length + shapes.length };
+    }
+
+    function drawingBounds(targets) {
+      let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+      function include(x, y, w, h) {
+        left = Math.min(left, x); top = Math.min(top, y);
+        right = Math.max(right, x + w); bottom = Math.max(bottom, y + h);
+      }
+      targets.ink.forEach((item) => {
+        const box = inkGeometry(item);
+        if (!box) return;
+        const pad = inkDrawingPadding(item);
+        include(box.x - pad, box.y - pad, box.w + 2 * pad, box.h + 2 * pad);
+      });
+      targets.shapes.forEach((node) => {
+        const w = Math.max(20, Number(node.width) || 240);
+        const h = Math.max(8, Number(node.height) || 120);
+        const rad = (Number(node.rotation) || 0) * Math.PI / 180;
+        const rw = Math.abs(w * Math.cos(rad)) + Math.abs(h * Math.sin(rad));
+        const rh = Math.abs(w * Math.sin(rad)) + Math.abs(h * Math.cos(rad));
+        include(node.x + (w - rw) / 2, node.y + (h - rh) / 2, rw, rh);
+      });
+      if (!Number.isFinite(left)) return null;
+      return { x: left, y: top, w: right - left, h: bottom - top };
+    }
+
+    function drawingElement(tag, attributes, parent) {
+      const el = document.createElementNS(SVG_NS, tag);
+      Object.entries(attributes).forEach(([key, value]) => el.setAttribute(key, value));
+      parent.appendChild(el);
+      return el;
+    }
+
+    function ensureDrawingControls() {
+      if (drawingControls) return;
+      const layer = drawingElement('svg', { class: 'canvas-drawing-controls', width: 1, height: 1, 'aria-hidden': 'true' }, surface);
+      const box = drawingElement('rect', { class: 'drawing-bounds' }, layer);
+      const stem = drawingElement('line', { class: 'drawing-bounds' }, layer);
+      const handles = ['nw', 'ne', 'se', 'sw', 'rotate'].map((name) => {
+        const group = drawingElement('g', { class: 'drawing-transform-handle', 'data-drawing-handle': name }, layer);
+        drawingElement('circle', { class: 'drawing-handle-hit' }, group);
+        drawingElement('circle', { class: 'drawing-handle' }, group);
+        return group;
+      });
+      drawingControls = { layer, box, stem, handles, bounds: null };
+      const start = (event) => {
+        if (event.type === 'pointerdown' && event.pointerType === 'mouse') return;
+        const name = event.target.closest('[data-drawing-handle]')?.dataset.drawingHandle;
+        if (!name || event.button !== 0 || spaceHeld || !drawingSelectionAvailable()) return;
+        event.preventDefault();
+        event.stopPropagation();
+        startDrawingTransform(event, name);
+        if (event.type === 'pointerdown') captureDrawingPointer(event);
+      };
+      layer.addEventListener('mousedown', start);
+      layer.addEventListener('pointerdown', start);
+    }
+
+    function positionDrawingControls(bounds) {
+      if (!bounds || !drawingControls) return;
+      const pad = 10 / curScale;
+      const w = Math.max(2 * pad, bounds.w + 2 * pad), h = Math.max(2 * pad, bounds.h + 2 * pad);
+      const x = bounds.x + (bounds.w - w) / 2, y = bounds.y + (bounds.h - h) / 2;
+      drawingControls.frame = { x, y, w, h };
+      const rotateX = x + w / 2, rotateY = y - 22 / curScale;
+      const { box, stem, handles } = drawingControls;
+      box.setAttribute('x', x); box.setAttribute('y', y);
+      box.setAttribute('width', w); box.setAttribute('height', h);
+      stem.setAttribute('x1', rotateX); stem.setAttribute('x2', rotateX);
+      stem.setAttribute('y1', y); stem.setAttribute('y2', rotateY);
+      [[x, y], [x + w, y], [x + w, y + h], [x, y + h], [rotateX, rotateY]].forEach(([cx, cy], i) => {
+        for (const circle of handles[i].children) {
+          circle.setAttribute('cx', cx); circle.setAttribute('cy', cy);
+        }
+      });
+      sizeDrawingHandles(1);
+    }
+
+    function sizeDrawingHandles(scale) {
+      const radius = curScale * scale;
+      for (const handle of drawingControls.handles) {
+        handle.firstElementChild.setAttribute('r', 8 / radius);
+        handle.lastElementChild.setAttribute('r', 5 / radius);
+      }
+    }
+
+    function drawingFrameContains(event) {
+      const frame = drawingControls?.frame;
+      if (!frame || drawingControls.layer.style.display === 'none' || selectedArrowId
+          || !drawingSelectionAvailable() || spaceHeld || isSelectionToggleEvent(event) || event.altKey) return false;
+      const target = event.target;
+      if (target !== viewport && target !== edgesCanvas && !surface.contains(target)) return false;
+      if (target.closest?.('.canvas-drawing-controls, .canvas-ruler, .table-grid-root, [contenteditable="true"], input, button, a')) return false;
+      const p = clientToSurface(event.clientX, event.clientY);
+      return p.x >= frame.x && p.x <= frame.x + frame.w && p.y >= frame.y && p.y <= frame.y + frame.h;
+    }
+
+    function startDrawingFrameMove(event) {
+      if (drag || !drawingFrameContains(event)) return false;
+      event.preventDefault();
+      event.stopPropagation();
+      startDrawingTransform(event, 'move');
+      return true;
+    }
+
+    function ensureDrawingToolbar() {
+      if (drawingToolbar) return drawingToolbar;
+      const bar = document.createElement('div');
+      bar.className = 'canvas-drawing-toolbar';
+      bar.setAttribute('role', 'group');
+      bar.setAttribute('aria-label', drawingCopy('绘图属性', 'Drawing properties'));
+      bar.addEventListener('mousedown', (event) => event.stopPropagation());
+      const fields = [
+        ['color', 'color', '线色', 'Stroke color'],
+        ['width', 'number', '线宽', 'Line width'],
+        ['opacity', 'number', '透明度', 'Opacity'],
+        ['fill', 'color', '填充', 'Fill'],
+      ];
+      fields.forEach(([name, type, zh, en]) => {
+        const label = document.createElement('label');
+        label.setAttribute('data-drawing-field', name);
+        label.textContent = drawingCopy(zh, en);
+        const input = document.createElement('input');
+        input.type = type;
+        input.setAttribute('aria-label', drawingCopy(zh, en));
+        if (type === 'number') {
+          input.min = name === 'width' ? '0.1' : '1';
+          input.max = name === 'width' ? '256' : '100';
+          input.step = name === 'width' ? '0.1' : '1';
+          input.placeholder = '—';
+        }
+        input.addEventListener('change', () => updateDrawingStyle(name, input.value));
+        input.addEventListener('keydown', (event) => {
+          if (event.key !== 'Enter' || input.type !== 'number') return;
+          event.preventDefault();
+          input.blur();
+        });
+        label.appendChild(input);
+        bar.appendChild(label);
+      });
+      const edit = document.createElement('button');
+      edit.type = 'button';
+      edit.dataset.drawingEditPath = '';
+      edit.addEventListener('click', () => toggleDrawingArrowPath());
+      bar.appendChild(edit);
+      viewport.appendChild(bar);
+      drawingToolbar = bar;
+      return bar;
+    }
+
+    function drawingStyleValue(item, name) {
+      const shape = isCanvasSketch(item);
+      if (name === 'color') return shape ? item.borderColor || '#b8b3aa' : item.color || '#1a1a1a';
+      if (name === 'width') return shape ? Number(item.borderWidth) || 3.2 : inkDrawingWeight(item);
+      if (name === 'fill') return !shape || decorFillMode(item) !== 'solid' ? '' : item.fillColor || '#ffffff';
+      return Math.round((item.opacity == null ? 1 : item.opacity) * 100);
+    }
+
+    function positionDrawingToolbar(bounds = drag?.toolbarBounds || drawingControls?.bounds) {
+      if (!drawingToolbar || drawingToolbar.hidden || !bounds) return;
+      const extent = drag?.toolbarSize;
+      const width = extent?.width ?? drawingToolbar.offsetWidth;
+      const height = extent?.height ?? drawingToolbar.offsetHeight;
+      const view = cachedViewportRect();
+      const midX = curPanX + (bounds.x + bounds.w / 2) * curScale;
+      const above = curPanY + bounds.y * curScale - 44 - height;
+      const below = curPanY + (bounds.y + bounds.h) * curScale + 24;
+      const x = Math.max(8, Math.min(view.width - width - 8, midX - width / 2));
+      const y = Math.max(8, Math.min(view.height - height - 8, above >= 8 ? above : below));
+      drawingToolbar.style.transform = 'translate(' + x + 'px,' + y + 'px)';
+    }
+
+    function renderDrawingControls() {
+      const active = drawingSelectionAvailable() && drag?.mode !== 'frame-select' && !selectedEdgeIds.size && !selectedTimerIds.size;
+      const targets = active ? activeDrawingTargets() : null;
+      const pure = targets?.count && targets.shapes.length === selectedNodeIds.size;
+      const bounds = pure ? drawingBounds(targets) : null;
+      if (!bounds) {
+        if (drawingControls) drawingControls.layer.style.display = 'none';
+        if (drawingToolbar) drawingToolbar.hidden = true;
+        return;
+      }
+      ensureDrawingControls();
+      drawingControls.bounds = bounds;
+      drawingControls.layer.style.display = '';
+      [drawingControls.box, drawingControls.stem, ...drawingControls.handles].forEach((element) => {
+        element.style.display = selectedArrowId ? 'none' : '';
+      });
+      positionDrawingControls(bounds);
+      const bar = ensureDrawingToolbar();
+      bar.hidden = false;
+      const all = targets.shapes.concat(targets.ink);
+      bar.querySelectorAll('[data-drawing-field]').forEach((label) => {
+        const name = label.dataset.drawingField;
+        const items = name === 'fill' ? targets.shapes : all;
+        label.hidden = !items.length;
+        if (!items.length) return;
+        const input = label.querySelector('input');
+        const values = items.map((item) => drawingStyleValue(item, name));
+        const mixed = !values.every((value) => value === values[0]);
+        label.classList.toggle('mixed', mixed);
+        input.title = mixed ? drawingCopy('混合值', 'Mixed values') : drawingCopy('所选绘图属性', 'Selection property');
+        const color = /^#[a-f\d]{6}$/i.test(String(values[0])) ? values[0] : '#000000';
+        if (input.type === 'color') input.value = mixed ? '#000000' : color;
+        else input.value = mixed ? '' : Number(values[0].toFixed(2));
+      });
+      const edit = bar.querySelector('[data-drawing-edit-path]');
+      edit.hidden = targets.count !== 1 || !targets.ink.length || !!targets.ink[0].points;
+      edit.textContent = selectedArrowId ? drawingCopy('完成路径', 'Done') : drawingCopy('编辑路径', 'Edit path');
+      edit.setAttribute('aria-pressed', String(!!selectedArrowId));
+      positionDrawingToolbar(bounds);
+    }
+
+    function updateDrawingStyle(name, text) {
+      if (!drawingSelectionAvailable() || text === '' || drawingToolbar?.hidden) return;
+      const targets = activeDrawingTargets();
+      const items = name === 'fill' ? targets.shapes : targets.shapes.concat(targets.ink);
+      const changedNodes = new Set();
+      let changed = false;
+      for (const item of items) {
+        const shape = isCanvasSketch(item);
+        const before = drawingStyleValue(item, name);
+        const value = name === 'width' ? clampNum(text, 0.1, 256, before)
+          : name === 'opacity' ? clampNum(text, 1, 100, before) : text;
+        if (before === value) continue;
+        changed = true;
+        if (name === 'width') item[shape ? 'borderWidth' : 'width'] = value;
+        if (name === 'color') item[shape ? 'borderColor' : 'color'] = value;
+        if (name === 'opacity') item.opacity = value / 100;
+        if (name === 'fill') { item.fillColor = value; item.fillMode = 'solid'; }
+        if (shape) { changedNodes.add(item.id); renderEditedDecoration(item); }
+        else commitInkDrawing(item);
+      }
+      if (changed) {
+        pushHistory({ nodes: changedNodes, edges: false });
+        notify();
+      }
+      renderDrawingControls();
+    }
+
+    function paintInkDrawing(item) {
+      if (item.points) {
+        const path = inkStrokeElements.get(item.id);
+        if (path) paintInkStroke(path, item);
+        strokeBoundsCache.delete(item);
+      } else {
+        const paths = inkArrowElements.get(item.id);
+        if (paths) {
+          paths[0].style.stroke = item.color || '#1a1a1a';
+          paths[0].style.strokeWidth = inkDrawingWeight(item);
+          paths[0].style.opacity = item.opacity == null ? 1 : item.opacity;
+          paths.forEach((path) => { path.style.visibility = item.opacity === 0 ? 'hidden' : ''; });
+          updatePolyArrow(item);
+        }
+      }
+    }
+
+    function commitInkDrawing(item) {
+      paintInkDrawing(item);
+      (item.points ? changedInkStrokes : changedInkArrows).add(item.id);
+    }
+
+    function drawingMatrix(x, y, angle, scale, dx, dy) {
+      const a = Math.cos(angle) * scale, b = Math.sin(angle) * scale;
+      return new DOMMatrix([a, b, -b, a, x - a * x + b * y + dx, y - b * x - a * y + dy]);
+    }
+
+    function paintInkTransform(items, matrix, scale) {
+      items.forEach((item) => {
+        const paths = item.points ? [inkStrokeElements.get(item.id)] : inkArrowElements.get(item.id);
+        if (!paths?.[0]) return;
+        paths.forEach((path) => {
+          if (matrix) path.setAttribute('transform', matrix.toString());
+          else path.removeAttribute('transform');
+        });
+        if (!item.points || !inkStrokeFilled(item)) paths[0].style.strokeWidth = inkDrawingWeight(item) * scale;
+      });
+    }
+
+    function transformInkDrawing(items, matrix, scale, angle) {
+      paintInkTransform(items, null, 1);
+      const point = (value) => {
+        const p = matrix.transformPoint(value);
+        return { ...value, x: p.x, y: p.y };
+      };
+      items.forEach((item) => {
+        if (scale !== 1) item.width = inkDrawingWeight(item) * scale;
+        if (item.points) {
+          item.points = item.points.map(point);
+          if (angle && item.calligraphy) item.nibAngle = positiveModulo((Number(item.nibAngle) || 0) + angle, 180);
+        } else {
+          item.start = point(item.start);
+          item.end = point(item.end);
+          if (item.control) item.control = point(item.control);
+          if (item.waypoints) item.waypoints = item.waypoints.map(point);
+        }
+        commitInkDrawing(item);
+      });
+    }
+
+    function selectDrawing(hit, additive) {
+      if (hit.node) {
+        if (additive) toggleNodeSelection(hit.node.id);
+        else selectNodes([hit.node.id], false);
+        return;
+      }
+      const id = hit.ink.id;
+      if (rulerSelected) setRulerSelected(false);
+      clearTimerSelection(true);
+      if (!additive) {
+        selectedNodeIds.clear();
+        selectedEdgeIds.clear();
+        selectedTimerIds.clear();
+        selectedInkIds.clear();
+      }
+      if (selectedInkIds.has(id)) selectedInkIds.delete(id);
+      else selectedInkIds.add(id);
+      applySelection(false);
+    }
+
+    function drawingPointerDown(event, hit) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (editingNodeId !== null) commitNodeEdit();
+      if (editingEdgeId !== null) commitEdgeEdit();
+      if (editingTextBoxId !== null) commitTextBoxEdit();
+      hideFrameActionButton();
+      hideTemplateSaveButton();
+      if (isSelectionToggleEvent(event)) {
+        selectDrawing(hit, true);
+        return;
+      }
+      const selected = hit.node ? selectedNodeIds.has(hit.node.id) : selectedInkIds.has(hit.ink.id);
+      if (!selected) selectDrawing(hit, false);
+      if (selectedArrowId) {
+        selectedArrowId = null;
+        applySelection(false);
+      }
+      const targets = activeDrawingTargets();
+      if (targets.shapes.length === selectedNodeIds.size && !selectedEdgeIds.size) {
+        startDrawingTransform(event, 'move', hit);
+      } else {
+        const anchor = hit.node || findNode(selectedNodeIds.values().next().value);
+        if (anchor) startNodeDrag(anchor, event, hit);
+      }
+    }
+
+    function startDrawingTransform(event, operation, hit) {
+      const targets = activeDrawingTargets();
+      const bounds = drawingBounds(targets);
+      if (!bounds) return;
+      const start = clientToSurface(event.clientX, event.clientY);
+      const center = { x: bounds.x + bounds.w / 2, y: bounds.y + bounds.h / 2 };
+      const pad = 10 / curScale;
+      const pivot = operation === 'rotate' || operation === 'move' ? center : {
+        x: operation.includes('w') ? bounds.x + bounds.w + pad : bounds.x - pad,
+        y: operation.includes('n') ? bounds.y + bounds.h + pad : bounds.y - pad,
+      };
+      const shapeEdges = edgesIncidentTo(new Set(targets.shapes.map((node) => node.id)));
+      const toolbarSize = drawingToolbar && !drawingToolbar.hidden
+        ? { width: drawingToolbar.offsetWidth, height: drawingToolbar.offsetHeight } : null;
+      drag = {
+        mode: 'drawing-transform', operation, hit, targets, bounds, pivot, start, shapeEdges, toolbarSize,
+        startClientX: event.clientX, startClientY: event.clientY, moved: false,
+      };
+    }
+
+    function drawingTransformAt(state, clientX, clientY, shiftKey) {
+      const point = clientToSurface(clientX, clientY);
+      const { operation, pivot, start, targets } = state;
+      const ax = start.x - pivot.x, ay = start.y - pivot.y;
+      const bx = point.x - pivot.x, by = point.y - pivot.y;
+      let angle = 0, scale = 1, dx = 0, dy = 0;
+      if (operation === 'move') { dx = point.x - start.x; dy = point.y - start.y; }
+      else if (operation === 'rotate') {
+        angle = Math.atan2(ax * by - ay * bx, ax * bx + ay * by);
+        if (shiftKey) angle = Math.round(angle / (Math.PI / 12)) * (Math.PI / 12);
+      } else {
+        let min = 0.01;
+        targets.shapes.forEach((node) => {
+          min = Math.max(min, 20 / (Number(node.width) || 240), 8 / (Number(node.height) || 120));
+        });
+        scale = Math.max(min, Math.min(100, (ax * bx + ay * by) / (ax * ax + ay * ay || 1)));
+      }
+      const matrix = drawingMatrix(pivot.x, pivot.y, angle, scale, dx, dy);
+      return { matrix, angle: angle * 180 / Math.PI, scale };
+    }
+
+    function transformedDrawingShape(node, matrix, scale, angle) {
+      const w = Math.max(20, Number(node.width) || 240);
+      const h = Math.max(8, Number(node.height) || 120);
+      const center = matrix.transformPoint({ x: node.x + w / 2, y: node.y + h / 2 });
+      return { x: center.x - w * scale / 2, y: center.y - h * scale / 2,
+        width: w * scale, height: h * scale, rotation: positiveModulo((Number(node.rotation) || 0) + angle + 180, 360) - 180 };
+    }
+
+    function previewDrawingTransform(state, transform) {
+      const { targets, shapeEdges } = state;
+      const { matrix, scale, angle } = transform;
+      if (!state.previewed) {
+        state.previewed = true;
+        targets.shapes.forEach((node) => nodeMap.get(node.id)?.classList.add('dragging'));
+        if (shapeEdges.length) setEdgesSvgLive(true, shapeEdges);
+        drawingToolbar?.classList.add('is-transforming');
+      }
+      paintInkTransform(targets.ink, matrix, scale);
+      const coords = new Map();
+      targets.shapes.forEach((node) => {
+        const el = nodeMap.get(node.id);
+        if (!el) return;
+        const next = transformedDrawingShape(node, matrix, scale, angle);
+        el.style.width = next.width + 'px';
+        el.style.height = next.height + 'px';
+        el.style.setProperty('--decor-rotation', next.rotation + 'deg');
+        applyTransform(el, next.x, next.y);
+        coords.set(node.id, next);
+      });
+      shapeEdges.forEach((edge) => updateEdgePathLive(edge, coords));
+      syncBoundTextBoxes(new Set(coords.keys()), coords);
+      updateMinimapDraggedNodes(coords);
+      if (drawingControls) {
+        // Apply the gesture to the control geometry too, keeping the control radii screen-sized.
+        const { box, stem, handles } = drawingControls;
+        [box, stem, ...handles].forEach((element) => element.setAttribute('transform', matrix.toString()));
+        sizeDrawingHandles(scale);
+      }
+      if (state.toolbarSize) {
+        const { x, y, w, h } = state.bounds;
+        const points = [[x, y], [x + w, y], [x, y + h], [x + w, y + h]].map(([px, py]) => matrix.transformPoint({ x: px, y: py }));
+        const xs = points.map((point) => point.x), ys = points.map((point) => point.y);
+        const left = Math.min(...xs), top = Math.min(...ys);
+        state.toolbarBounds = { x: left, y: top, w: Math.max(...xs) - left, h: Math.max(...ys) - top };
+        positionDrawingToolbar();
+      }
+    }
+
+    function finishDrawingTransform(state, transform) {
+      const { targets, shapeEdges } = state;
+      const commit = transform && !transform.matrix.isIdentity;
+      if (!state.previewed && !commit) return;
+      drawingToolbar?.classList.remove('is-transforming');
+      if (drawingControls) {
+        const { box, stem, handles } = drawingControls;
+        [box, stem, ...handles].forEach((element) => element.removeAttribute('transform'));
+      }
+      if (commit) transformInkDrawing(targets.ink, transform.matrix, transform.scale, transform.angle);
+      else paintInkTransform(targets.ink, null, 1);
+      const ids = new Set();
+      targets.shapes.forEach((node) => {
+        ids.add(node.id);
+        const el = nodeMap.get(node.id);
+        if (commit) {
+          const next = transformedDrawingShape(node, transform.matrix, transform.scale, transform.angle);
+          node.x = next.x;
+          node.y = next.y;
+          if (transform.scale !== 1) { node.width = next.width; node.height = next.height; }
+          if (transform.angle) node.rotation = next.rotation;
+          nodeSizeCache.delete(node.id);
+        }
+        if (el) {
+          renderEditedDecoration(node);
+          applyTransform(el, node.x, node.y);
+          el.classList.remove('dragging');
+        }
+      });
+      if (ids.size) {
+        syncBoundTextBoxes(ids);
+        shapeEdges.forEach(updateEdgePath);
+        if (shapeEdges.length) {
+          edgeCanvasLiveCoords = null;
+          renderEdgesCanvas();
+          setEdgesSvgLive(false);
+        }
+        if (!commit) redrawMinimap();
+      }
+      if (commit) {
+        pushHistory({ nodes: ids.size ? true : false, edges: false });
+        notify();
+      }
+      renderDrawingControls();
+    }
+
+    function cancelDrawingGesture() {
+      const state = drag;
+      if (!state || (state.mode !== 'drawing-transform' && state.mode !== 'drawing-arrow-point' && !state.drawingMove)) return false;
+      cancelInteractionPaint();
+      if (dragRaf != null) { cancelAnimationFrame(dragRaf); dragRaf = null; }
+      dragPaint = null;
+      drag = null;
+      if (state.mode === 'drawing-transform') finishDrawingTransform(state, null);
+      else if (state.mode === 'drawing-arrow-point') {
+        const arrow = findArrow(state.arrowId);
+        if (arrow) updatePolyArrow(arrow);
+      } else {
+        paintInkTransform(state.drawingInk, null, 1);
+        restoreMindmapDragStart(state);
+        state.starts.forEach((_, id) => nodeMap.get(id)?.classList.remove('dragging'));
+        state.followingTextBoxIds.forEach((id) => nodeMap.get(id)?.classList.remove('dragging'));
+        setEdgesSvgLive(false);
+        hideTextSnapGuides();
+        renderDrawingControls();
+      }
+      if (state.viaPointer && drawPointerId != null) {
+        try { viewport.releasePointerCapture(drawPointerId); } catch (_) {}
+        drawPointerId = null;
+      }
+      return true;
     }
 
     function applyTransform(el, x, y) {
@@ -4006,7 +4716,7 @@
       return best;
     }
     function applyTextBoxSoftSnap(state, liveCoords) {
-      if (!textSnapEnabled) {
+      if (!textSnapEnabled || state.drawingMove) {
         state.textSnapResult = null;
         hideTextSnapGuides();
         return;
@@ -4640,6 +5350,15 @@
       renderEdgesCanvas();       // 阶段①：连线 canvas 层按新相机重描（开关关时是空操作）
       if (selToolbar && !selToolbar.hidden) scheduleSelToolbar();  // 缩放/平移时工具栏跟随选区
       if (timerToolbar && !timerToolbar.hidden) scheduleTimerToolbar();
+      if (decorHandleScale !== curScale) syncDecorHandleScale();
+      if (drawingToolbar && !drawingToolbar.hidden) {
+        positionDrawingToolbar();
+        if (drag?.mode !== 'drawing-transform' && drawingControls.scale !== curScale) {
+          drawingControls.scale = curScale;
+          renderDrawingControls();
+          if (selectedArrowId) renderArrowHandles();
+        }
+      }
     }
 
     document.addEventListener('canvas:guide-visual-refresh', function () {
@@ -4972,7 +5691,7 @@
       }
       const nodeIds = new Set();
       const groupIds = new Set();
-      let ignoredCount = selectedTimerIds.size + (selectedArrowId ? 1 : 0) + (rulerSelected ? 1 : 0);
+      let ignoredCount = selectedTimerIds.size + (selectedInkIds.size || (selectedArrowId ? 1 : 0)) + (rulerSelected ? 1 : 0);
       selectedNodeIds.forEach(function (id) {
         if (!classifySceneNode(findNode(id), nodeIds, groupIds)) ignoredCount += 1;
       });
@@ -5165,6 +5884,8 @@
       const next = !!enabled;
       if (scenePresentationMode === next) return;
       if (next) {
+        cancelDrawingGesture();
+        cancelDecorResize();
         if (editingNodeId !== null) commitNodeEdit();
         if (editingEdgeId !== null) commitEdgeEdit();
         if (editingTextBoxId !== null) commitTextBoxEdit();
@@ -5179,6 +5900,7 @@
       }
       scenePresentationMode = next;
       viewport.classList.toggle('scene-presentation-active', next);
+      syncDrawingMode();
     }
 
     // ── W 轮：方向键平移 + 定位 + 偏好缩放 ───
@@ -5527,7 +6249,8 @@
             el.style.setProperty('--decor-border-dash', borderStyle === 'dashed'
               ? '10 7' : (borderStyle === 'dotted' ? '2 7' : 'none'));
           } else {
-            el.style.removeProperty('--decor-border-width');
+            if (isCanvasSketch(node)) el.style.setProperty('--decor-border-width', (Number(node.borderWidth) || 3.2) + 'px');
+            else el.style.removeProperty('--decor-border-width');
             el.style.removeProperty('--decor-border-style');
             el.style.removeProperty('--decor-border-dash');
           }
@@ -7187,7 +7910,8 @@
       }
       if (!wrap) {
         wrap = document.createElement('div');
-        wrap.className = 'decor-resize-handles';
+        wrap.className = 'decor-resize-handles canvas-decor-resize-handles';
+        wrap.style.setProperty('--decor-handle-unit', 1 / curScale + 'px');
         ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'].forEach((dir) => {
           const handle = document.createElement('span');
           handle.className = 'decor-resize-handle decor-resize-' + dir;
@@ -7210,6 +7934,14 @@
           wrap.appendChild(handle);
         });
         el.appendChild(wrap);
+      }
+    }
+
+    function syncDecorHandleScale() {
+      decorHandleScale = curScale;
+      for (const id of selectedNodeIds) {
+        const wrap = nodeMap.get(id)?.querySelector('.canvas-decor-resize-handles');
+        wrap?.style.setProperty('--decor-handle-unit', 1 / curScale + 'px');
       }
     }
 
@@ -14107,6 +14839,7 @@
         nodeSelection: [...selectedNodeIds],
         edgeSelection: [...selectedEdgeIds],
         timerSelection: [...selectedTimerIds],
+        inkSelection: [...selectedInkIds],
         arrowSelection: selectedArrowId,
         rulerSelection: rulerSelected,
       };
@@ -14124,6 +14857,7 @@
         selectedNodeIds.clear();
         selectedEdgeIds.clear();
         selectedTimerIds.clear();
+        selectedInkIds.clear();
         importedNodeIds.forEach(function (id) { selectedNodeIds.add(id); });
         selectedArrowId = null;
         if (rulerSelected) setRulerSelected(false);
@@ -14143,6 +14877,8 @@
         before.edgeSelection.forEach(function (id) { selectedEdgeIds.add(id); });
         selectedTimerIds.clear();
         before.timerSelection.forEach(function (id) { selectedTimerIds.add(id); });
+        selectedInkIds.clear();
+        before.inkSelection.forEach((id) => selectedInkIds.add(id));
         selectedArrowId = before.arrowSelection;
         rulerSelected = before.rulerSelection;
         rebuildNodeIndex();
@@ -15305,7 +16041,15 @@
       contentBoundsCache = null;
       const groupedNodeIds = !changes || changes.topology ? new Set() : null;
       if (groupedNodeIds) hiddenGroupNodeIds = computeHiddenGroupNodeIds(groupedNodeIds);
-      if (!changes || changes.ink) renderInk();
+      if (!changes || changes.ink) {
+        const ink = ensureInkData();
+        const changedIds = changes?.strokesIds && changes.arrowsIds && new Set([...changes.strokesIds, ...changes.arrowsIds]);
+        const sameObjects = changedIds?.size && inkObjects.size === ink.strokes.length + ink.arrows.length
+          && ink.strokes.every((item) => inkObjects.get(item.id) === item)
+          && ink.arrows.every((item) => inkObjects.get(item.id) === item);
+        if (sameObjects) changedIds.forEach((id) => { if (inkObjects.has(id)) paintInkDrawing(inkObjects.get(id)); });
+        else renderInk();
+      }
       reconcileNodes(changes);
       primeNodeSizeCache();
       reconcileEdges(changes, opening);
@@ -15460,11 +16204,19 @@
       selectedEdgeIds.forEach(function (id) {
         if (edgeMap.get(id)?.indexEdgeView) selectedEdgeIds.delete(id);
       });
+      if (drawingSelectionAvailable() && selectedArrowId
+          && (selectedInkIds.size !== 1 || !selectedInkIds.has(selectedArrowId) || selectedNodeIds.size || selectedEdgeIds.size)) {
+        selectedArrowId = null;
+      }
       const signature = Array.from(selectedNodeIds).sort().join('\u0000') + '\u0001'
         + Array.from(selectedEdgeIds).sort().join('\u0000') + '\u0001'
         + Array.from(selectedTimerIds).sort().join('\u0000') + '\u0001'
+        + Array.from(selectedInkIds).sort().join('\u0000') + '\u0001'
         + (selectedArrowId || '') + '\u0001' + (transientMovableDecorId || '') + '\u0001' + currentMode();
-      if (force === false && signature === selectionSignature) return;
+      if (force === false && signature === selectionSignature) {
+        if (drawingToolbar && !drawingSelectionAvailable()) renderDrawingControls();
+        return;
+      }
       selectionSignature = signature;
       if (transientMovableDecorId && !selectedNodeIds.has(transientMovableDecorId)) {
         clearTransientMovableDecor();
@@ -15509,6 +16261,12 @@
         if (refs.labelEl) refs.labelEl.classList.toggle('selected', sel);
       });
       applyTimerSelection();
+      syncDecorHandleScale();
+      paintDifference(paintedInkSelection, selectedInkIds, (id, selected) => {
+        inkDrawingPath(id)?.classList.toggle('drawing-selected', selected);
+      });
+      if (drawingSelectionAvailable()) renderArrowHandles();
+      renderDrawingControls();
       requestEdgesCanvasRender();
       refreshEdgeAnchorVisibility();
       renderEdgeHandles();   // 5-3：编辑模式下随选中变化刷新拐点手柄
@@ -15532,7 +16290,8 @@
           decorNodes: decorNodeCount,
           anchorNodes: anchorNodeCount,
           edges: selectedEdgeIds.size,
-          arrow: !!selectedArrowId,
+          arrow: !!selectedArrowId || [...selectedInkIds].some((id) => inkArrowElements.has(id)),
+          ink: selectedInkIds.size,
           timers: selectedTimerIds.size
         }
       }));
@@ -15542,12 +16301,12 @@
         else if (decorNodeCount) global.EditorShell.openInspector('decor');
       }
       // 通知新建面板：选中单个节点时进入节点编辑模式
-      if (contentNodeCount === 1 && selectedEdgeIds.size === 0 && !selectedArrowId) {
+      if (contentNodeCount === 1 && selectedEdgeIds.size === 0 && !selectedArrowId && !selectedInkIds.size) {
         const singleNode = findNode([...selectedNodeIds].find((id) => !isDecorationNode(findNode(id))));
         document.dispatchEvent(new CustomEvent('editor:singleselect', {
           detail: { node: singleNode || null }
         }));
-      } else if (contentNodeCount === 0 && selectedEdgeIds.size === 0 && !selectedArrowId) {
+      } else if (contentNodeCount <= 1 && selectedEdgeIds.size === 0) {
         document.dispatchEvent(new CustomEvent('editor:singleselect', {
           detail: { node: null }
         }));
@@ -15562,6 +16321,7 @@
       if (!additive) {
         selectedNodeIds.clear();
         selectedEdgeIds.clear();
+        selectedInkIds.clear();
       }
       ids.forEach((id) => selectedNodeIds.add(id));
       applySelection(false);
@@ -15572,6 +16332,7 @@
       if (!additive) {
         selectedNodeIds.clear();
         selectedEdgeIds.clear();
+        selectedInkIds.clear();
       }
       ids.forEach((id) => selectedEdgeIds.add(id));
       applySelection(false);
@@ -15608,10 +16369,11 @@
       applySelection();
     }
     function clearSelection() {
-      const had = selectedNodeIds.size > 0 || selectedEdgeIds.size > 0 || selectedTimerIds.size > 0;
+      const had = selectedNodeIds.size > 0 || selectedEdgeIds.size > 0 || selectedTimerIds.size > 0 || selectedInkIds.size > 0;
       selectedNodeIds.clear();
       selectedEdgeIds.clear();
       selectedTimerIds.clear();
+      selectedInkIds.clear();
       if (had) applySelection();
       clearArrowSelection();   // 折线箭头选中也一并清除
     }
@@ -17013,7 +17775,7 @@
       return true;
     }
 
-    function startNodeDrag(node, e) {
+    function startNodeDrag(node, e, drawingHit) {
       hideFrameActionButton();
       if (readOnlyCanvas) {
         if (referenceOnlyCanvas && isTaskbookNode(node)) return;
@@ -17036,8 +17798,15 @@
       let collapseOnMouseUp = false;
       const mindmapDrag = prepareMindmapStructureDrag(node);
       const groupMembers = isGroupBoxNode(node) ? semanticGroupMembers(node) : [];
+      const drawingMove = drawingSelectionAvailable() && selectedNodeIds.has(node.id)
+        && (selectedInkIds.size > 0 || [...selectedNodeIds].some((id) => isCanvasSketch(findNode(id))));
+      const drawingInk = drawingMove ? activeDrawingTargets().ink : [];
 
-      if (groupMembers.length) {
+      if (drawingMove) {
+        idsBeingDragged = new Set(selectedNodeIds);
+        groupMembers.forEach((member) => idsBeingDragged.add(member.id));
+        collapseOnMouseUp = selectedNodeIds.size + drawingInk.length > 1;
+      } else if (groupMembers.length) {
         if (!selectedNodeIds.has(node.id) || selectedNodeIds.size !== 1) selectNodes([node.id], false);
         idsBeingDragged = new Set([node.id]);
         groupMembers.forEach(function (member) { idsBeingDragged.add(member.id); });
@@ -17081,7 +17850,7 @@
       });
       let rulerRects = null;
       let rulerConstraintReady = false;
-      if (!mindmapDrag && rulerAvailable() && selectedEdgeIds.size === 0) {
+      if (!drawingMove && !mindmapDrag && rulerAvailable() && selectedEdgeIds.size === 0) {
         const candidateRects = [];
         let allEligible = starts.size > 0;
         starts.forEach(function (start, id) {
@@ -17114,6 +17883,7 @@
         minStartY: minY === Infinity ? 0 : minY,
         moved: false,
         collapseOnMouseUp: collapseOnMouseUp,
+        drawingMove, drawingInk, drawingHit,
         mindmap: mindmapDrag,
         followingTextBoxIds: followingTextBoxIds,
         rulerRects: rulerRects,
@@ -17160,14 +17930,17 @@
         height: Math.max(8, Number(node.height) || 120),
       };
       cancelGroupFoldAnimation(node.id);
+      const angle = (Number(node.rotation) || 0) * Math.PI / 180;
       drag = {
         mode: 'decor-resize',
         nodeId: node.id,
         groupCapsule: collapsed,
-        startCapsuleScale: node.groupCollapsedScale,
-        startLegacyHeight: node.groupExpandedHeight,
-        startStoredHeight: node.height,
-        dir: dir,
+        original: { x: node.x, y: node.y, width: node.width, height: node.height,
+          groupExpandedHeight: node.groupExpandedHeight, groupCollapsedScale: node.groupCollapsedScale },
+        sx: dir.includes('e') ? 1 : dir.includes('w') ? -1 : 0,
+        sy: dir.includes('s') ? 1 : dir.includes('n') ? -1 : 0,
+        cos: Math.cos(angle),
+        sin: Math.sin(angle),
         startClientX: e.clientX,
         startClientY: e.clientY,
         latestClientX: e.clientX,
@@ -17177,8 +17950,8 @@
         startY: Number(node.y) || 0,
         startW: size.width,
         startH: size.height,
-        rotation: Number(node.rotation) || 0,
         moved: false,
+        changed: false,
       };
       if (el) el.classList.add('resizing');
     }
@@ -17190,46 +17963,41 @@
       const scale = drag.startScale || curScale;
       const dx = (clientX - drag.startClientX) / scale;
       const dy = (clientY - drag.startClientY) / scale;
-      const rad = drag.rotation * Math.PI / 180;
-      const cos = Math.cos(rad);
-      const sin = Math.sin(rad);
+      const { sx, sy, cos, sin, startW, startH } = drag;
       const localDx = cos * dx + sin * dy;
       const localDy = -sin * dx + cos * dy;
       if (drag.groupCapsule) {
         const halfHeight = drag.startH / 2;
         const delta = (-localDx * drag.startW + localDy * halfHeight)
           / (drag.startW * drag.startW + halfHeight * halfHeight);
-        const nextScale = groupCapsuleScale(groupCapsuleScale(drag.startCapsuleScale) * (1 + delta));
+        const originalScale = groupCapsuleScale(drag.original.groupCollapsedScale);
+        const nextScale = groupCapsuleScale(originalScale * (1 + delta));
         if (nextScale === groupCapsuleScale(node.groupCollapsedScale)) return;
+        if (nextScale === originalScale) {
+          restoreDecorResize(drag, node);
+          drag.changed = false;
+          return;
+        }
         setGroupCapsuleScale(node, nextScale);
+        drag.changed = true;
         renderEditedDecoration(node);
         sceneGeometryCache = null;
         refreshDecorPanel();
         redrawMinimap();
         return;
       }
-      const east = drag.dir.indexOf('e') >= 0;
-      const west = drag.dir.indexOf('w') >= 0;
-      const south = drag.dir.indexOf('s') >= 0;
-      const north = drag.dir.indexOf('n') >= 0;
-      const nextW = cleanDecorNumber(
-        east ? drag.startW + localDx : (west ? drag.startW - localDx : drag.startW),
-        drag.startW,
-        20,
-        DECOR_MAX_SIZE,
-        true,
-      );
-      const nextH = cleanDecorNumber(
-        south ? drag.startH + localDy : (north ? drag.startH - localDy : drag.startH),
-        drag.startH,
-        8,
-        DECOR_MAX_SIZE,
-        true,
-      );
-      const sx = east ? 1 : (west ? -1 : 0);
-      const sy = south ? 1 : (north ? -1 : 0);
-      const shiftLocalX = sx * (nextW - drag.startW) / 2;
-      const shiftLocalY = sy * (nextH - drag.startH) / 2;
+      const nextW = sx ? Math.max(20, Math.min(DECOR_MAX_SIZE, startW + sx * localDx)) : startW;
+      const nextH = sy ? Math.max(8, Math.min(DECOR_MAX_SIZE, startH + sy * localDy)) : startH;
+      const changed = nextW !== startW || nextH !== startH;
+      if (!changed) {
+        if (drag.changed) restoreDecorResize(drag, node);
+        drag.changed = false;
+        return;
+      }
+      if (drag.changed && nextW === node.width && nextH === node.height) return;
+      drag.changed = true;
+      const shiftLocalX = sx * (nextW - startW) / 2;
+      const shiftLocalY = sy * (nextH - startH) / 2;
       const shiftX = cos * shiftLocalX - sin * shiftLocalY;
       const shiftY = sin * shiftLocalX + cos * shiftLocalY;
       const centerX = drag.startX + drag.startW / 2 + shiftX;
@@ -17246,6 +18014,40 @@
       }
       refreshDecorPanel();
       redrawMinimap();
+    }
+
+    function restoreDecorResize(state, node) {
+      if (!node) return;
+      for (const [field, value] of Object.entries(state.original)) {
+        if (value === undefined) delete node[field];
+        else node[field] = value;
+      }
+      const el = nodeMap.get(node.id);
+      if (el) {
+        applyTransform(el, state.startX, state.startY);
+        renderEditedDecoration(node);
+      }
+      sceneGeometryCache = null;
+      refreshDecorPanel();
+      redrawMinimap();
+    }
+
+    function settleDecorResize(el) {
+      if (!el) return;
+      // Apply the final geometry with transitions still disabled before restoring hover motion.
+      el.getBoundingClientRect();
+      el.classList.remove('resizing');
+    }
+
+    function cancelDecorResize() {
+      if (drag?.mode !== 'decor-resize') return false;
+      const state = drag;
+      drag = null;
+      if (dragRaf != null) { cancelAnimationFrame(dragRaf); dragRaf = null; }
+      dragPaint = null;
+      if (state.changed) restoreDecorResize(state, findNode(state.nodeId));
+      settleDecorResize(nodeMap.get(state.nodeId));
+      return true;
     }
 
     function startEdgeCreate(node, e) {
@@ -17292,8 +18094,10 @@
         baselineNodes: new Set(selectedNodeIds),
         baselineEdges: new Set(selectedEdgeIds),
         baselineTimers: new Set(selectedTimerIds),
+        baselineInk: new Set(selectedInkIds),
         nodeSizes: null,                   // 首次框选计算时拍一次尺寸快照，后续帧复用
       };
+      if (drawingToolbar && !drawingToolbar.hidden) renderDrawingControls();
       // 框选矩形元素在第一次真实移动时才创建，避免单击残影
     }
 
@@ -17381,12 +18185,16 @@
       const beforeStrokes = ink.strokes.length;
       const beforeArrows = ink.arrows.length;
       ink.strokes = ink.strokes.filter(function (stroke) {
-        if (!strokeBBoxNear(stroke, p, threshold) || !strokeHit(stroke, p, threshold)) return true;
+        const filled = inkStrokeFilled(stroke);
+        const radius = filled ? threshold : threshold + inkDrawingWeight(stroke) / (2 * curScale);
+        if (!strokeBBoxNear(stroke, p, radius)) return true;
+        const insideOutline = filled && inkStrokeElements.get(stroke.id)?.isPointInFill?.(new DOMPoint(p.x, p.y));
+        if (!insideOutline && !strokeHit(stroke, p, radius)) return true;
         removeInkStroke(stroke.id);
         return false;
       });
       ink.arrows = ink.arrows.filter(function (arrow) {
-        if (!arrowHit(arrow, p, threshold)) return true;
+        if (!arrowHit(arrow, p, threshold + inkDrawingWeight(arrow) / (2 * curScale))) return true;
         removeInkArrow(arrow.id);
         return false;
       });
@@ -17401,9 +18209,9 @@
       return ERASER_AREA_RADIUS_PX / Math.max(0.25, curScale);
     }
     // 外框快速排除：橡皮圈离这一笔的包围盒太远就跳过，省得逐点算
-    function strokeBBoxNear(stroke, p, r) {
+    function strokeBounds(stroke) {
       const pts = stroke.points || [];
-      if (!pts.length) return false;
+      if (!pts.length) return null;
       let box = strokeBoundsCache.get(stroke);
       if (!box || box.points !== pts || box.length !== pts.length) {
         box = { points: pts, length: pts.length, minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
@@ -17414,6 +18222,11 @@
         }
         strokeBoundsCache.set(stroke, box);
       }
+      return box;
+    }
+    function strokeBBoxNear(stroke, p, r) {
+      const box = strokeBounds(stroke);
+      if (!box) return false;
       const pad = r + (stroke.width || 3);
       return p.x >= box.minX - pad && p.x <= box.maxX + pad && p.y >= box.minY - pad && p.y <= box.maxY + pad;
     }
@@ -17421,12 +18234,16 @@
       const el = inkStrokeElements.get(id);
       if (el) el.remove();
       inkStrokeElements.delete(id);
+      inkObjects.delete(id);
+      selectedInkIds.delete(id);
       changedInkStrokes.add(id);
     }
     function removeInkArrow(id) {
       const elements = inkArrowElements.get(id);
       if (elements) elements.forEach(function (el) { el.remove(); });
       inkArrowElements.delete(id);
+      inkObjects.delete(id);
+      selectedInkIds.delete(id);
       changedInkArrows.add(id);
       if (selectedArrowId === id) { selectedArrowId = null; applyArrowSelection(); }
     }
@@ -17605,6 +18422,8 @@
 
     // ── 直线箭头：选中 / 拐点（编辑模式，复用连线 waypoint 思路）──────────
     function findArrow(id) {
+      const indexed = inkObjects.get(id);
+      if (indexed && !indexed.points) return indexed;
       const arr = data.ink && Array.isArray(data.ink.arrows) ? data.ink.arrows : [];
       for (let i = 0; i < arr.length; i++) if (arr[i].id === id) return arr[i];
       return null;
@@ -17613,12 +18432,53 @@
       arrowHandleEls.forEach((el) => el.remove());
       arrowHandleEls = [];
     }
-    function renderArrowHandles() {
+    function renderArrowHandles(preview) {
       clearArrowHandles();
       if (!inkLayer || currentMode() === 'decor' || !selectedArrowId) return;
       const id = selectedArrowId;
-      const arrow = findArrow(id);
+      const arrow = preview || findArrow(id);
       if (!arrow) return;
+      if (drawingSelectionAvailable()) {
+        if (!selectedInkIds.has(id)) return;
+        ensureDrawingControls();
+        const circle = (point, name, start) => {
+          const el = drawingElement('circle', {
+            class: 'drawing-handle drawing-path-handle',
+            'data-drawing-point': name, cx: point.x, cy: point.y, r: 5 / curScale,
+          }, drawingControls.layer);
+          el.addEventListener('mousedown', (event) => startDrawingArrowPoint(event, id, start, point));
+          el.addEventListener('pointerdown', (event) => {
+            if (event.pointerType !== 'mouse') startDrawingArrowPoint(event, id, start, point);
+          });
+          arrowHandleEls.push(el);
+          return el;
+        };
+        if (isPolyArrow(arrow)) {
+          const points = [arrow.start, ...(arrow.waypoints || []), arrow.end];
+          for (let i = 1; i < points.length; i++) {
+            const a = points[i - 1], b = points[i];
+            if (pointDistance(a, b) * curScale < 24) continue;
+            circle({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, 'midpoint', { insert: i - 1 });
+          }
+          (arrow.waypoints || []).forEach((point, i) => {
+            const handle = circle(point, 'waypoint', { index: i });
+            handle.addEventListener('dblclick', (event) => {
+              event.stopPropagation();
+              deleteArrowWaypoint(id, i);
+            });
+          });
+        } else {
+          const control = arrow.control || { x: (arrow.start.x + arrow.end.x) / 2, y: (arrow.start.y + arrow.end.y) / 2 };
+          const guide = drawingElement('polyline', {
+            class: 'drawing-bounds', points: [arrow.start, control, arrow.end].map((p) => p.x + ',' + p.y).join(' '),
+          }, drawingControls.layer);
+          arrowHandleEls.push(guide);
+          circle(control, 'control', { field: 'control' });
+        }
+        circle(arrow.start, 'start', { field: 'start' });
+        circle(arrow.end, 'end', { field: 'end' });
+        return;
+      }
       // 端点手柄（可拖动整条箭头的两端）。注意：闭包只捕获 id + 索引，操作时用 findArrow 取活体——
       // 撤销/重做或导入会替换 data.ink，直接捕获 arrow 对象会变陈旧。
       [['start', arrow.start], ['end', arrow.end]].forEach((pair) => {
@@ -17651,6 +18511,10 @@
         el.classList.toggle('selected', !!selectedArrowId && el.dataset.id === selectedArrowId);
       });
       renderArrowHandles();
+      if (drawingSelectionAvailable()) {
+        applySelection(false);
+        return;
+      }
       document.dispatchEvent(new CustomEvent('editor:selectionchange', {
         detail: {
           nodes: selectedNodeIds.size,
@@ -17680,10 +18544,14 @@
     function updatePolyArrow(arrow) {
       if (!inkLayer) return;
       const d = arrowPath(arrow);
-      (inkArrowElements.get(arrow.id) || []).forEach(function (el) { el.setAttribute('d', d); });
-      renderArrowHandles();
+      const paths = inkArrowElements.get(arrow.id);
+      if (!paths) return;
+      paths.forEach((el) => el.setAttribute('d', d));
+      inkSelectionGeometry.delete(paths[0]);
+      if (selectedArrowId === arrow.id) renderArrowHandles();
     }
     function onPolyArrowMouseDown(id, e) {
+      if (drawingSelectionAvailable()) return;
       if (currentMode() === 'decor') return;
       if (drawTool !== 'select') return;      // 左侧绘图工具激活时让位给创建，不抢选中
       if (e.button !== 0) return;
@@ -17704,6 +18572,50 @@
         startClientY: e.clientY,
         moved: false,
       };
+    }
+    function toggleDrawingArrowPath(id) {
+      if (!drawingSelectionAvailable()) return;
+      const arrow = id ? findArrow(id) : inkObjects.get(selectedInkIds.values().next().value);
+      if (!arrow || arrow.points) return;
+      if (id && (!selectedInkIds.has(id) || selectedInkIds.size !== 1 || selectedNodeIds.size || selectedEdgeIds.size)) {
+        selectDrawing({ ink: arrow }, false);
+      }
+      selectedArrowId = selectedArrowId === arrow.id && !id ? null : arrow.id;
+      applySelection(false);
+    }
+
+    function startDrawingArrowPoint(event, id, handle, point) {
+      if (event.button !== 0 || spaceHeld || !drawingSelectionAvailable()) return;
+      event.preventDefault();
+      event.stopPropagation();
+      drag = {
+        mode: 'drawing-arrow-point', arrowId: id, handle, point,
+        startClientX: event.clientX, startClientY: event.clientY, moved: false,
+      };
+      if (event.type === 'pointerdown') captureDrawingPointer(event);
+    }
+
+    function drawingArrowDraft(state, clientX, clientY) {
+      const arrow = findArrow(state.arrowId);
+      if (!arrow) return null;
+      const point = state.moved ? clientToSurface(clientX, clientY) : state.point;
+      const handle = state.handle;
+      const draft = { ...arrow };
+      if (handle.field) draft[handle.field] = point;
+      else {
+        draft.waypoints = (arrow.waypoints || []).slice();
+        if (handle.insert != null) draft.waypoints.splice(handle.insert, 0, point);
+        else draft.waypoints[handle.index] = point;
+      }
+      return draft;
+    }
+
+    function previewDrawingArrowPoint(state, clientX, clientY) {
+      const draft = drawingArrowDraft(state, clientX, clientY);
+      if (!draft) return;
+      const d = arrowPath(draft);
+      inkArrowElements.get(draft.id)?.forEach((el) => el.setAttribute('d', d));
+      renderArrowHandles(draft);
     }
     function startArrowWaypointDrag(id, index, e) {
       if (e.button !== 0) return;
@@ -17734,12 +18646,12 @@
     }
     function deleteArrowWaypoint(id, index) {
       const arrow = findArrow(id);   // 取活体；不可用撤销/导入前渲染时捕获的旧对象
-      if (!arrow || !Array.isArray(arrow.waypoints)) return;
+      if (!arrow || !arrow.waypoints?.[index]) return;
       arrow.waypoints.splice(index, 1);
-      changedInkArrows.add(id);
-      pushHistory();
-      renderInk();                   // 整层从活体重建，彻底消除 DOM/数据不一致
+      commitInkDrawing(arrow);
+      pushHistory({ nodes: false, edges: false });
       notify();
+      renderDrawingControls();
     }
     function deleteSelectedArrow() {
       if (!selectedArrowId) return;
@@ -18364,6 +19276,7 @@
     function nodeIdsInFrame(rect, options) {
       const forTemplate = !!(options && options.forTemplate);
       const nodeSizes = options && options.nodeSizes;
+      const withDrawing = !forTemplate && drawingSelectionAvailable();
       const out = [];
       data.nodes.forEach((n) => {
         if (referenceOnlyCanvas && isTaskbookNode(n)) return;
@@ -18376,9 +19289,12 @@
           if (!isTemplateEligibleNode(n)) return;
         } else {
           if (!referenceOnlyCanvas && currentMode() === 'decor' && !isDecorationNode(n)) return;
-          if (!referenceOnlyCanvas && currentMode() !== 'decor' && isShapeNode(n) && !selectableAnchor) return;   // 图案仍限图案模式；图片可随框选选中
+          if (!referenceOnlyCanvas && currentMode() !== 'decor' && isShapeNode(n)
+              && !selectableAnchor && !(withDrawing && isCanvasSketch(n))) return;
         }
-        const box = rectFromXY(n, n.x, n.y, nodeSizes && nodeSizes.get(n.id));
+        if (withDrawing && isCanvasSketch(n) && (n.opacity === 0 || isCanvasNodeVisuallyHidden(n.id))) return;
+        const box = withDrawing && isCanvasSketch(n)
+          ? drawingBounds({ ink: [], shapes: [n] }) : rectFromXY(n, n.x, n.y, nodeSizes && nodeSizes.get(n.id));
         const overlaps = box.x < rect.x + rect.w
           && box.x + box.w > rect.x
           && box.y < rect.y + rect.h
@@ -18455,7 +19371,15 @@
         }
       }
 
-      if (drag.mode === 'timer') {
+      if (drag.mode === 'drawing-transform' || drag.mode === 'drawing-arrow-point') {
+        if (!drag.moved) return;
+        const state = drag, { clientX, clientY, shiftKey } = e;
+        queueInteractionPaint(() => {
+          if (drag !== state) return;
+          if (state.mode === 'drawing-transform') previewDrawingTransform(state, drawingTransformAt(state, clientX, clientY, shiftKey));
+          else previewDrawingArrowPoint(state, clientX, clientY);
+        });
+      } else if (drag.mode === 'timer') {
         if (!drag.moved) return;
         const offsetX = dx / curScale;
         const offsetY = dy / curScale;
@@ -18505,6 +19429,11 @@
               const elN = nodeMap.get(id);
               if (elN) applyTransform(elN, pos.x, pos.y);
             });
+            if (drag.drawingInk.length) {
+              const dx = (drag.latestClientX - drag.startClientX) / drag.startScale;
+              const dy = (drag.latestClientY - drag.startClientY) / drag.startScale;
+              paintInkTransform(drag.drawingInk, drawingMatrix(0, 0, 0, 1, dx, dy), 1);
+            }
             (drag.affectedEdges || data.edges).forEach((edge) => {
               if (liveCoords.has(edge.from) || liveCoords.has(edge.to)) {
                 updateEdgePathLive(edge, liveCoords);
@@ -18610,11 +19539,17 @@
               nodeSizes: drag.nodeSizes,
             });
             const timerInFrame = (referenceOnlyCanvas || drag.forTemplate) ? [] : timerIdsInFrame(rect);
-            const ordinarySelectionPresent = frameTouchesOtherObject(rect, drag.nodeSizes)
+            const inFrameInk = !drag.forTemplate && drawingSelectionAvailable() ? inkIdsInFrame(rect) : [];
+            const ordinarySelectionPresent = inFrameInk.length > 0
+              || (drawingSelectionAvailable() && inFrame.some((id) => isCanvasSketch(findNode(id))))
+              || frameTouchesOtherObject(rect, drag.nodeSizes)
               || (drag.additive && (drag.baselineNodes.size > 0 || drag.baselineEdges.size > 0));
             selectedNodeIds.clear();
             selectedEdgeIds.clear();
             selectedTimerIds.clear();
+            selectedInkIds.clear();
+            if (!drag.forTemplate && drag.additive) drag.baselineInk.forEach((id) => selectedInkIds.add(id));
+            inFrameInk.forEach((id) => selectedInkIds.add(id));
             if (ordinarySelectionPresent) {
               if (drag.additive) {
                 drag.baselineNodes.forEach((id) => selectedNodeIds.add(id));
@@ -18652,7 +19587,8 @@
       if (!drag) return;
       // 指针笔画进行中：忽略并发的合成鼠标 mouseup，由 pointerup 收尾（防双重处理）
       if (drag.viaPointer && e.type.indexOf('pointer') !== 0) return;
-      if (['timer', 'free-arrow', 'poly-arrow-create', 'arrow-waypoint', 'arrow-endpoint', 'waypoint', 'frame-select', 'color-block-create'].includes(drag.mode)
+      if (['timer', 'free-arrow', 'poly-arrow-create', 'arrow-waypoint', 'arrow-endpoint', 'waypoint', 'frame-select', 'color-block-create',
+        'drawing-transform', 'drawing-arrow-point', 'decor-resize'].includes(drag.mode) || drag.drawingMove
         || (drag.mode === 'pan' && (e.clientX !== drag.lastMoveX || e.clientY !== drag.lastMoveY))) onWindowMouseMove(e);
       flushInteractionPaint();
       if (dragRaf != null) {
@@ -18663,7 +19599,28 @@
       dragPaint = null;
       if (finalPaint && (drag.mode === 'frame-select' || drag.mode === 'color-block-create')) finalPaint();
 
-      if (drag.mode === 'timer') {
+      if (drag.mode === 'drawing-transform') {
+        const state = drag;
+        drag = null;
+        finishDrawingTransform(state, state.moved ? drawingTransformAt(state, e.clientX, e.clientY, e.shiftKey) : null);
+        if (!state.moved && state.hit) selectDrawing(state.hit, false);
+        return;
+      } else if (drag.mode === 'drawing-arrow-point') {
+        const state = drag;
+        drag = null;
+        if (state.moved || state.handle.insert != null) {
+          const draft = drawingArrowDraft(state, e.clientX, e.clientY);
+          const arrow = findArrow(state.arrowId);
+          if (draft && arrow) {
+            Object.assign(arrow, draft);
+            commitInkDrawing(arrow);
+            pushHistory({ nodes: false, edges: false });
+            notify();
+            renderDrawingControls();
+          }
+        }
+        return;
+      } else if (drag.mode === 'timer') {
         drag.starts.forEach(function (_, id) {
           const el = timerMap.get(id);
           if (el) el.classList.remove('dragging');
@@ -18684,7 +19641,8 @@
           strokeBBoxNear(drag.stroke, drag.stroke.points[0], 0);
           notify();
         } else if (drag.path) {
-          drag.path.remove();
+          removeInkStroke(drag.stroke.id);
+          changedInkStrokes.delete(drag.stroke.id);
         }
       } else if (drag.mode === 'ink-erase') {
         if (eraserChanged) {
@@ -18698,6 +19656,8 @@
           ensureInkData().arrows.push(drag.arrow);
           changedInkArrows.add(drag.arrow.id);
           pushHistory();
+          if (drag.path) drag.path.remove();
+          appendFreeArrow(drag.arrow);
           notify();
         } else if (drag.path) {
           drag.path.remove();
@@ -18761,11 +19721,16 @@
           if (isTextBoxNode(draggedBox) && textBindingTarget(draggedBox)) refreshTextBindingOffset(draggedBox);
           syncBoundTextBoxes(new Set(drag.starts.keys()));
           (drag.affectedEdges || edgesIncidentTo(new Set(drag.starts.keys()))).forEach(updateEdgePath);
+          if (drag.drawingInk.length) {
+            const dx = (e.clientX - drag.startClientX) / drag.startScale, dy = (e.clientY - drag.startClientY) / drag.startScale;
+            transformInkDrawing(drag.drawingInk, drawingMatrix(0, 0, 0, 1, dx, dy), 1, 0);
+          }
           pushHistory();
           notify();
         } else if (drag.collapseOnMouseUp) {
           // 多选状态点了选区里的节点但没拖：折叠到单选
-          selectNodes([drag.anchorId], false);
+          if (drag.drawingHit) selectDrawing(drag.drawingHit, false);
+          else selectNodes([drag.anchorId], false);
         }
         // 最终 transform 与连线必须在 dragging 的“无 transform 过渡”状态下同步提交。
         // 若先移除 dragging，节点会重新启用 180ms transform 动画，而连线已经跳到终点，
@@ -18783,9 +19748,9 @@
       } else if (drag.mode === 'decor-resize') {
         const node = findNode(drag.nodeId);
         const el = node ? nodeMap.get(node.id) : null;
-        if (el) el.classList.remove('resizing');
-        if (drag.moved) {
-          applyDecorResizeDrag(e.clientX, e.clientY);
+        if (drag.moved) applyDecorResizeDrag(e.clientX, e.clientY);
+        settleDecorResize(el);
+        if (node && drag.changed) {
           if (isPdfNode(node)) recrispPdfNode(node);   // 按新尺寸重栅格化可见页，恢复清晰
           if (isGroupBoxNode(node) && !drag.groupCapsule) refreshSemanticGroupMembershipFromBounds(node);
           pushHistory();
@@ -18916,11 +19881,12 @@
             && rect.w >= GROUP_BOX_MIN_WIDTH && rect.h >= GROUP_BOX_MIN_HEIGHT;
           const emptyFrame = frameCanBecomeGroupBox
             && selectedNodeIds.size === 0 && selectedEdgeIds.size === 0
-            && selectedTimerIds.size === 0;
+            && selectedTimerIds.size === 0 && selectedInkIds.size === 0;
           // 没拖动 且 没按 shift → 视为空白点击，清选
           if (!drag.moved && !drag.additive) {
             clearSelection();
-          } else if (frameCanBecomeGroupBox) {
+          } else if (frameCanBecomeGroupBox && !selectedInkIds.size
+              && !(drawingSelectionAvailable() && [...selectedNodeIds].some((id) => isCanvasSketch(findNode(id))))) {
             const frameActionEnabled = emptyFrame
               ? boxCreateEnabled()
               : (groupMemberIds.length > 0 && groupCreateEnabled());
@@ -18950,7 +19916,9 @@
         renderEdgesCanvas();
         setEdgesSvgLive(false);
       }
+      const refreshDrawing = drag.mode === 'frame-select' || drag.drawingMove;
       drag = null;
+      if (refreshDrawing) renderDrawingControls();
       hideTextSnapGuides();
     }
 
@@ -19475,7 +20443,7 @@
     }
 
     function executeTaskbookDeletionPlan(plan) {
-      if (!plan || (!plan.nodesToDelete.size && !plan.edgesToDelete.size)) {
+      if (!plan || (!plan.nodesToDelete.size && !plan.edgesToDelete.size && !plan.inkIds?.size)) {
         return { ok: false, reason: 'empty' };
       }
 
@@ -19507,6 +20475,19 @@
 
       plan.edgesToDelete.forEach(removeEdgeRaw);
       plan.nodesToDelete.forEach(removeNodeRaw);
+      if (plan.inkIds?.size) {
+        const ink = ensureInkData();
+        ink.strokes = ink.strokes.filter((stroke) => {
+          if (!plan.inkIds.has(stroke.id)) return true;
+          removeInkStroke(stroke.id);
+          return false;
+        });
+        ink.arrows = ink.arrows.filter((arrow) => {
+          if (!plan.inkIds.has(arrow.id)) return true;
+          removeInkArrow(arrow.id);
+          return false;
+        });
+      }
       plan.removedTaskRootIds.forEach(function (rootId) {
         const root = taskbookRoot(rootId);
         if (root) delete root.canvasNodeId;
@@ -19528,7 +20509,7 @@
         deleteSelectedTimers();
         return;
       }
-      if (selectedNodeIds.size === 0 && selectedEdgeIds.size === 0) return;
+      if (selectedNodeIds.size === 0 && selectedEdgeIds.size === 0 && !selectedInkIds.size) return;
       const taskRequests = [];
       const ordinaryNodeIds = [];
       selectedNodeIds.forEach(function (id) {
@@ -19538,13 +20519,14 @@
         else if (node) ordinaryNodeIds.push(id);
       });
       const plan = buildTaskbookDeletionPlan(taskRequests, ordinaryNodeIds, [...selectedEdgeIds]);
+      plan.inkIds = new Set(selectedInkIds);
       if (plan.protectedCount) {
         showCanvasToast(taskbookCopy(
           '任务工作流连线由任务结构自动维护，不能单独删除',
           'Task workflow lines are managed by the task structure',
         ));
       }
-      if (!plan.nodesToDelete.size && !plan.edgesToDelete.size) return;
+      if (!plan.nodesToDelete.size && !plan.edgesToDelete.size && !plan.inkIds.size) return;
       if (plan.taskNodeCount && plan.danger) {
         showConfirm({
           title: taskbookCopy(
@@ -23270,12 +24252,12 @@
       return { start: el.selectionStart, end: el.selectionEnd, text: el.value.slice(el.selectionStart, el.selectionEnd) };
     }
     function singleSelectedTextBox() {
-      if (selectedNodeIds.size !== 1 || selectedEdgeIds.size || selectedArrowId) return null;
+      if (selectedNodeIds.size !== 1 || selectedEdgeIds.size || selectedInkIds.size || selectedArrowId) return null;
       const node = findNode([...selectedNodeIds][0]);
       return isTextBoxNode(node) ? node : null;
     }
     function selectedTextBindingPair() {
-      if (selectedNodeIds.size !== 2 || selectedEdgeIds.size || selectedArrowId) return null;
+      if (selectedNodeIds.size !== 2 || selectedEdgeIds.size || selectedInkIds.size || selectedArrowId) return null;
       let box = null;
       let target = null;
       for (const id of selectedNodeIds) {
@@ -24242,6 +25224,7 @@
       clearTimerSelection(true);
       selectedNodeIds.clear();
       selectedEdgeIds.clear();
+      selectedInkIds.clear();
       data.nodes.forEach((n) => selectedNodeIds.add(n.id));
       data.edges.forEach((e) => selectedEdgeIds.add(e.id));
       applySelection();
@@ -24773,6 +25756,7 @@
         nodeSelection: [...selectedNodeIds],
         edgeSelection: [...selectedEdgeIds],
         timerSelection: [...selectedTimerIds],
+        inkSelection: [...selectedInkIds],
         arrowSelection: selectedArrowId,
         rulerSelection: rulerSelected,
       };
@@ -24828,6 +25812,7 @@
         selectedNodeIds.clear();
         selectedEdgeIds.clear();
         selectedTimerIds.clear();
+        selectedInkIds.clear();
         nodes.forEach(function (node) { selectedNodeIds.add(node.id); });
         selectedArrowId = null;
         if (rulerSelected) setRulerSelected(false);
@@ -24847,6 +25832,8 @@
         before.edgeSelection.forEach(function (id) { selectedEdgeIds.add(id); });
         selectedTimerIds.clear();
         before.timerSelection.forEach(function (id) { selectedTimerIds.add(id); });
+        selectedInkIds.clear();
+        before.inkSelection.forEach((id) => selectedInkIds.add(id));
         selectedArrowId = before.arrowSelection;
         rulerSelected = before.rulerSelection;
         rebuildNodeIndex();
@@ -25733,6 +26720,18 @@
         e.preventDefault();
         return;
       }
+      if (drawingSelectionAvailable() && !spaceHeld && !isSelectionToggleEvent(e)) {
+        const hit = drawingHitForEvent(e);
+        if (hit) {
+          if (hit.ink && !hit.ink.points) toggleDrawingArrowPath(hit.ink.id);
+          e.preventDefault();
+          return;
+        }
+        if (drawingFrameContains(e)) {
+          e.preventDefault();
+          return;
+        }
+      }
       // 绑在 viewport 上：surface 框外（含负坐标区）的空白处也能建节点
       if (e.target !== surface && e.target !== viewport && e.target !== emptyHint && e.target !== edgesCanvas) return;
       if (lastPointerType === 'pen') return;   // 手写笔双击不建节点（防批注时误触；鼠标/触摸照常）
@@ -25859,6 +26858,14 @@
         return;
       }
       if (handleDrawToolMouseDown(e)) return;
+      if (!spaceHeld && drawingSelectionAvailable() && !e.altKey) {
+        if (startDrawingFrameMove(e)) return;
+        const hit = drawingHitForEvent(e);
+        if (hit) {
+          drawingPointerDown(e, hit);
+          return;
+        }
+      }
       if (!spaceHeld) return;
       e.preventDefault();
       e.stopPropagation();
@@ -25872,6 +26879,12 @@
     // 绘图工具激活时由 pointerdown 起笔 + setPointerCapture，move/up 复用 onWindowMouseMove/Up。
     let drawPointerId = null;
     let lastPointerType = 'mouse';   // 记录最近一次指针类型，用于「手写笔不建节点」
+    function captureDrawingPointer(event) {
+      if (!drag) return;
+      drag.viaPointer = true;
+      drawPointerId = event.pointerId;
+      try { viewport.setPointerCapture(event.pointerId); } catch (_) {}
+    }
     function onViewportPointerDownCapture(e) {
       refreshViewportRect();
       if (e.target.closest && e.target.closest('.group-collapse-btn, .index-edge-toggle')) return;
@@ -25890,16 +26903,24 @@
         return;
       }
       if (e.target.closest && e.target.closest('.decor-box-title, .decor-resize-handle')) return;
+      if (e.button === 0 && !spaceHeld && e.pointerType !== 'mouse' && drawingSelectionAvailable() && !e.altKey) {
+        if (startDrawingFrameMove(e)) {
+          captureDrawingPointer(e);
+          return;
+        }
+        const hit = drawingHitForEvent(e);
+        if (hit && !drag) {
+          drawingPointerDown(e, hit);
+          captureDrawingPointer(e);
+        }
+        return;
+      }
       if (drawTool === 'select' || drawTool === 'lasso' || drawTool === 'table') return;
       // 选择、套索和表格不走指针绘图链路；表格统一由双击空白创建。
       if (e.button !== 0) return;
       if (drag && drag.viaPointer) { e.preventDefault(); return; }  // 已有笔画进行中，忽略额外指针（防手掌误触）
       const handled = handleDrawToolMouseDown(e);   // e.type==='pointerdown' → 真正起笔
-      if (handled && drag) {
-        drag.viaPointer = true;
-        drawPointerId = e.pointerId;
-        try { viewport.setPointerCapture(e.pointerId); } catch (_) {}
-      }
+      if (handled) captureDrawingPointer(e);
     }
     function onViewportPointerMove(e) {
       if (!drag || !drag.viaPointer || e.pointerId !== drawPointerId) return;
@@ -26036,6 +27057,8 @@
     }
 
     function undo() {
+      cancelDrawingGesture();
+      cancelDecorResize();
       if (entityHistory) {
         const finishPerf = beginPerfOperation('undo');
         refreshHistoryTimerHead();
@@ -26056,6 +27079,8 @@
     }
 
     function redo() {
+      cancelDrawingGesture();
+      cancelDecorResize();
       if (entityHistory) {
         const finishPerf = beginPerfOperation('redo');
         refreshHistoryTimerHead();
@@ -26111,6 +27136,7 @@
     function onKeyDown(e) {
       if (scenePresentationMode) return;
       if (externalOverlayOpen || isSettingsOpen?.()) return;
+      if (e.target?.closest?.('.decor-category-picker .review-choice-trigger, .editor-decor-popovers')) return;
       if ((e.key === 'Enter' || e.key === ' ') && e.target && e.target.closest
           && e.target.closest('.group-collapse-btn, .index-edge-toggle, [data-role="node-menu-group-actions"] button, .decor-box-title:not(.editing)')) return;
       if (e.target && e.target.closest && e.target.closest('.table-grid-root')) {
@@ -26369,6 +27395,7 @@
       }
 
       if ((e.key === 'Delete' || e.key === 'Backspace') && !inEditable) {
+        cancelDrawingGesture();
         if (selectedTimerIds.size) {
           e.preventDefault();
           deleteSelectedTimers();
@@ -26379,19 +27406,19 @@
           removeRuler(true);
           return;
         }
-        if (selectedArrowId) {
+        if (selectedArrowId && !drawingSelectionAvailable()) {
           e.preventDefault();
           deleteSelectedArrow();
           return;
         }
-        if (selectedNodeIds.size > 0 || selectedEdgeIds.size > 0) {
+        if (selectedNodeIds.size > 0 || selectedEdgeIds.size > 0 || selectedInkIds.size) {
           e.preventDefault();
           deleteSelected();
         }
         return;
       }
 
-      // 折线箭头选中时 Esc 取消选中（无进行中拖动时）
+      // 路径编辑先退出到对象选区。旧导图模式继续清除自己的箭头选区。
       if (e.key === 'Escape' && !drag && selectedArrowId) {
         e.preventDefault();
         clearArrowSelection();
@@ -26399,6 +27426,10 @@
       }
 
       if (e.key === 'Escape') {
+        if (cancelDrawingGesture() || cancelDecorResize()) {
+          e.preventDefault();
+          return;
+        }
         // 取消正在进行的拖动 / 拉线 / 框选
         if (drag) {
           cancelInteractionPaint();
@@ -26448,33 +27479,6 @@
             });
             scheduleTimerToolbar();
           }
-          if (drag.mode === 'decor-resize') {
-            const node = findNode(drag.nodeId);
-            if (node) {
-              if (drag.groupCapsule) {
-                if (drag.startCapsuleScale == null) delete node.groupCollapsedScale;
-                else node.groupCollapsedScale = drag.startCapsuleScale;
-                sceneGeometryCache = null;
-              } else {
-                node.x = drag.startX;
-                node.y = drag.startY;
-                node.width = drag.startW;
-                node.height = drag.startH;
-                if (drag.startLegacyHeight != null) {
-                  node.groupExpandedHeight = drag.startLegacyHeight;
-                  node.height = drag.startStoredHeight;
-                }
-              }
-              const elN = nodeMap.get(node.id);
-              if (elN) {
-                elN.classList.remove('resizing');
-                applyTransform(elN, node.x, node.y);
-                renderEditedDecoration(node);
-              }
-              refreshDecorPanel();
-              redrawMinimap();
-            }
-          }
           if (drag.mode === 'body-resize') {
             const node = findNode(drag.nodeId);
             const elN = node ? nodeMap.get(node.id) : null;
@@ -26501,7 +27505,8 @@
             }
           }
           if ((drag.mode === 'ink-stroke' || drag.mode === 'free-arrow' || drag.mode === 'poly-arrow-create') && drag.path) {
-            drag.path.remove();
+            if (drag.mode === 'ink-stroke') removeInkStroke(drag.stroke.id);
+            else drag.path.remove();
           }
           if (drag.mode === 'arrow-waypoint' || drag.mode === 'arrow-endpoint' || drag.mode === 'waypoint' || drag.mode === 'ink-erase') {
             // 拖拐点/端点中途 Esc：还未入历史，重放栈顶快照即丢弃本次实时改动
@@ -26743,7 +27748,7 @@
       }
 
       // 无选中对象时 Tab → 临时收起/展开当前模式右侧浮窗；选中节点时仍保留 Tab 建子节点。
-      if (noSel && !selectedArrowId && e.key === 'Tab' && !anyMod && !e.shiftKey
+      if (noSel && !selectedArrowId && !selectedInkIds.size && e.key === 'Tab' && !anyMod && !e.shiftKey
           && (currentMode() === 'mindmap' || currentMode() === 'decor' || !!document.body.dataset.inspectorView
               || (currentMode() === 'normal' && document.body.dataset.modeSubmode === 'clean'))) {
         e.preventDefault();
@@ -26811,6 +27816,8 @@
     }
     // 窗口失焦时一并清理空格态 + 方向键态——否则 Alt-Tab 切走会卡住
     function onWindowBlur() {
+      cancelDrawingGesture();
+      cancelDecorResize();
       cancelGroupFoldAnimations();
       cancelInteractionPaint();
       cancelPanInertia();
@@ -26935,12 +27942,17 @@
     window.addEventListener('pagehide', onWindowBlur);
     document.addEventListener('visibilitychange', function () { if (document.hidden) onWindowBlur(); });
     window.addEventListener('canvasdesktop:visibility', function () {
-      if (document.documentElement.dataset.desktopMinimized === '1') cancelGroupFoldAnimations();
+      if (document.documentElement.dataset.desktopMinimized === '1') {
+        cancelGroupFoldAnimations();
+        cancelDrawingGesture();
+        cancelDecorResize();
+      }
     });
     document.addEventListener('editor:modechange', cancelGroupFoldAnimations);
     window.addEventListener('resize', refreshViewportRect);
     window.addEventListener('resize', keepRememberedViewportCentered);
     window.addEventListener('resize', requestEdgesCanvasRender);
+    window.addEventListener('resize', () => positionDrawingToolbar());
     // 分屏、侧栏等 flex 布局会改变 viewport 尺寸但不会触发 window.resize。
     // Canvas 连线层的 backing store 必须在容器尺寸变化后重建，否则浏览器会拉伸旧位图，
     // 节点位置仍正确而连线整体错位。ResizeObserver 回调内仍走 rAF 合并重绘。
@@ -26950,6 +27962,7 @@
         lastCullPanX = NaN;
         renderCoordinatePlane();
         requestEdgesCanvasRender();
+        positionDrawingToolbar();
       })
       : null;
     if (viewportSizeObserver) viewportSizeObserver.observe(viewport);
@@ -26975,6 +27988,12 @@
     document.addEventListener('focusout', onFocusOut);
     document.addEventListener('editor:languagechange', renderRuler);
     document.addEventListener('editor:languagechange', renderTimers);
+    document.addEventListener('editor:languagechange', function () {
+      if (!drawingToolbar) return;
+      drawingToolbar.remove();
+      drawingToolbar = null;
+      renderDrawingControls();
+    });
     document.addEventListener('editor:languagechange', function () {
       nodeMap.forEach(function (el, id) {
         if (el.__indexEdgeToggle) syncIndexEdgeToggle(el, findNode(id));
@@ -27471,6 +28490,7 @@
 
     // ── 初始渲染 + 视口适配 ──────────────────
     const openingRect = refreshViewportRect();
+    viewport.classList.toggle('canvas-drawing-select', drawingSelectionAvailable());
     reconcileAll(null, true);
     renderRuler();
     if (opts.fresh) window.setTimeout(showRelevantOnboardingHint, 360);
@@ -27481,6 +28501,8 @@
 
     // 5-3/5-4：暴露 setMode 给顶栏模式开关——切到/离开编辑模式时刷新拐点手柄 + 编辑抽屉
     global.CanvasModule.setMode = function (mode) {
+      cancelDrawingGesture();
+      cancelDecorResize();
       // 模式切换是明确边界：先把尚未完成的脑图滑行动画结算到数据终点，
       // 避免切回普通后第一次拖动节点/分组时从动画中间位置突然跳走。
       finishMindmapGlide();
@@ -27502,7 +28524,8 @@
         const hasDecorSelection = [...selectedNodeIds].some((id) => isDecorationNode(findNode(id)));
         if (hasDecorSelection) clearSelection();
       }
-      if (mode === 'decor') clearArrowSelection();
+      if (mode === 'decor' || (mode === 'normal' && !selectedInkIds.has(selectedArrowId))) clearArrowSelection();
+      syncDrawingMode();
       renderEdgeHandles();
       renderArrowHandles();   // 进/出编辑模式时显示/隐藏折线箭头手柄
       refreshEdgeAnchorVisibility();
@@ -27626,6 +28649,10 @@
       return true;
     };
     global.CanvasModule.setExternalOverlayOpen = function (open) {
+      if (open) {
+        cancelDrawingGesture();
+        cancelDecorResize();
+      }
       externalOverlayOpen = !!open;
     };
 
@@ -27809,7 +28836,7 @@
       if (context.scope === 'selection') {
         const included = new Set(context.selectedIds);
         context.ignoredCount = selectedIds.filter(function (id) { return !included.has(id); }).length
-          + selectedTimerIds.size + (selectedArrowId ? 1 : 0) + (rulerSelected ? 1 : 0);
+          + selectedTimerIds.size + (selectedInkIds.size || (selectedArrowId ? 1 : 0)) + (rulerSelected ? 1 : 0);
       } else {
         context.ignoredCount = data.nodes.length - serializedNodes.length
           + timerList().length + (data.ruler ? 1 : 0);
@@ -27913,6 +28940,8 @@
       (selection.timers || []).forEach(function (id) {
         if (findTimer(id)) selectedTimerIds.add(id);
       });
+      selectedInkIds.clear();
+      (selection.ink || []).forEach((id) => { if (inkObjects.has(id)) selectedInkIds.add(id); });
       selectedArrowId = selection.arrow || null;
       rulerSelected = !!selection.ruler;
       applySelection();
@@ -27924,6 +28953,7 @@
         nodes: [...selectedNodeIds],
         edges: [...selectedEdgeIds],
         timers: [...selectedTimerIds],
+        ink: [...selectedInkIds],
         arrow: selectedArrowId,
         ruler: rulerSelected,
       };
@@ -28400,6 +29430,7 @@
         selectedNodeIds.clear();
         selectedEdgeIds.clear();
         selectedTimerIds.clear();
+        selectedInkIds.clear();
         createdNodes.forEach(function (node) { selectedNodeIds.add(node.id); });
         selectedArrowId = null;
         rulerSelected = false;
@@ -28624,6 +29655,8 @@
     // （已实测本机 WebView2/Edge 下 foreignObject→canvas 不污染、可正常导出 PNG。）
     global.CanvasModule.exportImage = function (opts) {
       opts = opts || {};
+      cancelDrawingGesture();
+      cancelDecorResize();
       if (editingNodeId !== null) commitNodeEdit();
       if (editingEdgeId !== null) commitEdgeEdit();
       if (textReaderEditing) finishTextReaderEdit();
@@ -28642,10 +29675,20 @@
         if (bx1 > maxX) maxX = bx1;
         if (by1 > maxY) maxY = by1;
       }
+      inkObjects.forEach((item) => {
+        if (item.opacity === 0 || (item.points && !item.points.length)) return;
+        const box = inkGeometry(item);
+        if (!box) return;
+        const width = inkDrawingWeight(item);
+        const pad = item.points && inkStrokeFilled(item) ? 0 : item.points || !inkArrowHasHead(item) ? width / 2 : width * 3;
+        includeExportBounds({ minX: box.x - pad, minY: box.y - pad, maxX: box.x + box.w + pad, maxY: box.y + box.h + pad });
+      });
       data.nodes.forEach(function (n) {
         if (n.kind === 'pdf' || isEdgeAnchorNode(n) || isCanvasNodeVisuallyHidden(n.id)) return;
-        const box = nodeRect(n);
-        includeExportBounds({ minX: box.x, minY: box.y, maxX: box.x + box.w, maxY: box.y + box.h });
+        const sketch = isCanvasSketch(n);
+        const box = sketch ? drawingBounds({ ink: [], shapes: [n] }) : nodeRect(n);
+        const pad = sketch ? (Number(n.borderWidth) || 3.2) / 2 : 0;
+        includeExportBounds({ minX: box.x - pad, minY: box.y - pad, maxX: box.x + box.w + pad, maxY: box.y + box.h + pad });
       });
 
       const exportEdges = [];
@@ -28699,6 +29742,7 @@
       clone.querySelectorAll('.node[data-shape-type="edge-anchor"]').forEach(function (e) { e.remove(); });
       clone.querySelectorAll(
         '.canvas-empty-hint, .decor-resize-handle, .edge-handle, .canvas-edge-hit, .frame-rect, .node-mindmap-fold, '
+        + '.canvas-drawing-controls, .canvas-free-arrow-hit, .canvas-ink-layer .arrow-endpoint, .canvas-ink-layer .edge-waypoint, '
         + '.group-fold-motion, .group-fold-hidden, .canvas-removal-ghost, '
         + '.table-node-grip, .table-drag-strip, .table-node-actions, .table-grid-toolbar, .table-edge-add, '
         + '.table-grid-corner, .table-column-head, .table-row-head, .index-edge-toggle'
@@ -28706,8 +29750,8 @@
       clone.querySelectorAll('.index-edge-hidden, .index-edge-preview').forEach(function (e) {
         e.classList.remove('index-edge-hidden', 'index-edge-preview');
       });
-      clone.querySelectorAll('.selected, .is-selected, .editing, .dragging, .culled, .group-fold-animating').forEach(function (e) {
-        e.classList.remove('selected', 'is-selected', 'editing', 'dragging', 'culled', 'group-fold-animating');
+      clone.querySelectorAll('.selected, .drawing-selected, .is-selected, .editing, .dragging, .culled, .group-fold-animating').forEach(function (e) {
+        e.classList.remove('selected', 'is-selected', 'editing', 'dragging', 'culled', 'group-fold-animating', 'drawing-selected');
       });
       // 连线/墨迹 SVG 层固定 4000×3000，导出可能超出 → 不裁切
       clone.querySelectorAll('.canvas-edges-layer, .canvas-ink-layer').forEach(function (svg) {
@@ -30214,7 +31258,7 @@
         });
       });
       ignoredCount += selectedTimerIds.size;
-      if (selectedArrowId) ignoredCount += 1;
+      ignoredCount += selectedInkIds.size || (selectedArrowId ? 1 : 0);
       if (rulerSelected) ignoredCount += 1;
       const supportedIds = new Set(supported.map(function (node) { return node.id; }));
       const edges = data.edges.filter(function (edge) {
@@ -30253,6 +31297,7 @@
         nodeSelection: [...selectedNodeIds],
         edgeSelection: [...selectedEdgeIds],
         timerSelection: [...selectedTimerIds],
+        inkSelection: [...selectedInkIds],
         arrowSelection: selectedArrowId,
         rulerSelection: rulerSelected,
       };
@@ -30292,6 +31337,7 @@
         selectedNodeIds.clear();
         selectedEdgeIds.clear();
         selectedTimerIds.clear();
+        selectedInkIds.clear();
         createdNodes.forEach(function (node) { selectedNodeIds.add(node.id); });
         selectedArrowId = null;
         rulerSelected = false;
@@ -30364,6 +31410,8 @@
         before.edgeSelection.forEach(function (id) { selectedEdgeIds.add(id); });
         selectedTimerIds.clear();
         before.timerSelection.forEach(function (id) { selectedTimerIds.add(id); });
+        selectedInkIds.clear();
+        before.inkSelection.forEach((id) => selectedInkIds.add(id));
         selectedArrowId = before.arrowSelection;
         rulerSelected = before.rulerSelection;
         rebuildNodeIndex();

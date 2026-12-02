@@ -6724,6 +6724,55 @@
     setCollapsed(rememberedCollapsed);
   })();
 
+  (function setupDecorCategoryChoice() {
+    const panel = document.querySelector('[data-role="decor-panel"]');
+    const select = panel?.querySelector('[data-role="decor-category"]');
+    if (!select) return;
+    let choice, loading = false, waitingForBlur = false;
+    const visible = () => document.body.dataset.mode === 'decor'
+      && !document.body.classList.contains('side-panels-collapsed');
+
+    async function enhanceWhenVisible() {
+      if (!visible() || choice || loading || waitingForBlur) return;
+      const runtime = window.RelatumEditorLazy;
+      if (!runtime) return;
+      loading = true;
+      try {
+        const controls = await runtime.loadSettingsChoices();
+        if (!visible()) return;
+        if (select === document.activeElement) {
+          waitingForBlur = true;
+          select.addEventListener('blur', () => {
+            waitingForBlur = false;
+            enhanceWhenVisible();
+          }, { once: true });
+          return;
+        }
+        const portal = document.createElement('div');
+        portal.className = 'editor-decor-popovers';
+        document.body.append(portal);
+        choice = controls.createManager(panel, portal).enhance(select, { searchable: false });
+      } catch (error) {
+        console.warn('[编辑器] 图案分类下拉加载失败', error);
+      } finally {
+        loading = false;
+      }
+    }
+
+    function syncVisibility() {
+      if (visible()) {
+        enhanceWhenVisible();
+      } else if (choice?.isOpen) {
+        choice.close();
+        if (choice.anchor === document.activeElement) choice.anchor.blur();
+      }
+    }
+    document.addEventListener('editor:modechange', syncVisibility);
+    document.addEventListener('editor:panelcollapsechange', syncVisibility);
+    document.addEventListener('editor:languagechange', () => choice?.refresh());
+    syncVisibility();
+  })();
+
   (function setupMindmapModePanel() {
     if (!mindmapPanel) return;
     const presetBtns = mindmapPanel.querySelectorAll('[data-mm-preset]');

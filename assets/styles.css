@@ -18997,6 +18997,24 @@ body.panels-dimmed .panel-dim-btn {
   cursor: pointer;
 }
 
+.decor-category-picker .review-choice,
+.decor-category-picker .review-choice-trigger {
+  width: 100%;
+}
+
+.editor-decor-popovers { display: contents; }
+.editor-page .editor-decor-popovers .review-choice-popup {
+  background: var(--surface, #fff);
+  color: var(--text);
+}
+.editor-page[data-background-tone="dark"] .editor-decor-popovers .review-choice-popup {
+  --surface: #232725;
+  --text: #edf0ea;
+  --text-tertiary: #a4aba6;
+  --border: #3d4641;
+  --border-strong: #56635c;
+}
+
 .decor-palette {
   display: block;
 }
@@ -24366,7 +24384,7 @@ html.dark-semantic-ui {
 .decor-svg .decor-sketch-line {
   fill: none;
   stroke: var(--decor-border, #1f1f1f);
-  stroke-width: 3.2;
+  stroke-width: var(--decor-border-width, 3.2px);
   stroke-linecap: round;
   stroke-linejoin: round;
   vector-effect: non-scaling-stroke;
@@ -24581,6 +24599,10 @@ body[data-mode="decor"] .decor-object.resizing {
   cursor: grabbing;
 }
 
+.canvas-surface .node.decor-object.resizing {
+  transition: none;
+}
+
 /* 正文节点尺寸热区：普通正文左右改宽、上下改可见高度；
    独立表格复用四边热区，但四边都只修改整体 tableScale。 */
 .body-resize-handles {
@@ -24772,6 +24794,53 @@ body[data-mode="decor"] .decor-object.resizing {
 .decor-resize-sw::after {
   inset: 3px;
   border-radius: 50%;
+}
+
+.canvas-decor-resize-handles {
+  --decor-handle-unit: 1px;
+  --decor-handle-radius: calc(8 * var(--decor-handle-unit));
+}
+.canvas-decor-resize-handles .decor-resize-handle::after {
+  box-sizing: border-box;
+  background: var(--surface, #fff);
+  border: calc(1.4 * var(--decor-handle-unit)) solid var(--text, #222);
+  box-shadow: none;
+}
+.canvas-decor-resize-handles :is(.decor-resize-ne, .decor-resize-nw, .decor-resize-se, .decor-resize-sw) {
+  width: calc(2 * var(--decor-handle-radius));
+  height: calc(2 * var(--decor-handle-radius));
+}
+.canvas-decor-resize-handles :is(.decor-resize-ne, .decor-resize-nw) { top: calc(-1 * var(--decor-handle-radius)); }
+.canvas-decor-resize-handles :is(.decor-resize-se, .decor-resize-sw) { bottom: calc(-1 * var(--decor-handle-radius)); }
+.canvas-decor-resize-handles :is(.decor-resize-ne, .decor-resize-se, .decor-resize-e) { right: calc(-1 * var(--decor-handle-radius)); }
+.canvas-decor-resize-handles :is(.decor-resize-nw, .decor-resize-sw, .decor-resize-w) { left: calc(-1 * var(--decor-handle-radius)); }
+.canvas-decor-resize-handles :is(.decor-resize-ne, .decor-resize-nw, .decor-resize-se, .decor-resize-sw)::after {
+  inset: calc(3 * var(--decor-handle-unit));
+}
+.canvas-decor-resize-handles :is(.decor-resize-n, .decor-resize-s) {
+  left: var(--decor-handle-radius);
+  right: var(--decor-handle-radius);
+  height: calc(2 * var(--decor-handle-radius));
+}
+.canvas-decor-resize-handles .decor-resize-n { top: calc(-1 * var(--decor-handle-radius)); }
+.canvas-decor-resize-handles .decor-resize-s { bottom: calc(-1 * var(--decor-handle-radius)); }
+.canvas-decor-resize-handles :is(.decor-resize-e, .decor-resize-w) {
+  top: var(--decor-handle-radius);
+  bottom: var(--decor-handle-radius);
+  width: calc(2 * var(--decor-handle-radius));
+}
+.canvas-decor-resize-handles :is(.decor-resize-n, .decor-resize-s)::after {
+  top: calc(5 * var(--decor-handle-unit));
+  width: min(100%, calc(34 * var(--decor-handle-unit)));
+  height: calc(6 * var(--decor-handle-unit));
+}
+.canvas-decor-resize-handles :is(.decor-resize-e, .decor-resize-w)::after {
+  left: calc(5 * var(--decor-handle-unit));
+  width: calc(6 * var(--decor-handle-unit));
+  height: min(100%, calc(34 * var(--decor-handle-unit)));
+}
+.canvas-decor-resize-handles .decor-resize-handle:hover::after {
+  background: color-mix(in srgb, var(--text) 14%, var(--surface));
 }
 
 /* C1 轮：节点颜色（柔和、低饱和、纸感——克制不刺眼）。
@@ -27434,9 +27503,104 @@ mark[data-hl="gray"]   { background: rgba(183, 190, 187, 0.42); }
   pointer-events: none;
   cursor: pointer;
 }
-body:not([data-mode="decor"]) .canvas-free-arrow-hit {
-  pointer-events: stroke;
+body:not([data-mode="decor"]) .canvas-free-arrow-poly-hit,
+.canvas-drawing-select .canvas-free-arrow-hit {
+  pointer-events: visibleStroke;
 }
+.canvas-drawing-select .canvas-free-arrow-hit {
+  stroke-width: 14px;
+  vector-effect: non-scaling-stroke;
+}
+.canvas-drawing-select :is(.canvas-ink-stroke, .canvas-free-arrow) {
+  pointer-events: visiblePainted;
+  cursor: move;
+}
+.canvas-drawing-select .decor-object:is([data-shape-type="sketch-rounded-rect"], [data-shape-type="sketch-diamond"], [data-shape-type="sketch-ellipse"]) {
+  pointer-events: none;
+}
+.canvas-drawing-select .decor-object:is([data-shape-type="sketch-rounded-rect"], [data-shape-type="sketch-diamond"], [data-shape-type="sketch-ellipse"]) .decor-sketch-line {
+  pointer-events: visibleStroke;
+  cursor: move;
+}
+.canvas-drawing-select .decor-object:is([data-shape-type="sketch-rounded-rect"], [data-shape-type="sketch-diamond"], [data-shape-type="sketch-ellipse"]):not([data-fill-mode="none"]) .decor-sketch-fill {
+  pointer-events: visibleFill;
+  cursor: move;
+}
+.canvas-ink-layer .drawing-selected {
+  filter: drop-shadow(0 0 2px var(--text));
+}
+.canvas-drawing-controls {
+  position: absolute;
+  inset: 0 auto auto 0;
+  z-index: 33;
+  overflow: visible;
+  pointer-events: none;
+}
+.canvas-drawing-controls .drawing-bounds {
+  fill: none;
+  stroke: var(--text, #222);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+.canvas-drawing-controls .drawing-handle {
+  fill: var(--surface, white);
+  stroke: var(--text, #222);
+  stroke-width: 1.4;
+  vector-effect: non-scaling-stroke;
+  pointer-events: all;
+  touch-action: none;
+}
+.canvas-drawing-controls .drawing-handle-hit {
+  fill: transparent;
+  pointer-events: all;
+  touch-action: none;
+}
+.drawing-transform-handle:hover .drawing-handle {
+  fill: color-mix(in srgb, var(--text) 14%, var(--surface));
+}
+.drawing-transform-handle:is([data-drawing-handle="nw"], [data-drawing-handle="se"]) { cursor: nwse-resize; }
+.drawing-transform-handle:is([data-drawing-handle="ne"], [data-drawing-handle="sw"]) { cursor: nesw-resize; }
+.drawing-transform-handle[data-drawing-handle="rotate"] { cursor: grab; }
+.drawing-handle[data-drawing-point] { cursor: move; }
+.drawing-handle[data-drawing-point="midpoint"] { stroke-dasharray: 2 2; cursor: copy; }
+.canvas-drawing-toolbar {
+  position: absolute;
+  inset: 0 auto auto 0;
+  z-index: 52;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  max-width: calc(100% - 16px);
+  box-sizing: border-box;
+  padding: 6px 9px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface, white);
+  color: var(--text, #222);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 15%);
+  font-size: 12px;
+}
+.canvas-drawing-toolbar [hidden],
+.canvas-drawing-toolbar[hidden] { display: none; }
+.canvas-drawing-toolbar.is-transforming { pointer-events: none; }
+.canvas-drawing-toolbar label { display: inline-flex; align-items: center; gap: 5px; }
+.canvas-drawing-toolbar input,
+.canvas-drawing-toolbar button {
+  box-sizing: border-box;
+  height: 25px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--surface, white);
+  color: inherit;
+  font: inherit;
+}
+.canvas-drawing-toolbar input[type="number"] { width: 53px; padding-inline: 4px; }
+.canvas-drawing-toolbar label[data-drawing-field="opacity"]::after { content: "%"; }
+.canvas-drawing-toolbar input[type="color"] { width: 24px; padding: 1px; cursor: pointer; }
+.canvas-drawing-toolbar .mixed input[type="color"] { opacity: 0.5; border-style: dashed; }
+.canvas-drawing-toolbar button { padding-inline: 7px; cursor: pointer; }
+.canvas-drawing-toolbar button:hover { border-color: currentColor; }
 body:not([data-mode="decor"]) .canvas-free-arrow-poly {
   cursor: pointer;
 }
@@ -27470,6 +27634,10 @@ body:not([data-mode="decor"]) .canvas-free-arrow-poly {
   font-size: 13px;
   color: var(--text);
   animation: menu-pop var(--duration) var(--easing);
+}
+.tool-config-pop.drawing-eraser-config {
+  width: max-content;
+  backdrop-filter: none;
 }
 .tool-config-pop.reset-flash {
   animation: toolConfigResetFlash 700ms var(--easing-soft);
