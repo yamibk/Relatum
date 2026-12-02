@@ -18293,25 +18293,28 @@ body.side-panels-collapsed .side-panel {
               width 260ms var(--easing-soft);
 }
 
-/* 熄灭态：白底玻璃整体消失、内容淡到极低且不可互动，只露出背后画面；
-   唯独手电筒保持 50% 不透明且可点，用来重新点亮 */
+/* 熄灭时画布可以直接点击，手电筒用于恢复面板。 */
 body.panels-dimmed .side-panel {
-  pointer-events: none;
+  pointer-events: none !important;
   background: transparent;
   border-color: transparent;
   box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
-body.panels-dimmed .side-panel-head { border-bottom-color: transparent; }
+body.panels-dimmed .side-panel-head {
+  background: transparent;
+  border-bottom-color: transparent;
+}
 body.panels-dimmed .side-panel-head-title,
 body.panels-dimmed .side-panel-body,
-body.panels-dimmed .side-panel-note { opacity: 0.04; }
+body.panels-dimmed .side-panel-note { opacity: 0.08; }
 .side-panel-head-title,
 .side-panel-body,
 .side-panel-note { transition: opacity 280ms var(--easing-soft); }
 body.panels-dimmed .panel-dim-btn {
   pointer-events: auto;
   opacity: 0.72;
-  color: var(--text);
 }
 
 .clean-style-head,
@@ -18472,14 +18475,12 @@ body.side-panels-collapsed[data-inspector-view="decor"] .side-panel[data-role="d
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .side-panel { transition: none !important; }
-}
-
-body.panels-dimmed .side-panel {
-  pointer-events: none;
-}
-body.panels-dimmed .panel-dim-btn {
-  pointer-events: auto;
+  .side-panel,
+  .side-panel-head-title,
+  .side-panel-body,
+  .side-panel-note,
+  .panel-dim-btn,
+  .panel-dim-btn .pd-beam { transition: none !important; }
 }
 
 .decor-panel {
@@ -20233,7 +20234,7 @@ html.dark-semantic-ui {
   -webkit-backdrop-filter: none;
 }
 
-.editor-page[data-background-tone="dark"] .side-panel-head {
+.editor-page[data-background-tone="dark"]:not(.panels-dimmed) .side-panel-head {
   background: linear-gradient(180deg, rgba(224, 239, 232, 0.035), transparent);
   border-color: rgba(255, 255, 255, 0.10);
 }

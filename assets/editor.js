@@ -6661,16 +6661,17 @@
     });
   })();
 
-  // 小手电筒：点一下「熄灭」，模式浮窗整体淡化隐身露出画面；再点恢复。
-  // 全局开关（三个面板共享），存浏览器偏好 canvas:panelDimmed。
+  // 右侧面板共用透视状态，熄灭时暂停正文控件的交互。
   (function setupPanelDim() {
     const btns = [...document.querySelectorAll('[data-role="panel-dim-toggle"]')];
     if (!btns.length) return;
+    const panelBodies = document.querySelectorAll('.side-panel > .side-panel-body');
     const KEY = 'canvas:panelDimmed';
     let dimmed = false;
     try { dimmed = localStorage.getItem(KEY) === '1'; } catch (e) {}
     const apply = () => {
       document.body.classList.toggle('panels-dimmed', dimmed);
+      panelBodies.forEach((body) => { body.inert = dimmed; });
       btns.forEach((b) => {
         b.setAttribute('aria-pressed', dimmed ? 'true' : 'false');
         b.setAttribute('aria-label', dimmed ? '点亮面板' : '熄灭面板');
