@@ -84,6 +84,7 @@
     })();
   </script>
   <link rel="stylesheet" href="start-appearance.css">
+  <link rel="stylesheet" href="settings-dialog.css">
   <!-- 首屏核心使用 defer：浏览器在解析大型编辑器 DOM 时即可并行下载，仍严格按声明顺序执行。 -->
   <script src="i18n.js" defer></script>
   <script src="desktop-shell.js" defer></script>
@@ -107,6 +108,7 @@
   <script src="canvas.js" defer></script>
   <script src="editor-lazy.js" defer></script>
   <script src="usage-tracker.js" defer></script>
+  <script src="settings-dialog.js" defer></script>
   <script src="editor.js" defer></script>
 </head>
 <body class="editor-page">
@@ -589,227 +591,251 @@
               title="快捷键速查（?）" aria-label="快捷键速查">?</button>
       <button type="button" class="settings-fab" data-role="settings-btn"
               data-editor-i18n-title="settingsTitle" data-editor-i18n-aria="settingsTitle"
-              title="设置" aria-label="设置" aria-expanded="false" aria-controls="settings-pop">
+              title="设置" aria-label="设置" aria-haspopup="dialog" aria-expanded="false">
         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor"
              stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <circle cx="12" cy="12" r="3"/>
           <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
         </svg>
       </button>
-      <div class="settings-pop" id="settings-pop" data-role="settings-pop" role="dialog"
-           data-editor-i18n-aria="canvasSettings" aria-label="画布设置" hidden>
-        <div class="settings-pop-head">
-          <div class="settings-pop-title" data-editor-i18n="canvasSettings">画布设置</div>
-          <div class="settings-reset-area" data-role="settings-reset-area">
-            <button type="button" class="settings-reset-btn" data-role="settings-reset-open"
-                    data-editor-i18n-aria="settingsReset" aria-label="恢复默认设置"
-                    aria-expanded="false" aria-controls="settings-reset-confirm">
-              <svg viewBox="0 0 16 16" width="13" height="13" fill="none"
-                   stroke="currentColor" stroke-width="1.45" stroke-linecap="round"
-                   stroke-linejoin="round" aria-hidden="true">
-                <path d="M2.8 6.4a5.5 5.5 0 1 1 1.1 5.1"/>
-                <path d="M2.8 3.4v3h3"/>
-              </svg>
-              <span data-editor-i18n="settingsResetAccept">恢复默认</span>
-            </button>
-            <div class="settings-reset-confirm" id="settings-reset-confirm"
-                 data-role="settings-reset-confirm" role="alertdialog"
-                 data-editor-i18n-aria="settingsResetConfirmTitle"
-                 aria-label="恢复默认设置？" hidden>
-              <div class="settings-reset-confirm-copy">
-                <strong data-editor-i18n="settingsResetConfirmTitle">恢复默认设置？</strong>
-                <span data-editor-i18n="settingsResetConfirmCopy">只重置本面板；保留语言、画布内容和引导记录。</span>
-              </div>
-              <div class="settings-reset-confirm-actions">
-                <button type="button" data-role="settings-reset-cancel"
-                        data-editor-i18n="cancel">取消</button>
-                <button type="button" class="settings-reset-confirm-btn"
-                        data-role="settings-reset-accept"
-                        data-editor-i18n="settingsResetAccept">恢复默认</button>
-              </div>
-            </div>
-            <span class="settings-reset-status" data-role="settings-reset-status"
-                  role="status" aria-live="polite"></span>
+      <div data-role="editor-settings-content" hidden>
+        <section data-editor-settings-category="general">
+          <div class="editor-setting editor-setting-select" data-settings-keywords>
+            <span data-role="toolbar-language-label">界面语言</span>
+            <select data-role="toolbar-language" aria-label="界面语言">
+              <option value="zh-CN">中文</option>
+              <option value="en">English</option>
+            </select>
           </div>
-        </div>
-        <label class="settings-select toolbar-language-select">
-          <span data-role="toolbar-language-label">界面语言</span>
-          <select data-role="toolbar-language" aria-label="界面语言">
-            <option value="zh-CN">中文</option>
-            <option value="en">English</option>
-          </select>
-        </label>
-        <div class="editor-slider settings-slider" title="方向键平移速度">
-          <span class="editor-slider-label" data-editor-i18n="panSpeed">方向键平移速度</span>
-          <div class="settings-slider-track-wrap">
-            <input type="range" class="editor-slider-input"
-                   data-role="pan-speed" min="1" max="20" step="1" value="8">
-            <span class="settings-slider-tick" style="--default-pos:36.8421%" title="默认 8"></span>
+          <label class="editor-setting editor-setting-check">
+            <input type="checkbox" data-role="enable-autosave"
+                   aria-labelledby="editor-setting-enable-autosave-label" aria-describedby="editor-setting-enable-autosave-hint" checked>
+            <span id="editor-setting-enable-autosave-label" data-editor-i18n="autosave">自动保存</span>
+            <small id="editor-setting-enable-autosave-hint" data-editor-i18n="autosaveHint">关闭后，可用 Ctrl+S 手动保存。</small>
+          </label>
+          <div class="editor-setting editor-setting-select" data-settings-keywords>
+            <span data-editor-i18n="codeLanguage">新建代码节点语言</span>
+            <select data-role="code-default-language" data-editor-i18n-aria="codeLanguage" aria-label="新建代码节点默认语言">
+              <option value="c">C</option>
+              <option value="python">Python</option>
+              <option value="matlab">MATLAB</option>
+            </select>
           </div>
-        </div>
-        <div class="editor-slider settings-slider" title="空格 + 左键拖动画布松手后的滑行动量（最左=关闭惯性）">
-          <span class="editor-slider-label"><span data-editor-i18n="panInertia">拖拽惯性</span>
-            <span class="editor-slider-val" data-role="pan-inertia-val">15%</span></span>
-          <div class="settings-slider-track-wrap">
-            <input type="range" class="editor-slider-input"
-                   data-role="pan-inertia" min="0" max="1" step="0.05" value="0.15">
-            <span class="settings-slider-tick" style="--default-pos:15%" title="默认 15%"></span>
-          </div>
-        </div>
-        <div class="editor-slider settings-slider" title="鼠标滚轮缩放速度">
-          <span class="editor-slider-label" data-editor-i18n="zoomSpeed">滚轮缩放速度</span>
-          <div class="settings-slider-track-wrap">
-            <input type="range" class="editor-slider-input"
-                   data-role="zoom-speed" min="0.5" max="3" step="0.1" value="1">
-            <span class="settings-slider-tick" style="--default-pos:20%" title="默认 1×"></span>
-          </div>
-        </div>
-        <div class="settings-coordinate-controls">
-          <label class="settings-check settings-coordinate-check">
+        </section>
+        <section data-editor-settings-category="interaction">
+          <label class="editor-setting editor-setting-range" title="方向键平移速度">
+            <strong id="editor-setting-pan-speed-label" data-editor-i18n="panSpeed">方向键平移速度</strong>
+            <span class="settings-slider-track-wrap">
+              <input type="range" class="editor-slider-input"
+                     data-role="pan-speed" aria-labelledby="editor-setting-pan-speed-label" min="1" max="20" step="1" value="8">
+              <span class="settings-slider-tick" style="--default-pos:36.8421%" title="默认 8"></span>
+            </span>
+          </label>
+          <label class="editor-setting editor-setting-range" title="空格 + 左键拖动画布松手后的滑行动量（最左=关闭惯性）">
+            <strong id="editor-setting-pan-inertia-label" data-editor-i18n="panInertia">拖拽惯性</strong>
+            <span class="editor-slider-val" data-role="pan-inertia-val">15%</span>
+            <span class="settings-slider-track-wrap">
+              <input type="range" class="editor-slider-input"
+                     data-role="pan-inertia" aria-labelledby="editor-setting-pan-inertia-label" min="0" max="1" step="0.05" value="0.15">
+              <span class="settings-slider-tick" style="--default-pos:15%" title="默认 15%"></span>
+            </span>
+          </label>
+          <label class="editor-setting editor-setting-range" title="鼠标滚轮缩放速度">
+            <strong id="editor-setting-zoom-speed-label" data-editor-i18n="zoomSpeed">滚轮缩放速度</strong>
+            <span class="settings-slider-track-wrap">
+              <input type="range" class="editor-slider-input"
+                     data-role="zoom-speed" aria-labelledby="editor-setting-zoom-speed-label" min="0.5" max="3" step="0.1" value="1">
+              <span class="settings-slider-tick" style="--default-pos:20%" title="默认 1×"></span>
+            </span>
+          </label>
+          <label class="editor-setting editor-setting-check">
+            <input type="checkbox" data-role="pen-pressure"
+                   aria-labelledby="editor-setting-pen-pressure-label" aria-describedby="editor-setting-pen-pressure-hint" checked>
+            <span id="editor-setting-pen-pressure-label" data-editor-i18n="penPressure">手写笔压感总开关（含批注钢笔）</span>
+            <small id="editor-setting-pen-pressure-hint" data-editor-i18n="penPressureHint">绘图笔还需单独开启压感。批注钢笔也受此开关控制。</small>
+          </label>
+          <label class="editor-setting editor-setting-check" data-settings-keywords="文本框拖动吸附节点 文本框拖动自动对齐 Align text boxes while dragging">
+            <input type="checkbox" data-role="enable-text-snap"
+                   aria-labelledby="editor-setting-enable-text-snap-label" aria-describedby="editor-setting-enable-text-snap-hint">
+            <span id="editor-setting-enable-text-snap-label" data-editor-i18n="textSnap">拖动文本框时辅助对齐</span>
+            <small id="editor-setting-enable-text-snap-hint" data-editor-i18n="textSnapHint">拖动单个文本框靠近节点时，显示对齐参考线并辅助吸附。</small>
+          </label>
+          <label class="editor-setting editor-setting-check" data-settings-keywords="空白框选创建盒子 Box from empty selection">
+            <input type="checkbox" data-role="enable-box-create"
+                   aria-labelledby="editor-setting-enable-box-create-label" aria-describedby="editor-setting-enable-box-create-hint" checked>
+            <span id="editor-setting-enable-box-create-label" data-editor-i18n="boxCreate">左键框选空白时创建盒子</span>
+            <small id="editor-setting-enable-box-create-hint" data-editor-i18n="boxCreateHint">框选后显示「+ 盒子」按钮。</small>
+          </label>
+          <label class="editor-setting editor-setting-check" data-settings-keywords="框选节点创建分组 Group selected nodes">
+            <input type="checkbox" data-role="enable-group-create"
+                   aria-labelledby="editor-setting-enable-group-create-label" aria-describedby="editor-setting-enable-group-create-hint" checked>
+            <span id="editor-setting-enable-group-create-label" data-editor-i18n="groupCreate">左键框选一组节点创建分组</span>
+            <small id="editor-setting-enable-group-create-hint" data-editor-i18n="groupCreateHint">框选后显示「+ 分组」按钮。</small>
+          </label>
+          <label class="editor-setting editor-setting-check" data-settings-keywords="框选生成索引目录 Offer index from selection">
+            <input type="checkbox" data-role="enable-gen-index"
+                   aria-labelledby="editor-setting-enable-gen-index-label" aria-describedby="editor-setting-enable-gen-index-hint">
+            <span id="editor-setting-enable-gen-index-label" data-editor-i18n="selectionIndex">左键框选一组节点生成索引目录</span>
+            <small id="editor-setting-enable-gen-index-hint" data-editor-i18n="selectionIndexHint">框选后显示「生成索引」按钮。</small>
+          </label>
+        </section>
+        <section data-editor-settings-category="nodes">
+          <label class="editor-setting editor-setting-check" data-settings-keywords="显示收起子节点按钮 Show branch controls">
+            <input type="checkbox" data-role="show-mindmap-folds"
+                   aria-labelledby="editor-setting-show-mindmap-folds-label" aria-describedby="editor-setting-show-mindmap-folds-hint">
+            <span id="editor-setting-show-mindmap-folds-label" data-editor-i18n="foldControls">悬停在节点时显示子节点按钮</span>
+            <small id="editor-setting-show-mindmap-folds-hint" data-editor-i18n="foldControlsHint">在有子节点的节点右侧显示收起或展开按钮。</small>
+          </label>
+          <label class="editor-setting editor-setting-range" title="悬停已收起的脑图节点多久后临时展开分支（最左=瞬发）">
+            <strong id="editor-setting-mindmap-hover-delay-label" data-editor-i18n="branchDelay">分支预展开延迟</strong>
+            <span class="editor-slider-val" data-role="mindmap-hover-delay-val">0.5s</span>
+            <span class="settings-slider-track-wrap">
+              <input type="range" class="editor-slider-input"
+                     data-role="mindmap-hover-delay" aria-labelledby="editor-setting-mindmap-hover-delay-label" min="0" max="2000" step="50" value="500">
+              <span class="settings-slider-tick" style="--default-pos:25%" title="默认 0.5s"></span>
+            </span>
+          </label>
+          <label class="editor-setting editor-setting-check" data-settings-keywords="悬停弹出目录 Preview index on hover">
+            <input type="checkbox" data-role="enable-index-hover"
+                   aria-labelledby="editor-setting-enable-index-hover-label" aria-describedby="editor-setting-enable-index-hover-hint" checked>
+            <span id="editor-setting-enable-index-hover-label" data-editor-i18n="indexHover">悬停在节点时显示目录</span>
+            <small id="editor-setting-enable-index-hover-hint" data-editor-i18n="indexHoverHint">鼠标悬停索引节点时弹出只读目录预览。</small>
+          </label>
+          <label class="editor-setting editor-setting-range" title="鼠标悬停索引节点多久后，在其左侧弹出目录预览（最左=瞬发）">
+            <strong id="editor-setting-index-hover-delay-label" data-editor-i18n="indexDelay">目录出现延迟</strong>
+            <span class="editor-slider-val" data-role="index-hover-delay-val">0.4s</span>
+            <span class="settings-slider-track-wrap">
+              <input type="range" class="editor-slider-input"
+                     data-role="index-hover-delay" aria-labelledby="editor-setting-index-hover-delay-label" min="0" max="2000" step="50" value="400">
+              <span class="settings-slider-tick" style="--default-pos:20%" title="默认 0.4s"></span>
+            </span>
+          </label>
+          <label class="editor-setting editor-setting-range" title="鼠标悬停按钮或控件多久后弹出提示文字说明（最左=瞬发）">
+            <strong id="editor-setting-tooltip-hover-delay-label" data-editor-i18n="tooltipHoverDelay">提示框出现延迟</strong>
+            <span class="editor-slider-val" data-role="tooltip-hover-delay-val">3.5s</span>
+            <span class="settings-slider-track-wrap">
+              <input type="range" class="editor-slider-input"
+                     data-role="tooltip-hover-delay" aria-labelledby="editor-setting-tooltip-hover-delay-label" min="0" max="5000" step="50" value="3500">
+              <span class="settings-slider-tick" style="--default-pos:70%" title="默认 3.5s"></span>
+            </span>
+          </label>
+          <label class="editor-setting editor-setting-range" title="鼠标离开按钮或控件后多久收起提示文字说明（最左=瞬收）">
+            <strong id="editor-setting-tooltip-hide-delay-label" data-editor-i18n="tooltipHideDelay">提示框消失延迟</strong>
+            <span class="editor-slider-val" data-role="tooltip-hide-delay-val">70ms</span>
+            <span class="settings-slider-track-wrap">
+              <input type="range" class="editor-slider-input"
+                     data-role="tooltip-hide-delay" aria-labelledby="editor-setting-tooltip-hide-delay-label" min="0" max="500" step="10" value="70">
+              <span class="settings-slider-tick" style="--default-pos:14%" title="默认 70ms"></span>
+            </span>
+          </label>
+        </section>
+        <section data-editor-settings-category="view">
+          <label class="editor-setting editor-setting-check">
             <input type="checkbox" data-role="coordinates-visible">
             <span data-editor-i18n="coordinatesVisible">显示 xOy 坐标</span>
           </label>
-          <div class="editor-slider settings-slider settings-axis-opacity">
-            <span class="editor-slider-label"><span data-editor-i18n="axisOpacity">坐标轴直线透明度</span>
-              <span class="editor-slider-val" data-role="axis-opacity-val">100%</span></span>
-            <div class="settings-slider-track-wrap">
-              <input type="range" class="editor-slider-input" data-role="axis-opacity"
+          <label class="editor-setting editor-setting-range">
+            <strong id="editor-setting-axis-opacity-label" data-editor-i18n="axisOpacity">坐标轴直线透明度</strong>
+            <span class="editor-slider-val" data-role="axis-opacity-val">100%</span>
+            <span class="settings-slider-track-wrap">
+              <input type="range" class="editor-slider-input" data-role="axis-opacity" aria-labelledby="editor-setting-axis-opacity-label"
                      min="0" max="1" step="0.05" value="1" disabled>
               <span class="settings-slider-tick" style="--default-pos:100%" title="默认 100%"></span>
-            </div>
-          </div>
-          <label class="settings-check settings-coordinate-check">
+            </span>
+          </label>
+          <label class="editor-setting editor-setting-check">
             <input type="checkbox" data-role="coordinate-labels-visible" disabled>
             <span data-editor-i18n="coordinateLabelsVisible">显示坐标轴数字</span>
           </label>
-        </div>
-        <div class="editor-slider settings-slider" title="悬停已收起的脑图节点多久后临时展开分支（最左=瞬发）">
-          <span class="editor-slider-label"><span data-editor-i18n="branchDelay">分支预展开延迟</span>
-            <span class="editor-slider-val" data-role="mindmap-hover-delay-val">0.5s</span></span>
-          <div class="settings-slider-track-wrap">
-            <input type="range" class="editor-slider-input"
-                   data-role="mindmap-hover-delay" min="0" max="2000" step="50" value="500">
-            <span class="settings-slider-tick" style="--default-pos:25%" title="默认 0.5s"></span>
+          <label class="editor-setting editor-setting-check">
+            <input type="checkbox" data-role="enable-dark-edge-optimization"
+                   aria-labelledby="editor-setting-enable-dark-edge-optimization-label" aria-describedby="editor-setting-enable-dark-edge-optimization-hint" checked>
+            <span id="editor-setting-enable-dark-edge-optimization-label" data-editor-i18n="darkLines">深色模式线条优化</span>
+            <small id="editor-setting-enable-dark-edge-optimization-hint" data-editor-i18n="darkLinesHint">在深色背景上提亮连线。</small>
+          </label>
+          <label class="editor-setting editor-setting-check">
+            <input type="checkbox" data-role="enable-dark-semantic-ui"
+                   aria-labelledby="editor-setting-enable-dark-semantic-ui-label" aria-describedby="editor-setting-enable-dark-semantic-ui-hint" checked>
+            <span id="editor-setting-enable-dark-semantic-ui-label" data-editor-i18n="darkUi">深色语义 UI 优化</span>
+            <small id="editor-setting-enable-dark-semantic-ui-hint" data-editor-i18n="darkUiHint">背景为深色时，为编辑器面板使用深色界面。</small>
+          </label>
+          <button type="button" class="editor-setting editor-setting-action"
+                  data-role="locate-recent" data-settings-keywords="定位 跳转 locate" title="定位最近新增的节点">
+            <svg viewBox="0 0 16 16" width="15" height="15" fill="none"
+                 stroke="currentColor" stroke-width="1.5"
+                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 6V3h3M13 6V3h-3M3 10v3h3M13 10v3h-3"/>
+              <circle cx="8" cy="8" r="1.5" fill="currentColor" stroke="none"/>
+            </svg>
+            <span data-editor-i18n="locateLatest">定位最近节点</span>
+            <kbd data-editor-i18n="space">空格</kbd>
+          </button>
+          <label class="editor-setting editor-setting-check">
+            <input type="checkbox" data-role="enable-space-locate"
+                   aria-labelledby="editor-setting-enable-space-locate-label" aria-describedby="editor-setting-enable-space-locate-hint">
+            <span id="editor-setting-enable-space-locate-label" data-editor-i18n="spaceLocate">空格键定位最近节点</span>
+            <small id="editor-setting-enable-space-locate-hint" data-editor-i18n="spaceLocateHint">短按空格定位，按住空格拖动仍可平移画布。</small>
+          </label>
+        </section>
+        <section data-editor-settings-category="miscellaneous">
+          <label class="editor-setting editor-setting-check">
+            <input type="checkbox" data-role="taskbook-archive-snapshot"
+                   aria-labelledby="editor-setting-taskbook-archive-snapshot-label" aria-describedby="editor-setting-taskbook-archive-snapshot-hint" checked>
+            <span id="editor-setting-taskbook-archive-snapshot-label" data-editor-i18n="taskbookArchiveSnapshot">归档时在画布保留完成副本</span>
+            <small id="editor-setting-taskbook-archive-snapshot-hint" data-editor-i18n="taskbookArchiveSnapshotHint">在画布保留归档任务的已划线枝桠树副本。</small>
+          </label>
+          <label class="editor-setting editor-setting-check">
+            <input type="checkbox" data-role="taskbook-leaf-timer-buttons"
+                   aria-labelledby="editor-setting-taskbook-leaf-timer-buttons-label" aria-describedby="editor-setting-taskbook-leaf-timer-buttons-hint" checked>
+            <span id="editor-setting-taskbook-leaf-timer-buttons-label" data-editor-i18n="taskbookLeafTimerButtons">显示子任务悬停计时按钮</span>
+            <small id="editor-setting-taskbook-leaf-timer-buttons-hint" data-editor-i18n="taskbookLeafTimerButtonsHint">悬停在任务簿的叶子任务上时，可开始或暂停计时。</small>
+          </label>
+          <label class="editor-setting editor-setting-check">
+            <input type="checkbox" data-role="enable-inspector"
+                   aria-labelledby="editor-setting-enable-inspector-label" aria-describedby="editor-setting-enable-inspector-hint" checked>
+            <span id="editor-setting-enable-inspector-label" data-editor-i18n="canvasInspector">启动《画布》的属性检查器</span>
+            <small id="editor-setting-enable-inspector-hint" data-editor-i18n="canvasInspectorHint">在完整模式中选中节点或连线时打开。</small>
+          </label>
+          <label class="editor-setting editor-setting-check">
+            <input type="checkbox" data-role="enable-mindmap-inspector"
+                   aria-labelledby="editor-setting-enable-mindmap-inspector-label" aria-describedby="editor-setting-enable-mindmap-inspector-hint">
+            <span id="editor-setting-enable-mindmap-inspector-label" data-editor-i18n="mindmapInspector">启动思维导图模式的属性检查器</span>
+            <small id="editor-setting-enable-mindmap-inspector-hint" data-editor-i18n="mindmapInspectorHint">在导图完整模式中选中对象时打开。</small>
+          </label>
+          <label class="editor-setting editor-setting-check">
+            <input type="checkbox" data-role="enable-decor-inspector"
+                   aria-labelledby="editor-setting-enable-decor-inspector-label" aria-describedby="editor-setting-enable-decor-inspector-hint" checked>
+            <span id="editor-setting-enable-decor-inspector-label" data-editor-i18n="decorInspector">启动图案模式的属性检查器</span>
+            <small id="editor-setting-enable-decor-inspector-hint" data-editor-i18n="decorInspectorHint">在图案完整模式中选中装饰对象时打开。</small>
+          </label>
+          <div class="editor-inspector-guide">
+            <p class="editor-inspector-guide-example">
+              <svg viewBox="0 0 228 40" aria-hidden="true" focusable="false">
+                <rect class="editor-inspector-guide-track" x=".5" y=".5" width="227" height="36" rx="12"/>
+                <rect class="editor-inspector-guide-active" x="54" y="4" width="64" height="30" rx="9"/>
+                <text x="28" y="19" data-toolbar-i18n="canvas">画布</text>
+                <text class="editor-inspector-guide-selected" x="86" y="19" data-toolbar-i18n="mindmap">导图</text>
+                <text x="145" y="19" data-toolbar-i18n="patterns">图案</text>
+                <text x="199" y="19" data-toolbar-i18n="tools">工具</text>
+                <rect class="editor-inspector-guide-active" x="64" y="37" width="44" height="2" rx="1"/>
+              </svg>
+              <span data-editor-i18n="inspectorGuideFull">左上方模式胶囊下常驻的小横条表示完整模式。开启属性检查器后，选中对象，右侧面板会显示它的属性。</span>
+            </p>
+            <p class="editor-inspector-guide-example">
+              <svg viewBox="0 0 228 40" aria-hidden="true" focusable="false">
+                <rect class="editor-inspector-guide-track" x=".5" y=".5" width="227" height="36" rx="12"/>
+                <rect class="editor-inspector-guide-active" x="54" y="4" width="64" height="30" rx="9"/>
+                <text x="28" y="19" data-toolbar-i18n="canvas">画布</text>
+                <text class="editor-inspector-guide-selected" x="86" y="19" data-toolbar-i18n="mindmap">导图</text>
+                <text x="145" y="19" data-toolbar-i18n="patterns">图案</text>
+                <text x="199" y="19" data-toolbar-i18n="tools">工具</text>
+              </svg>
+              <span data-editor-i18n="inspectorGuideClean">简洁模式下，小横条平时不显示，选中对象也不会打开属性检查器。</span>
+            </p>
+            <p data-editor-i18n="inspectorGuideOff">关闭属性检查器后，选中对象时，右侧面板不会自动切换到该对象的属性。</p>
+            <p data-editor-i18n="inspectorGuideLayout">开启或关闭属性检查器时，界面布局可能随之变化。</p>
           </div>
-        </div>
-        <div class="editor-slider settings-slider" title="鼠标悬停索引节点多久后，在其左侧弹出目录预览（最左=瞬发）">
-          <span class="editor-slider-label"><span data-editor-i18n="indexDelay">目录出现延迟</span>
-            <span class="editor-slider-val" data-role="index-hover-delay-val">0.4s</span></span>
-          <div class="settings-slider-track-wrap">
-            <input type="range" class="editor-slider-input"
-                   data-role="index-hover-delay" min="0" max="2000" step="50" value="400">
-            <span class="settings-slider-tick" style="--default-pos:20%" title="默认 0.4s"></span>
-          </div>
-        </div>
-        <div class="editor-slider settings-slider" title="鼠标悬停按钮或控件多久后弹出提示文字说明（最左=瞬发）">
-          <span class="editor-slider-label"><span data-editor-i18n="tooltipHoverDelay">提示框出现延迟</span>
-            <span class="editor-slider-val" data-role="tooltip-hover-delay-val">3.5s</span></span>
-          <div class="settings-slider-track-wrap">
-            <input type="range" class="editor-slider-input"
-                   data-role="tooltip-hover-delay" min="0" max="5000" step="50" value="3500">
-            <span class="settings-slider-tick" style="--default-pos:70%" title="默认 3.5s"></span>
-          </div>
-        </div>
-        <div class="editor-slider settings-slider" title="鼠标离开按钮或控件后多久收起提示文字说明（最左=瞬收）">
-          <span class="editor-slider-label"><span data-editor-i18n="tooltipHideDelay">提示框消失延迟</span>
-            <span class="editor-slider-val" data-role="tooltip-hide-delay-val">70ms</span></span>
-          <div class="settings-slider-track-wrap">
-            <input type="range" class="editor-slider-input"
-                   data-role="tooltip-hide-delay" min="0" max="500" step="10" value="70">
-            <span class="settings-slider-tick" style="--default-pos:14%" title="默认 70ms"></span>
-          </div>
-        </div>
-        <div class="settings-pop-divider" aria-hidden="true"></div>
-        <label class="settings-select">
-          <span data-editor-i18n="codeLanguage">新建代码节点语言</span>
-          <select data-role="code-default-language" aria-label="新建代码节点默认语言">
-            <option value="c">C</option>
-            <option value="python">Python</option>
-            <option value="matlab">MATLAB</option>
-          </select>
-        </label>
-        <div class="settings-checks-grid">
-        <label class="settings-check" title="总开关：同时控制左侧画布手写笔，以及 PDF / Markdown / 正文阅读批注里的压感钢笔；关掉则全部不随力度变粗细。左侧画布笔还需在左侧「画笔」配置里单独勾选「压感」才生效。">
-          <input type="checkbox" data-role="pen-pressure" checked>
-          <span data-editor-i18n="penPressure">手写笔压感总开关（含批注钢笔）</span>
-        </label>
-        <label class="settings-check" title="拖动单个文本框靠近内容节点时显示绿色对齐线并自动吸附；默认关闭。">
-          <input type="checkbox" data-role="enable-text-snap">
-          <span data-editor-i18n="textSnap">文本框拖动自动对齐</span>
-        </label>
-        <label class="settings-check" title="在有子节点的节点右侧显示收起 / 展开按钮">
-          <input type="checkbox" data-role="show-mindmap-folds">
-          <span data-editor-i18n="foldControls">显示收起子节点按钮</span>
-        </label>
-        <label class="settings-check" title="控制「画布」完整状态下选中节点或连线时是否打开属性检查器；简洁状态始终禁用">
-          <input type="checkbox" data-role="enable-inspector" checked>
-          <span data-editor-i18n="canvasInspector">启动《画布》的属性检查器</span>
-        </label>
-        <label class="settings-check" title="控制思维导图模式完整状态下选中对象时是否打开属性检查器；导图排版预设面板仍会保留">
-          <input type="checkbox" data-role="enable-mindmap-inspector">
-          <span data-editor-i18n="mindmapInspector">启动思维导图模式的属性检查器</span>
-        </label>
-        <label class="settings-check" title="控制图案模式完整状态下选中装饰对象时是否打开属性检查器；图案新建预设面板仍会保留">
-          <input type="checkbox" data-role="enable-decor-inspector" checked>
-          <span data-editor-i18n="decorInspector">启动图案模式的属性检查器</span>
-        </label>
-        <label class="settings-check" title="鼠标悬停索引节点时，在其左侧弹出只读目录预览（默认开启；出现快慢见上方「目录出现延迟」）">
-          <input type="checkbox" data-role="enable-index-hover" checked>
-          <span data-editor-i18n="indexHover">悬停弹出目录</span>
-        </label>
-        <label class="settings-check" title="左键框选空白区域后浮出「+ 盒子」按钮（默认开启）">
-          <input type="checkbox" data-role="enable-box-create" checked>
-          <span data-editor-i18n="boxCreate">空白框选创建盒子</span>
-        </label>
-        <label class="settings-check" title="左键框选节点后浮出「+ 分组」按钮（默认开启）">
-          <input type="checkbox" data-role="enable-group-create" checked>
-          <span data-editor-i18n="groupCreate">框选节点创建分组</span>
-        </label>
-        <label class="settings-check" title="完成的顶级任务归档后，在画布保留一份已划线的普通枝桠树副本。">
-          <input type="checkbox" data-role="taskbook-archive-snapshot" checked>
-          <span data-editor-i18n="taskbookArchiveSnapshot">归档时在画布保留完成副本</span>
-        </label>
-        <label class="settings-check"
-               data-editor-i18n-title="taskbookLeafTimerButtonsHint"
-               title="鼠标悬停任务簿叶子任务时，在节点左侧显示开始或暂停计时按钮（默认开启）。">
-          <input type="checkbox" data-role="taskbook-leaf-timer-buttons" checked>
-          <span data-editor-i18n="taskbookLeafTimerButtons">显示子任务悬停计时按钮</span>
-        </label>
-        <label class="settings-check" title="框选多个节点后浮出「生成索引」小按钮，一键收成目录卡（默认关闭）">
-          <input type="checkbox" data-role="enable-gen-index">
-          <span data-editor-i18n="selectionIndex">框选生成索引目录</span>
-        </label>
-        <label class="settings-check" title="背景语义为深色时，把画布连线临时按荧光样式显示；只改变视觉，不修改线条原始样式或 .canvas 数据。">
-          <input type="checkbox" data-role="enable-dark-edge-optimization" checked>
-          <span data-editor-i18n="darkLines">深色模式线条优化</span>
-        </label>
-        <label class="settings-check" title="改动后自动保存到 .canvas 文件（默认开启）；关掉则回到手动 Ctrl+S">
-          <input type="checkbox" data-role="enable-dark-semantic-ui" checked>
-          <span data-editor-i18n="darkUi">深色语义 UI 优化</span>
-        </label>
-        <label class="settings-check" title="改动后自动保存到 .canvas 文件（默认开启）；关掉则回到手动 Ctrl+S">
-          <input type="checkbox" data-role="enable-autosave" checked>
-          <span data-editor-i18n="autosave">自动保存</span>
-        </label>
-        </div>
-
-        <div class="settings-pop-divider" aria-hidden="true"></div>
-        <div class="settings-pop-title" data-editor-i18n="view">视图</div>
-        <button type="button" class="settings-action-btn"
-                data-role="locate-recent" title="定位最近新增的节点（空格）">
-          <svg viewBox="0 0 16 16" width="15" height="15" fill="none"
-               stroke="currentColor" stroke-width="1.5"
-               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M3 6V3h3M13 6V3h-3M3 10v3h3M13 10v3h-3"/>
-            <circle cx="8" cy="8" r="1.5" fill="currentColor" stroke="none"/>
-          </svg>
-          <span data-editor-i18n="locateLatest">定位最近节点</span>
-          <kbd data-editor-i18n="space">空格</kbd>
-        </button>
-        <label class="settings-check settings-space-locate-check" title="关闭后，空格仍可按住拖动画布，但松开空格不再自动定位最近节点">
-          <input type="checkbox" data-role="enable-space-locate">
-          <span data-editor-i18n="spaceLocate">空格键定位最近节点</span>
-        </label>
+        </section>
       </div>
     </div>
     <button type="button" class="canvas-dual-resizer" data-role="dual-resizer"

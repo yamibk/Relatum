@@ -863,6 +863,7 @@
     const inkLayer = opts.inkLayer || null;
     const drawToolbar = opts.drawToolbar || null;
     const zoomIndicator = opts.zoomIndicator || null;
+    const isSettingsOpen = opts.isSettingsOpen;
     // 顶栏新控件（W 轮：方向键平移 + 定位 + 偏好缩放）
     const panSpeedInput = opts.panSpeedInput || null;
     const panInertiaInput = opts.panInertiaInput || null;
@@ -5264,7 +5265,7 @@
       if (arrowKeys.ArrowRight) dx -= panSpeed;
       if (arrowKeys.ArrowUp) dy += panSpeed;
       if (arrowKeys.ArrowDown) dy -= panSpeed;
-      if (dx === 0 && dy === 0) {
+      if ((dx === 0 && dy === 0) || isSettingsOpen?.()) {
         arrowPanRaf = null;
         arrowTickTs = 0;
         return;
@@ -5305,6 +5306,7 @@
       let last = now;
       function step(ts) {
         panInertiaRaf = null;
+        if (isSettingsOpen?.()) { panVel = null; return; }
         let dt = ts - last; last = ts;
         if (!(dt > 0)) dt = 16.7;
         if (dt > 40) dt = 40;                         // 掉帧/切后台不暴冲
@@ -13846,7 +13848,7 @@
       ));
       if (inEditable || editingNodeId !== null || editingEdgeId !== null || textReaderOpen) return;
       // 阅读/图谱等浮层盖着画布时不粘贴——否则节点会"隐身"落在浮层底下
-      if (pdfReaderOpen || mdReaderOpen || externalOverlayOpen) return;
+      if (pdfReaderOpen || mdReaderOpen || externalOverlayOpen || isSettingsOpen?.()) return;
       const data = e.clipboardData;
       if (!data) return;
       let file = [...(data.files || [])].find((item) => /^image\//.test(item.type || ''));
@@ -17841,7 +17843,7 @@
       if (drawTool === 'table') return false;   // 表格与普通节点一致：双击空白创建
       if (e.button !== 0) return false;
       if (drawToolbar && (e.target === drawToolbar || drawToolbar.contains(e.target))) return false;
-      if (e.target.closest && e.target.closest('.tool-config-pop, .search-bar, .viewport-hud-bl, .help-fab, .settings-fab, .settings-pop')) {
+      if (e.target.closest && e.target.closest('.tool-config-pop, .search-bar, .viewport-hud-bl, .help-fab, .settings-fab')) {
         return false;
       }
       // 文本工具下旧文本框的命中优先级高于空白新建。已在编辑的同一文本框
@@ -25848,7 +25850,7 @@
       // 但放行工具栏 / 设置浮层的点击（否则切不了工具、点不了设置）。空格按住时让位给平移。
       if (drawTool === 'lasso' && !spaceHeld) {
         if (drawToolbar && (e.target === drawToolbar || drawToolbar.contains(e.target))) return;
-        if (e.target.closest && e.target.closest('.tool-config-pop, .search-bar, .viewport-hud-bl, .help-fab, .settings-fab, .settings-pop')) return;
+        if (e.target.closest && e.target.closest('.tool-config-pop, .search-bar, .viewport-hud-bl, .help-fab, .settings-fab')) return;
         e.preventDefault();
         e.stopPropagation();
         if (editingNodeId !== null) commitNodeEdit();
@@ -26108,7 +26110,7 @@
 
     function onKeyDown(e) {
       if (scenePresentationMode) return;
-      if (externalOverlayOpen) return;
+      if (externalOverlayOpen || isSettingsOpen?.()) return;
       if ((e.key === 'Enter' || e.key === ' ') && e.target && e.target.closest
           && e.target.closest('.group-collapse-btn, .index-edge-toggle, [data-role="node-menu-group-actions"] button, .decor-box-title:not(.editing)')) return;
       if (e.target && e.target.closest && e.target.closest('.table-grid-root')) {
@@ -26796,7 +26798,7 @@
         viewport.classList.remove('space-held');
         // 如果正在 pan 中（极少见的 mouseup 前先 keyup），mouseup 时再清理 .panning
         // W 轮：本次空格按住期间没拖动过 → 视为"短按"，定位最近新建节点
-        if (spaceLocateEnabled && !spaceUsedForPan && (!drag || drag.mode !== 'pan')) {
+        if (spaceLocateEnabled && !spaceUsedForPan && (!drag || drag.mode !== 'pan') && !isSettingsOpen?.()) {
           locateRecent();
         }
       }

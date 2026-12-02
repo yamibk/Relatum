@@ -19,6 +19,7 @@
   // 内嵌迷你画布（学习页 Tab 浮窗）：顶栏隐藏=无法切模式，锁「普通」，且不写回 localStorage（不污染完整编辑器的模式偏好）
   const EMBED = params.get('embed') === '1';
   const READONLY = params.get('readonly') === '1';
+  let editorSettingsDialog = null;
   if (FRESH) {
     try {
       history.replaceState(null, '', 'editor.html?file=' + encodeURIComponent(filePath)
@@ -477,7 +478,7 @@
       textToneCyan: '柔和青', textToneGreen: '柔和绿', textToneGray: '柔和灰', textToneWhite: '暖白·仅字色',
       textAlignLeft: '左对齐', textAlignCenter: '居中', textAlignRight: '右对齐',
       textBindToggle: '绑定到所选节点 / 解除跟随', textConvertMindmap: '将文本框转为所选节点的导图子节点',
-      canvasSettings: '画布设置', panSpeed: '方向键平移速度', panInertia: '拖拽惯性',
+      panSpeed: '方向键平移速度', panInertia: '拖拽惯性',
       zoomSpeed: '滚轮缩放速度',
       coordinatesVisible: '显示 xOy 坐标', axisOpacity: '坐标轴直线透明度',
       coordinateLabelsVisible: '显示坐标轴数字', centerCoordinateOrigin: '将坐标原点移到画面中心',
@@ -486,22 +487,34 @@
       branchDelay: '分支预展开延迟', indexDelay: '目录出现延迟',
       tooltipHoverDelay: '提示框出现延迟', tooltipHideDelay: '提示框消失延迟',
       codeLanguage: '新建代码节点语言', penPressure: '手写笔压感总开关（含批注钢笔）',
-      textSnap: '文本框拖动自动对齐', foldControls: '显示收起子节点按钮',
+      penPressureHint: '绘图笔还需单独开启压感。批注钢笔也受此开关控制。',
+      textSnap: '拖动文本框时辅助对齐', textSnapHint: '拖动单个文本框靠近节点时，显示对齐参考线并辅助吸附。',
+      foldControls: '悬停在节点时显示子节点按钮', foldControlsHint: '在有子节点的节点右侧显示收起或展开按钮。',
       canvasInspector: '启动《画布》的属性检查器',
+      canvasInspectorHint: '在完整模式中选中节点或连线时打开。',
       mindmapInspector: '启动思维导图模式的属性检查器',
+      mindmapInspectorHint: '在导图完整模式中选中对象时打开。',
       decorInspector: '启动图案模式的属性检查器',
-      indexHover: '悬停弹出目录',
-      selectionIndex: '框选生成索引目录', boxCreate: '空白框选创建盒子', groupCreate: '框选节点创建分组',
+      decorInspectorHint: '在图案完整模式中选中装饰对象时打开。',
+      inspectorGuideFull: '左上方模式胶囊下常驻的小横条表示完整模式。开启属性检查器后，选中对象，右侧面板会显示它的属性。',
+      inspectorGuideClean: '简洁模式下，小横条平时不显示，选中对象也不会打开属性检查器。',
+      inspectorGuideOff: '关闭属性检查器后，选中对象时，右侧面板不会自动切换到该对象的属性。',
+      inspectorGuideLayout: '开启或关闭属性检查器时，界面布局可能随之变化。',
+      indexHover: '悬停在节点时显示目录', indexHoverHint: '鼠标悬停索引节点时弹出只读目录预览。',
+      selectionIndex: '左键框选一组节点生成索引目录', selectionIndexHint: '框选后显示「生成索引」按钮。',
+      boxCreate: '左键框选空白时创建盒子', boxCreateHint: '框选后显示「+ 盒子」按钮。',
+      groupCreate: '左键框选一组节点创建分组', groupCreateHint: '框选后显示「+ 分组」按钮。',
       taskbookArchiveSnapshot: '归档时在画布保留完成副本',
+      taskbookArchiveSnapshotHint: '在画布保留归档任务的已划线枝桠树副本。',
       taskbookLeafTimerButtons: '显示子任务悬停计时按钮',
-      taskbookLeafTimerButtonsHint: '鼠标悬停任务簿叶子任务时，在节点左侧显示开始或暂停计时按钮（默认开启）。',
+      taskbookLeafTimerButtonsHint: '悬停在任务簿的叶子任务上时，可开始或暂停计时。',
       darkLines: '深色模式线条优化',
-      darkUi: '深色语义 UI 优化', autosave: '自动保存', view: '视图',
+      darkLinesHint: '在深色背景上提亮连线。',
+      darkUi: '深色语义 UI 优化', darkUiHint: '背景为深色时，为编辑器面板使用深色界面。', autosave: '自动保存',
+      autosaveHint: '关闭后，可用 Ctrl+S 手动保存。',
       locateLatest: '定位最近节点', space: '空格', spaceLocate: '空格键定位最近节点',
-      settingsReset: '恢复默认设置',
-      settingsResetConfirmTitle: '恢复默认设置？',
-      settingsResetConfirmCopy: '只重置本面板；保留语言、画布内容和引导记录。',
-      settingsResetAccept: '恢复默认', settingsResetDone: '已恢复', cancel: '取消',
+      spaceLocateHint: '短按空格定位，按住空格拖动仍可平移画布。',
+      cancel: '取消',
       canvasNewStyles: '画布 · 新建样式', nodes: '节点', typeAndOutline: '文字与轮廓',
       lines: '线条', inspectorPanel: '属性检查器', patternsMode: '图案模式', graphRelax: '舒展',
       insertShapes: '插入图案', mindMapMode: '思维导图模式', presets: '预设',
@@ -794,7 +807,7 @@
       textToneCyan: 'Soft cyan', textToneGreen: 'Soft green', textToneGray: 'Soft gray', textToneWhite: 'Warm white · text only',
       textAlignLeft: 'Align left', textAlignCenter: 'Center', textAlignRight: 'Align right',
       textBindToggle: 'Bind to selected node / stop following', textConvertMindmap: 'Convert text box to child of selected node',
-      canvasSettings: 'Canvas Settings', panSpeed: 'Arrow-key pan speed', panInertia: 'Drag momentum',
+      panSpeed: 'Arrow-key pan speed', panInertia: 'Drag momentum',
       zoomSpeed: 'Scroll zoom speed',
       coordinatesVisible: 'Show xOy coordinates', axisOpacity: 'Axis line opacity',
       coordinateLabelsVisible: 'Show axis numbers', centerCoordinateOrigin: 'Center the coordinate origin',
@@ -803,22 +816,34 @@
       branchDelay: 'Branch preview delay', indexDelay: 'Index preview delay',
       tooltipHoverDelay: 'Tooltip delay', tooltipHideDelay: 'Tooltip hide delay',
       codeLanguage: 'Default code language', penPressure: 'Pen pressure (including annotations)',
-      textSnap: 'Align text boxes while dragging', foldControls: 'Show branch controls',
+      penPressureHint: 'Also turn on pressure in the drawing pen settings. This switch applies to annotation pens too.',
+      textSnap: 'Help align text boxes while dragging', textSnapHint: 'Show guides and snap a dragged text box into alignment near a node.',
+      foldControls: 'Show child-node controls on hover', foldControlsHint: 'Show the expand or collapse button beside nodes that have children.',
       canvasInspector: 'Enable the Canvas inspector',
+      canvasInspectorHint: 'Open when a node or connection is selected in Full mode.',
       mindmapInspector: 'Enable inspector in Mind Map mode',
+      mindmapInspectorHint: 'Open when an object is selected in Full Mind Map mode.',
       decorInspector: 'Enable inspector in Shapes mode',
-      indexHover: 'Preview index on hover',
-      selectionIndex: 'Offer index from selection', boxCreate: 'Box from empty selection', groupCreate: 'Group selected nodes',
+      decorInspectorHint: 'Open when a shape is selected in Full Shapes mode.',
+      inspectorGuideFull: 'A persistent line under the mode switch in the upper left indicates Full mode. With the inspector on, selecting an object shows its properties in the right panel.',
+      inspectorGuideClean: 'In Simple mode the mode switch has no line at rest, and selecting an object does not open the inspector.',
+      inspectorGuideOff: 'With the inspector off, the right panel does not automatically switch to the selected object’s properties.',
+      inspectorGuideLayout: 'Turning the inspector on or off may change the layout.',
+      indexHover: 'Show the index on node hover', indexHoverHint: 'Hover over an index node to see a read-only preview.',
+      selectionIndex: 'Create an index by left-dragging around nodes', selectionIndexHint: 'Show the Create Index button after selecting nodes.',
+      boxCreate: 'Create a box by left-dragging over empty space', boxCreateHint: 'Show the + Box button after selecting an empty area.',
+      groupCreate: 'Create a group by left-dragging around nodes', groupCreateHint: 'Show the + Group button after selecting nodes.',
       taskbookArchiveSnapshot: 'Keep a completed canvas copy when archiving',
+      taskbookArchiveSnapshotHint: 'Keep a struck-through copy of the archived task tree on the canvas.',
       taskbookLeafTimerButtons: 'Show task timer button on hover',
-      taskbookLeafTimerButtonsHint: 'Show a start or pause timer button to the left of Taskbook leaf tasks on hover (enabled by default).',
+      taskbookLeafTimerButtonsHint: 'Hover over a Taskbook leaf task to start or pause its timer.',
       darkLines: 'Optimize lines on dark backgrounds',
-      darkUi: 'Dark semantic UI', autosave: 'Autosave', view: 'View',
+      darkLinesHint: 'Brighten connections on dark backgrounds.',
+      darkUi: 'Dark semantic UI', darkUiHint: 'Use dark editor panels when the canvas background is dark.', autosave: 'Autosave',
+      autosaveHint: 'Use Ctrl+S to save manually when autosave is off.',
       locateLatest: 'Locate latest node', space: 'Space', spaceLocate: 'Space locates latest node',
-      settingsReset: 'Restore Default Settings',
-      settingsResetConfirmTitle: 'Restore default settings?',
-      settingsResetConfirmCopy: 'Only this panel resets. Language, canvas content, and onboarding stay untouched.',
-      settingsResetAccept: 'Reset', settingsResetDone: 'Restored', cancel: 'Cancel',
+      spaceLocateHint: 'Tap Space to locate the node. Hold Space and drag to pan the canvas.',
+      cancel: 'Cancel',
       canvasNewStyles: 'Canvas · New Styles', nodes: 'Nodes', typeAndOutline: 'Type & Outline',
       lines: 'Lines', inspectorPanel: 'Inspector', patternsMode: 'Shapes Mode', graphRelax: 'Relax',
       insertShapes: 'Insert Shapes', mindMapMode: 'Mind Map Mode', presets: 'Presets',
@@ -1022,14 +1047,16 @@
     });
     const modeSwitch = document.querySelector('[data-role="mode-switch"]');
     const quickActions = document.querySelector('.editor-quick-actions');
-    const settingsPop = document.querySelector('[data-role="settings-pop"]');
-    if (settingsPop) settingsPop.lang = toolbarLanguage;
     if (modeSwitch) modeSwitch.setAttribute('aria-label', toolbarCopy('modeGroup'));
     if (quickActions) quickActions.setAttribute('aria-label', toolbarCopy('actionGroup'));
     if (toolbarLanguageLabel) toolbarLanguageLabel.textContent = toolbarCopy('languageLabel');
     if (toolbarLanguageSelect) {
       toolbarLanguageSelect.value = toolbarLanguage;
       toolbarLanguageSelect.setAttribute('aria-label', toolbarCopy('languageLabel'));
+    }
+    if (editorSettingsDialog) {
+      editorSettingsDialog.dialog.lang = toolbarLanguage;
+      editorSettingsDialog.setLanguage();
     }
     const archiveButton = document.querySelector('[data-action="archive"]');
     if (archiveButton) archiveButton.setAttribute('aria-label', toolbarCopy('archiveTitle'));
@@ -6634,91 +6661,6 @@
     });
   })();
 
-  // ── 右下角设置齿轮：收纳平移 / 缩放速度滑条（滑条本身仍由 CanvasModule 按 data-role 接管）──
-  (function setupSettingsPopup() {
-    const btn = document.querySelector('[data-role="settings-btn"]');
-    const pop = document.querySelector('[data-role="settings-pop"]');
-    if (!btn || !pop) return;
-    let closing = false;
-    let closeTimer = null;
-    let reduceMotion = false;
-    try {
-      reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    } catch (e) {}
-
-    const syncScrolledState = () => {
-      pop.classList.toggle('is-scrolled', pop.scrollTop > 4);
-    };
-    const finishClose = () => {
-      if (!closing) return;
-      closing = false;
-      if (closeTimer) {
-        window.clearTimeout(closeTimer);
-        closeTimer = null;
-      }
-      pop.removeEventListener('animationend', onCloseAnimationEnd);
-      pop.classList.remove('is-closing', 'is-scrolled');
-      pop.hidden = true;
-    };
-    const onCloseAnimationEnd = (event) => {
-      if (event.target === pop && event.animationName === 'settings-panel-out') {
-        finishClose();
-      }
-    };
-    const close = () => {
-      btn.setAttribute('aria-expanded', 'false');
-      document.dispatchEvent(new CustomEvent('editor:settings-reset-cancel'));
-      if (pop.hidden || closing) return;
-      closing = true;
-      if (reduceMotion) {
-        finishClose();
-        return;
-      }
-      pop.classList.add('is-closing');
-      pop.addEventListener('animationend', onCloseAnimationEnd);
-      closeTimer = window.setTimeout(finishClose, 190);
-    };
-    const open = () => {
-      if (closeTimer) {
-        window.clearTimeout(closeTimer);
-        closeTimer = null;
-      }
-      pop.removeEventListener('animationend', onCloseAnimationEnd);
-      closing = false;
-      pop.classList.remove('is-closing');
-      pop.hidden = false;
-      btn.setAttribute('aria-expanded', 'true');
-      window.requestAnimationFrame(syncScrolledState);
-    };
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      if (pop.hidden || closing) open();
-      else close();
-    });
-    // 面板自己处理滚动，避免 wheel 冒泡到画布后触发缩放。
-    pop.addEventListener('wheel', (event) => {
-      event.stopPropagation();
-    }, { passive: true });
-    pop.addEventListener('scroll', syncScrolledState, { passive: true });
-    document.addEventListener('mousedown', (e) => {
-      if (pop.hidden || closing) return;
-      if (pop.contains(e.target) || btn.contains(e.target)) return;
-      close();
-    });
-    document.addEventListener('keydown', (e) => {
-      if (pop.hidden || closing || e.key !== 'Escape') return;
-      const resetConfirm = pop.querySelector('[data-role="settings-reset-confirm"]');
-      if (resetConfirm && !resetConfirm.hidden) {
-        document.dispatchEvent(new CustomEvent('editor:settings-reset-cancel', {
-          detail: { restoreFocus: true },
-        }));
-        return;
-      }
-      close();
-      btn.focus();
-    });
-  })();
-
   // 小手电筒：点一下「熄灭」，模式浮窗整体淡化隐身露出画面；再点恢复。
   // 全局开关（三个面板共享），存浏览器偏好 canvas:panelDimmed。
   (function setupPanelDim() {
@@ -7747,10 +7689,6 @@
       document.documentElement.classList.toggle('dark-semantic-ui', enabled);
       document.body.classList.toggle('dark-semantic-ui', enabled);
     };
-    const label = cb.closest('.settings-check');
-    if (label) {
-      label.title = '背景语义为深色时，让思维导图、专业、编辑、图案、图谱、背景、脑图和模板使用深色界面；关闭后恢复原来的浅色界面';
-    }
     apply(on);
     cb.addEventListener('change', () => {
       apply(cb.checked);
@@ -7784,18 +7722,12 @@
     });
   })();
 
-  // 齿轮面板恢复默认：只重置当前面板管理的浏览器偏好，保留语言、画布数据和引导记录。
-  // 先通过既有控件事件即时同步运行态，再删除显式存储值，让后续版本仍可继承新的出厂默认。
-  (function setupSettingsReset() {
-    const area = document.querySelector('[data-role="settings-reset-area"]');
-    if (!area) return;
-    const openBtn = area.querySelector('[data-role="settings-reset-open"]');
-    const confirmBox = area.querySelector('[data-role="settings-reset-confirm"]');
-    const cancelBtn = area.querySelector('[data-role="settings-reset-cancel"]');
-    const acceptBtn = area.querySelector('[data-role="settings-reset-accept"]');
-    const statusEl = area.querySelector('[data-role="settings-reset-status"]');
-    const settingsPanel = area.closest('[data-role="settings-pop"]');
-    if (!openBtn || !confirmBox || !cancelBtn || !acceptBtn) return;
+  // 分类只组织现有控件，偏好继续通过各控件的事件即时应用。
+  (function setupEditorSettings() {
+    const trigger = document.querySelector('[data-role="settings-btn"]');
+    const content = document.querySelector('[data-role="editor-settings-content"]');
+    if (!trigger || !content) return;
+    let choices, loadingChoices = false;
 
     const preferences = [
       { role: 'pan-speed', value: '8', event: 'input', key: 'canvas:panSpeed' },
@@ -7826,105 +7758,112 @@
       { role: 'enable-autosave', checked: true, event: 'change', key: 'canvas:autosaveEnabled' },
       { role: 'enable-space-locate', checked: false, event: 'change', key: 'canvas:spaceLocateEnabled' },
     ];
-    let statusTimer = null;
-    let statusClearTimer = null;
-    let confirmHideTimer = null;
-    let confirming = false;
-    let reduceMotion = false;
-    try {
-      reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    } catch (e) {}
 
-    function focusWithoutScroll(element) {
-      const previousScrollTop = settingsPanel ? settingsPanel.scrollTop : 0;
-      try { element.focus({ preventScroll: true }); }
-      catch (e) { element.focus(); }
-      if (!settingsPanel) return;
-      settingsPanel.scrollTop = previousScrollTop;
-      window.requestAnimationFrame(() => {
-        settingsPanel.scrollTop = previousScrollTop;
-      });
-    }
-
-    function setConfirming(nextConfirming, restoreFocus) {
-      if (confirmHideTimer) {
-        window.clearTimeout(confirmHideTimer);
-        confirmHideTimer = null;
-      }
-      confirming = !!nextConfirming;
-      if (confirming) {
-        if (statusTimer) {
-          window.clearTimeout(statusTimer);
-          statusTimer = null;
-        }
-        if (statusClearTimer) {
-          window.clearTimeout(statusClearTimer);
-          statusClearTimer = null;
-        }
-        area.classList.remove('is-restored');
-        if (statusEl) statusEl.textContent = '';
-        confirmBox.hidden = false;
-        openBtn.setAttribute('aria-expanded', 'true');
-        area.classList.add('is-confirming');
-        window.requestAnimationFrame(() => confirmBox.classList.add('is-visible'));
-        focusWithoutScroll(cancelBtn);
-        return;
-      }
-
-      openBtn.setAttribute('aria-expanded', 'false');
-      area.classList.remove('is-confirming');
-      confirmBox.classList.remove('is-visible');
-      const finishHide = () => {
-        if (confirming) return;
-        confirmBox.hidden = true;
-        confirmHideTimer = null;
-      };
-      if (reduceMotion || confirmBox.hidden) finishHide();
-      else confirmHideTimer = window.setTimeout(finishHide, 150);
-      if (restoreFocus) focusWithoutScroll(openBtn);
-    }
-
-    function resetPreferences() {
-      preferences.forEach((preference) => {
-        const control = document.querySelector('[data-role="' + preference.role + '"]');
-        if (!control) return;
-        if (Object.prototype.hasOwnProperty.call(preference, 'checked')) {
-          control.checked = preference.checked;
-        } else {
-          control.value = preference.value;
-        }
+    function resetPreferences(panel) {
+      const keys = [];
+      for (const preference of preferences) {
+        const control = content.querySelector('[data-role="' + preference.role + '"]');
+        if (!control || (panel && !panel.contains(control))) continue;
+        if ('checked' in preference) control.checked = preference.checked;
+        else control.value = preference.value;
         control.dispatchEvent(new Event(preference.event, { bubbles: true }));
-      });
-      try {
-        preferences.forEach((preference) => localStorage.removeItem(preference.key));
-      } catch (e) {}
+        keys.push(preference.key);
+      }
+      // 移除事件写入的显式值，后续版本仍可继承新的出厂默认。
+      for (const key of keys) localStorage.removeItem(key);
     }
 
-    // 鼠标按下默认会先把吸顶按钮的 DOM 原位滚回视口；拦下这一步，再由确认层接管焦点。
-    openBtn.addEventListener('mousedown', (event) => event.preventDefault());
-    openBtn.addEventListener('click', () => setConfirming(!confirming, false));
-    cancelBtn.addEventListener('click', () => setConfirming(false, true));
-    acceptBtn.addEventListener('click', () => {
-      resetPreferences();
-      setConfirming(false, true);
-      if (!statusEl) return;
-      if (statusTimer) window.clearTimeout(statusTimer);
-      if (statusClearTimer) window.clearTimeout(statusClearTimer);
-      statusEl.textContent = toolbarCopy('settingsResetDone');
-      area.classList.add('is-restored');
-      statusTimer = window.setTimeout(() => {
-        area.classList.remove('is-restored');
-        statusTimer = null;
-        statusClearTimer = window.setTimeout(() => {
-          statusEl.textContent = '';
-          statusClearTimer = null;
-        }, reduceMotion ? 0 : 180);
-      }, 1700);
+    async function prepareChoices(settings) {
+      if (choices || loadingChoices) return;
+      loadingChoices = true;
+      try {
+        const controls = await window.RelatumEditorLazy.loadSettingsChoices();
+        const portal = document.createElement('div');
+        portal.className = 'editor-settings-popovers';
+        settings.dialog.append(portal);
+        choices = controls.createManager(content, portal);
+        for (const select of content.querySelectorAll('.editor-setting-select select')) {
+          if (select === document.activeElement) {
+            select.addEventListener('blur', () => choices.enhance(select), { once: true });
+          } else {
+            choices.enhance(select);
+          }
+        }
+        const finishChoiceMotion = (event) => {
+          if (event.target.closest('.review-choice-trigger')) settings.finishContentMotion();
+        };
+        content.addEventListener('click', finishChoiceMotion, true);
+        content.addEventListener('keydown', (event) => {
+          if (!event.isComposing && ['ArrowDown', 'ArrowUp'].includes(event.key)) finishChoiceMotion(event);
+        }, true);
+      } catch (error) {
+        console.warn('[编辑器] 设置下拉加载失败', error);
+      } finally {
+        loadingChoices = false;
+      }
+    }
+
+    function createDialog() {
+      const categoryDetails = [
+        ['general', ['常规', 'General'], '<rect x="4" y="5" width="16" height="14" rx="2"/><path d="M8 10h8m-8 4h5"/>'],
+        ['interaction', ['画布操作', 'Canvas actions'], '<path d="M12 3v18M3 12h18m-3-3 3 3-3 3M6 9l-3 3 3 3m3-9 3-3 3 3m-6 12 3 3 3-3"/>'],
+        ['nodes', ['节点与提示', 'Nodes and tooltips'], '<rect x="3" y="4" width="7" height="6" rx="1"/><rect x="14" y="14" width="7" height="6" rx="1"/><path d="M6.5 10v5a2 2 0 0 0 2 2H14"/>'],
+        ['view', ['视图', 'View'], '<path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.5"/>'],
+        ['miscellaneous', ['杂项', 'Miscellaneous'], '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>'],
+      ];
+      const categories = categoryDetails.map(([id, label, iconMarkup]) => {
+        const panel = content.querySelector('[data-editor-settings-category="' + id + '"]');
+        return { id, label, iconMarkup, panel, reset: () => resetPreferences(panel) };
+      });
+      const settings = window.RelatumSettingsDialog.create({
+        id: 'editor-settings-dialog', content, categories, language: () => toolbarLanguage,
+        labels: {
+          title: ['画布设置', 'Canvas Settings'],
+          'reset-all': ['恢复全部画布设置', 'Reset all canvas settings'],
+          confirmAll: ['恢复全部画布设置？', 'Reset all canvas settings?'],
+          confirmDescription: [
+            '恢复各分类的画布编辑器偏好。保留界面语言、画布内容和新手引导记录。',
+            'Restore canvas editor preferences. Keep the interface language, canvas contents, and onboarding progress.',
+          ],
+        },
+        resetAll: () => resetPreferences(),
+        onCategoryChange() { choices?.close(); },
+        onOpen() {
+          trigger.setAttribute('aria-expanded', 'true');
+          prepareChoices(settings);
+        },
+        onClose() {
+          choices?.close();
+          trigger.setAttribute('aria-expanded', 'false');
+        },
+      });
+      settings.dialog.lang = toolbarLanguage;
+      trigger.setAttribute('aria-controls', settings.dialog.id);
+      return settings;
+    }
+
+    function closeImmediately() {
+      editorSettingsDialog?.close({ instant: true, restoreFocus: false });
+    }
+
+    trigger.addEventListener('click', (event) => {
+      event.stopPropagation();
+      editorSettingsDialog ||= createDialog();
+      editorSettingsDialog.open({ trigger });
     });
-    document.addEventListener('editor:settings-reset-cancel', (event) => {
-      if (!confirming && confirmBox.hidden) return;
-      setConfirming(false, !!(event.detail && event.detail.restoreFocus));
+    const locate = content.querySelector('[data-role="locate-recent"]');
+    content.addEventListener('click', (event) => {
+      if (locate.contains(event.target)) editorSettingsDialog?.close();
     });
+    document.addEventListener('editor:languagechange', () => {
+      choices?.close();
+      choices?.refresh();
+    });
+    document.addEventListener('visibilitychange', () => { if (document.hidden) closeImmediately(); });
+    window.addEventListener('canvasdesktop:visibility', () => {
+      if (document.documentElement.dataset.desktopMinimized === '1') closeImmediately();
+    });
+    window.addEventListener('pagehide', closeImmediately);
   })();
 
   // ── 正常普通模式 · 新建默认样式面板（节点 + 线条）─────────────
@@ -10382,6 +10321,7 @@
           inkLayer: document.querySelector('[data-role="canvas-ink"]'),
           drawToolbar: document.querySelector('[data-role="canvas-toolbox"]'),
           zoomIndicator: document.querySelector('[data-role="zoom-indicator"]'),
+          isSettingsOpen: () => editorSettingsDialog?.dialog.open === true,
           panSpeedInput: document.querySelector('[data-role="pan-speed"]'),
           panInertiaInput: document.querySelector('[data-role="pan-inertia"]'),
           zoomSpeedInput: document.querySelector('[data-role="zoom-speed"]'),

@@ -25,6 +25,7 @@
     const nav = find('nav'), search = find('input'), scroll = find('.relatum-settings-scroll');
     const results = find('.relatum-settings-results'), confirm = find('.relatum-settings-confirm');
     const title = find('[data-settings-title]'), reset = find('[data-settings-action="reset-category"]');
+    const resetAll = find('[data-settings-action="reset-all"]');
     const status = find('[data-settings-status]');
     const motion = options.motion || window.RelatumNoteSystem?.motion || matchMedia('(prefers-reduced-motion: reduce)');
     let selected = categories[0].id, trigger = null, closing = false, statusTimer = 0, resetTarget = '', backdropDown = false, disposed = false, surfaceRevision = 0;
@@ -184,7 +185,7 @@
       });
     }
     function dismissConfirmation() {
-      const source = actionConfirmation?.trigger || (reset.hidden ? find('[data-settings-action="reset-all"]') : reset);
+      const source = actionConfirmation?.trigger || (resetTarget === 'all' ? resetAll : reset);
       cancelReset();
       if (source?.isConnected && !source.closest('[hidden],[inert]')) source.focus({ preventScroll: true });
     }
@@ -245,12 +246,13 @@
           if (pending.trigger?.isConnected && !pending.trigger.closest('[hidden],[inert]')) pending.trigger.focus({ preventScroll: true });
           pending.resolve(true); return;
         }
-        const target = resetTarget; cancelReset();
+        const target = resetTarget, source = target === 'all' ? resetAll : reset;
+        cancelReset();
         try { if (target === 'all') await options.resetAll(); else await categories.find(item => item.id === target)?.reset?.(); }
-        catch (_) { if (dialog.open && !dialog.inert) { status.textContent = text('恢复失败，请重试', 'Could not restore defaults. Please retry.'); (reset.hidden ? find('[data-settings-action="reset-all"]') : reset).focus(); } return; }
+        catch (_) { if (dialog.open && !dialog.inert) { status.textContent = text('恢复失败，请重试', 'Could not restore defaults. Please retry.'); source.focus({ preventScroll: true }); } return; }
         if (!dialog.open || dialog.inert) return;
         status.textContent = text('已恢复默认', 'Defaults restored'); clearTimeout(statusTimer); statusTimer = setTimeout(() => { status.textContent = ''; }, 1800);
-        (reset.hidden ? find('[data-settings-action="reset-all"]') : reset).focus();
+        source.focus({ preventScroll: true });
       }
     });
     listen(dialog, 'keydown', event => {

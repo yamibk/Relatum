@@ -167,6 +167,8 @@ class FeatureProfileTests(unittest.TestCase):
             with self.assertRaises(features.ProfileError):
                 launch_command(self.only("notes"), str(file))
         self.assertFalse(profile.resource_allowed("index.html"))
+        for resource in ("settings-dialog.js", "settings-dialog.css"):
+            self.assertTrue(profile.resource_allowed(resource), resource)
 
     def test_html_omits_feature_dom_and_keeps_independent_activity(self):
         source = (features.RESOURCE_ROOT / "assets" / "index.html").read_text(encoding="utf8")
@@ -188,7 +190,7 @@ class FeatureProfileTests(unittest.TestCase):
         self.assertFalse(profile.write_allowed("/api/study-task-update"))
         self.assertFalse(profile.write_allowed("/api/note-save"))
 
-    def test_review_controls_are_available_to_home_settings(self):
+    def test_review_controls_are_available_to_home_and_editor_settings(self):
         source = (features.RESOURCE_ROOT / "assets" / "index.html").read_text(encoding="utf8")
         review = self.only('canvas', 'canvas.review')
         other = self.only('canvas', 'canvas.library')
@@ -198,7 +200,7 @@ class FeatureProfileTests(unittest.TestCase):
         for resource in ('review-controls.js', 'review-controls.css'):
             self.assertTrue(review.resource_allowed(resource))
             self.assertTrue(other.resource_allowed(resource))
-            self.assertFalse(editor.resource_allowed(resource))
+            self.assertTrue(editor.resource_allowed(resource))
             self.assertNotIn(resource, features.render_html(source, other, 'index.html'))
 
     def test_notes_can_load_shared_choices_without_ai_or_review(self):

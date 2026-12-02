@@ -559,12 +559,14 @@
   "sharedScripts": {
     "pdf-runtime.js": ["canvas.editor", "notes"],
     "review-controls.js": [
+      "canvas.editor",
       "canvas.review",
       "notes",
       "notes.ai",
       "daily.images"
     ],
     "review-controls.css": [
+      "canvas.editor",
       "canvas.review",
       "notes",
       "notes.ai",

@@ -45,6 +45,13 @@
     return job;
   }
 
+  window.RelatumEditorLazy = {
+    loadSettingsChoices() {
+      return Promise.all([loadStyle('review-controls.css'), loadScript('review-controls.js')])
+        .then(() => window.RelatumReviewControls);
+    },
+  };
+
   function scheduleIdle(task, timeout) {
     if (typeof window.requestIdleCallback === 'function') {
       window.requestIdleCallback(task, { timeout: timeout });
