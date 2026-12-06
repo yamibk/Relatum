@@ -25247,7 +25247,7 @@
         shortcutsOverlay.hidden = true;
         shortcutsOverlay.classList.remove('is-closing');
         shortcutsCloseTimer = 0;
-      }, 180);
+      }, prefersReducedMotion() ? 0 : 180);
     }
     function toggleShortcuts() {
       if (shortcutsOpen) closeShortcuts();

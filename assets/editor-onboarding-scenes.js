@@ -7,6 +7,7 @@
   const COLORS = ['#5a9eab', '#d0ad4e', '#b66c82', '#6f8a61', '#8e6bc2'];
   const BLOCK_FILL = '#d9b7ad';
   const SWATCHES = ['#e7dcc3', '#cfe3f7', BLOCK_FILL];
+  let sceneId = 0;
   const clamp = value => Math.max(0, Math.min(1, value));
   const progress = (time, start, end) => clamp((time - start) / (end - start));
   const ease = value => 1 - (1 - value) ** 3;
@@ -93,7 +94,7 @@
 
   function chip(parent, label, bounds, className = 'ob-chip') {
     const node = group(parent);
-    rect(node, bounds, className, 7);
+    rect(node, bounds, className, className === 'ob-key' ? 7 : bounds.h / 2);
     text(node, ...center(bounds), label, 'ob-small ob-centered');
     return node;
   }
@@ -183,8 +184,10 @@
         const typed = glyphs.slice(0, typing).join('');
         if (words.textContent !== typed) words.textContent = typed;
         opacity(caret, shown(time, 464, 1420));
-        opacity(body, time >= 1420);
-        opacity(created.node, time >= 464);
+        opacity(body, slide(time, 1420, 1525));
+        const reveal = slide(time, 464, 575);
+        opacity(created.node, reveal);
+        move(created.node, [185, 103 + 4 * (1 - reveal)]);
         set(created.surface, { 'data-selected': shown(time, 464, 1420) });
         move(cursor, time < 1150 ? between([146, 228], point, slide(time, 0, 250))
           : between(point, outside, slide(time, 1150, 1400)));
@@ -266,7 +269,9 @@
         dragged.place(bounds);
         set(edge, { d: connection(a, bounds, 0.8) });
         set(dragged.surface, { 'data-colored': time >= 1530, 'data-selected': shown(time, 330, 960) });
-        opacity(menu, shown(time, 1030, 1530));
+        const menuOpen = slide(time, 1030, 1150);
+        opacity(menu, menuOpen * (1 - progress(time, 1530, 1625)));
+        move(menu, [0, 4 * (1 - menuOpen)]);
         opacity(right, shown(time, 970, 1360));
         move(cursor, time < 330 ? between([269, 149], origin, slide(time, 0, 250))
           : time < 1110 ? center(bounds) : between(moved, swatch, slide(time, 1110, 1470)));
@@ -540,10 +545,11 @@
     host.dataset.scene = name;
     const stage = svg(host, 'svg', { viewBox: `0 0 ${WIDTH} ${HEIGHT}`, 'aria-hidden': 'true', focusable: 'false' });
     const defs = svg(stage, 'defs');
-    const pattern = svg(defs, 'pattern', { id: 'editor-guide-grid', patternUnits: 'userSpaceOnUse', width: 18, height: 18 });
+    const gridId = 'editor-guide-grid-' + ++sceneId;
+    const pattern = svg(defs, 'pattern', { id: gridId, patternUnits: 'userSpaceOnUse', width: 18, height: 18 });
     svg(pattern, 'circle', { cx: 1, cy: 1, r: 0.85, class: 'ob-grid-dot' });
     const world = group(stage, 'world');
-    svg(world, 'rect', { x: -WIDTH, y: -HEIGHT, width: WIDTH * 3, height: HEIGHT * 3, fill: 'url(#editor-guide-grid)' });
+    svg(world, 'rect', { x: -WIDTH, y: -HEIGHT, width: WIDTH * 3, height: HEIGHT * 3, fill: `url(#${gridId})` });
     const labels = english ? {
       core: 'Core idea', clue: 'Key clue', define: 'Define', example: 'Example', summary: 'Summary',
       idea: 'Course notes', reference: 'Reference', insight: 'New thought', topic: 'Research',

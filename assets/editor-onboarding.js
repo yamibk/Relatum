@@ -4,6 +4,9 @@
   const STORAGE_KEY = 'canvas:editorOnboarding:v2';
   const INITIAL_LANGUAGE_STORAGE_KEY = 'canvas:initialLanguageChosen:v1';
   const LANGUAGE_STORAGE_KEY = 'canvas:toolbarLanguage';
+  const PANEL_EXIT_MS = 190;
+  const EXTRA_PLAYBACK_MS = 1200;
+  const EASE_OUT = 'cubic-bezier(.22, 1, .36, 1)';
   const motionPreference = window.matchMedia('(prefers-reduced-motion: reduce)');
   const reducedMotion = () => motionPreference.matches;
   const replayButton = document.querySelector('[data-role="onboarding-reset"]');
@@ -13,6 +16,7 @@
   let scene = null;
   let sceneFrame = 0;
   let entryAnimations = [];
+  let outgoingPage = [];
   let closeTimer = 0;
   let restoreFocus = null;
   let practice = null;
@@ -39,7 +43,7 @@
           note: '卡片适合较完整的内容；便签适合记一个短想法。', scene: 'create',
         },
         {
-          title: '按住 Alt，拖出一条连线',
+          title: '按住 Alt，拖出连线',
           body: '从一个节点拖向另一个节点，就能把两条内容连起来。',
           note: '选中节点后，Tab 新建子节点，Enter 新建同级节点。', scene: 'connect',
         },
@@ -188,7 +192,7 @@
       }
       choosingInitialLanguage = false;
       openGuide({ page: 0 });
-    }, reducedMotion() ? 0 : 130);
+    }, reducedMotion() ? 0 : PANEL_EXIT_MS);
   }
 
   function openLanguagePicker() {
@@ -243,13 +247,13 @@
       + '<header class="editor-onboarding-head"><h2 id="editor-onboarding-title" data-ob-copy="title"></h2>'
       + '<button type="button" class="editor-onboarding-close" data-ob="close" aria-label=""></button></header>'
       + '<div class="editor-onboarding-body"><div class="editor-onboarding-stage"><div class="editor-onboarding-scene" data-ob="scene"></div>'
-      + '<button type="button" class="editor-onboarding-replay" data-ob="replay"><span aria-hidden="true">↻</span><span data-ob-copy="replay"></span></button></div>'
-      + '<article class="editor-onboarding-copy" data-ob="copy"><h3 data-ob="page-title" aria-live="polite"></h3>'
-      + '<p class="editor-onboarding-description" data-ob="body"></p><p class="editor-onboarding-note" data-ob="note"></p></article></div>'
+      + '<button type="button" class="editor-onboarding-replay" data-ob="replay"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.2 7.5a4.9 4.9 0 1 1 .8 3.6M3.2 3.7v3.8H7"/></svg><span data-ob-copy="replay"></span></button></div>'
+      + '<div class="editor-onboarding-copy-slot"><article class="editor-onboarding-copy" data-ob="copy"><h3 data-ob="page-title" aria-live="polite"></h3>'
+      + '<p class="editor-onboarding-description" data-ob="body"></p><p class="editor-onboarding-note" data-ob="note"></p></article></div></div>'
       + '<footer class="editor-onboarding-foot"><button type="button" class="editor-onboarding-skip" data-ob="skip"></button>'
       + '<nav class="editor-onboarding-progress" data-ob="progress"></nav>'
       + '<div class="editor-onboarding-actions"><span data-ob="position"></span><button type="button" class="editor-onboarding-back" data-ob="previous"></button>'
-      + '<button type="button" class="editor-onboarding-next" data-ob="next"><span></span><i aria-hidden="true">→</i></button></div></footer></section>';
+      + '<button type="button" class="editor-onboarding-next" data-ob="next"><span></span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h9M8.5 4.5L12 8l-3.5 3.5"/></svg></button></div></footer></section>';
     document.body.appendChild(el);
     el.addEventListener('click', onOverlayClick);
     el.addEventListener('keydown', trapFocus);
@@ -272,7 +276,7 @@
     renderReplayEntry();
   }
 
-  function renderPage(animate) {
+  function renderPage(direction = 0) {
     if (!overlay) return;
     stopScene();
     cancelPageEntry();
@@ -280,6 +284,7 @@
     const page = c.pages[pageIndex];
     const copyEl = overlay.querySelector('[data-ob="copy"]');
     const sceneEl = overlay.querySelector('[data-ob="scene"]');
+    if (direction && canAnimate() && copyEl.animate) transitionPage(copyEl, sceneEl, direction);
     copyEl.querySelector('[data-ob="page-title"]').textContent = page.title;
     copyEl.querySelector('[data-ob="body"]').textContent = page.body;
     copyEl.querySelector('[data-ob="note"]').textContent = page.note;
@@ -289,7 +294,9 @@
     const moveFocus = pageIndex === 0 && document.activeElement === previous;
     previous.disabled = pageIndex === 0;
     if (moveFocus) overlay.querySelector('[data-ob="next"]').focus({ preventScroll: true });
-    overlay.querySelectorAll('[data-ob-page]').forEach(function (button, index) {
+    const progress = overlay.querySelector('[data-ob="progress"]');
+    progress.style.setProperty('--ob-page-index', pageIndex);
+    progress.querySelectorAll('[data-ob-page]').forEach(function (button, index) {
       button.setAttribute('aria-label', String(index + 1) + ' · ' + c.pages[index].title);
       if (index === pageIndex) button.setAttribute('aria-current', 'step');
       else button.removeAttribute('aria-current');
@@ -297,15 +304,48 @@
     overlay.querySelector('.editor-onboarding-body').scrollTop = 0;
     scene = window.RelatumEditorOnboardingScenes.mount(sceneEl, page.scene, language() === 'en');
     playScene();
-    if (animate && canAnimate() && copyEl.animate) {
-      entryAnimations = [copyEl, sceneEl].map(node =>
-        node.animate([{ opacity: 0.65 }, { opacity: 1 }], { duration: 140, easing: 'ease-out' }));
-    }
+  }
+
+  function transitionPage(copyEl, sceneEl, direction) {
+    const outgoingCopy = copyEl.cloneNode(true);
+    outgoingCopy.removeAttribute('data-ob');
+    outgoingCopy.querySelectorAll('[data-ob]').forEach(node => node.removeAttribute('data-ob'));
+    outgoingCopy.querySelector('[aria-live]').removeAttribute('aria-live');
+    outgoingCopy.setAttribute('aria-hidden', 'true');
+    outgoingCopy.classList.add('editor-onboarding-outgoing-copy');
+    copyEl.after(outgoingCopy);
+    const outgoingScene = document.createElement('div');
+    outgoingScene.className = 'editor-onboarding-scene';
+    outgoingScene.setAttribute('aria-hidden', 'true');
+    outgoingScene.appendChild(sceneEl.firstElementChild);
+    sceneEl.before(outgoingScene);
+    outgoingPage = [outgoingCopy, outgoingScene];
+    const from = direction * 11;
+    const exit = { duration: 165, easing: 'ease-out', fill: 'forwards' };
+    const entry = { duration: 245, easing: EASE_OUT };
+    entryAnimations = [
+      outgoingScene.animate([{ opacity: 1 }, { opacity: 0 }], exit),
+      sceneEl.animate([{ opacity: 0 }, { opacity: 1 }], entry),
+      outgoingCopy.animate([
+        { opacity: 1, transform: 'none' },
+        { opacity: 0, transform: `translateX(${-from}px)` },
+      ], exit),
+      copyEl.animate([
+        { opacity: 0, transform: `translateX(${from}px)` },
+        { opacity: 1, transform: 'none' },
+      ], entry),
+    ];
+    const current = entryAnimations;
+    current[current.length - 1].addEventListener('finish', () => {
+      if (entryAnimations === current) cancelPageEntry();
+    }, { once: true });
   }
 
   function cancelPageEntry() {
     entryAnimations.forEach(animation => animation.cancel());
     entryAnimations = [];
+    outgoingPage.forEach(node => node.remove());
+    outgoingPage = [];
   }
 
   function canAnimate() {
@@ -323,11 +363,12 @@
     if (!canAnimate()) { scene.paint(scene.duration); return; }
     scene.paint(0);
     let started;
+    const playbackDuration = scene.duration + EXTRA_PLAYBACK_MS;
     function frame(now) {
       started ??= now;
-      const elapsed = Math.min(now - started, scene.duration);
-      scene.paint(elapsed);
-      sceneFrame = elapsed < scene.duration ? requestAnimationFrame(frame) : 0;
+      const amount = Math.min((now - started) / playbackDuration, 1);
+      scene.paint(amount * scene.duration);
+      sceneFrame = amount < 1 ? requestAnimationFrame(frame) : 0;
     }
     sceneFrame = requestAnimationFrame(frame);
   }
@@ -337,8 +378,9 @@
     const total = copy().pages.length;
     const target = Math.max(0, Math.min(total - 1, next));
     if (target === pageIndex) return;
+    const direction = target > pageIndex ? 1 : -1;
     pageIndex = target;
-    renderPage(true);
+    renderPage(direction);
   }
 
   function setCanvasSuspended(suspended) {
@@ -368,7 +410,7 @@
     document.body.classList.add('editor-onboarding-open');
     setCanvasSuspended(true);
     renderLanguage();
-    renderPage(true);
+    renderPage();
     overlay.querySelector('.editor-onboarding-close').focus({ preventScroll: true });
   }
 
@@ -390,7 +432,7 @@
       if (startPractice) beginPractice();
       else if (restoreFocus?.isConnected) restoreFocus.focus({ preventScroll: true });
       restoreFocus = null;
-    }, reducedMotion() ? 0 : 130);
+    }, reducedMotion() ? 0 : PANEL_EXIT_MS);
   }
 
   function onOverlayClick(event) {
@@ -405,7 +447,17 @@
     else if (name === 'next') {
       if (pageIndex === copy().pages.length - 1) closeGuide('in-progress', true);
       else gotoPage(pageIndex + 1);
-    } else if (name === 'replay') playScene();
+    } else if (name === 'replay') {
+      cancelPageEntry();
+      playScene();
+      if (!canAnimate() || !action.animate) return;
+      const icon = action.querySelector('[aria-hidden]');
+      const host = overlay.querySelector('[data-ob="scene"]');
+      entryAnimations = [
+        icon.animate([{ rotate: '0deg' }, { rotate: '360deg' }], { duration: 390, easing: EASE_OUT }),
+        host.animate([{ opacity: .45 }, { opacity: 1 }], { duration: 200, easing: EASE_OUT }),
+      ];
+    }
   }
 
   function trapFocus(event) {
@@ -706,7 +758,7 @@
 
   document.addEventListener('relatum:languagechange', function () {
     renderReplayEntry();
-    if (overlay && !overlay.hidden && !closeTimer) { renderLanguage(); renderPage(false); }
+    if (overlay && !overlay.hidden && !closeTimer) { renderLanguage(); renderPage(); }
     if (practice) {
       if (practice.step === 4) completePractice();
       else renderPractice();

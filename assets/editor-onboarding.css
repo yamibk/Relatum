@@ -10,13 +10,14 @@
   --ob-stroke: #d7d7d7;
   --ob-rule: #e7e7e7;
   --ob-hover: #ededed;
-  --ob-dots: #d2d2d2;
+  --ob-dots: #dcdcdc;
   --ob-edge: #525252;
   --ob-primary: #191919;
   --ob-on-primary: #fff;
   --ob-focus: #555;
   --ob-scrim: rgba(0, 0, 0, .32);
-  --ob-shadow: 0 24px 72px rgba(0, 0, 0, .2), 0 4px 14px rgba(0, 0, 0, .07);
+  --ob-shadow: 0 24px 80px rgba(0, 0, 0, .16), 0 3px 12px rgba(0, 0, 0, .06);
+  --ob-ease: cubic-bezier(.22, 1, .36, 1);
   color: var(--ob-ink);
 }
 
@@ -47,38 +48,49 @@ body[data-background-tone="dark"] :is(.editor-onboarding, .editor-practice) {
   place-items: center;
   padding: 18px;
   opacity: 0;
-  transition: opacity 130ms ease;
+  transition: opacity 180ms ease;
 }
 .editor-onboarding[hidden] { display: none; }
-.editor-onboarding.open { opacity: 1; }
+.editor-onboarding.open { opacity: 1; transition-duration: 230ms; }
 .editor-onboarding-backdrop { position: absolute; inset: 0; background: var(--ob-scrim); }
 .editor-onboarding-panel {
   position: relative;
-  width: min(968px, 100%);
+  width: min(984px, 100%);
   max-height: 100%;
   min-height: 0;
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto;
   overflow: hidden;
-  border: 1px solid var(--ob-stroke);
-  border-radius: 22px;
+  border-radius: 24px;
   background: var(--ob-paper);
   box-shadow: var(--ob-shadow);
+  transform: translateY(6px) scale(.99);
+  transition: transform 180ms ease;
+}
+.editor-onboarding.open .editor-onboarding-panel {
+  transform: none;
+  transition: transform 290ms var(--ob-ease);
+}
+@starting-style {
+  .editor-onboarding.open { opacity: 0; }
+  .editor-onboarding.open .editor-onboarding-panel { transform: translateY(11px) scale(.985); }
 }
 
 .editor-onboarding-head,
 .editor-onboarding-foot { display: flex; align-items: center; justify-content: space-between; }
-.editor-onboarding-head { min-height: 68px; padding: 12px 26px; }
-.editor-onboarding-head h2 { margin: 0; font-size: 16px; font-weight: 650; }
+.editor-onboarding-head { min-height: 73px; padding: 13px 30px; }
+.editor-onboarding-head h2 { margin: 0; font-size: 16px; font-weight: 580; line-height: 1.35; }
 .editor-onboarding button,
 .editor-practice button {
-  border: 1px solid transparent;
+  border: 0;
   color: inherit;
   background: transparent;
   font: inherit;
   cursor: pointer;
-  transition: background-color 110ms ease, color 110ms ease;
+  transition: background-color 170ms ease, color 170ms ease, transform 220ms var(--ob-ease);
 }
+.editor-onboarding button:where(:not(:disabled):active),
+.editor-practice button:active { transform: scale(.95); transition-duration: 90ms; }
 .editor-onboarding button:focus-visible,
 .editor-practice button:focus-visible { outline: 2px solid var(--ob-focus); outline-offset: 2px; }
 .editor-onboarding button:disabled { opacity: .38; cursor: default; }
@@ -91,7 +103,7 @@ body[data-background-tone="dark"] :is(.editor-onboarding, .editor-practice) {
   position: relative;
   border-radius: 50%;
   color: var(--ob-muted);
-  background: var(--ob-stage);
+  background: transparent;
 }
 .editor-onboarding .editor-onboarding-close:hover,
 .editor-onboarding .editor-onboarding-replay:hover { background: var(--ob-hover); }
@@ -104,26 +116,28 @@ body[data-background-tone="dark"] :is(.editor-onboarding, .editor-practice) {
   border-radius: 1px;
   background: currentColor;
   transform: rotate(45deg);
+  transition: transform 200ms var(--ob-ease);
 }
 .editor-onboarding-close::after { transform: rotate(-45deg); }
+.editor-onboarding-close:hover::before { transform: rotate(53deg); }
+.editor-onboarding-close:hover::after { transform: rotate(-37deg); }
 .editor-onboarding-body {
   display: grid;
-  grid-template-columns: minmax(0, 1.68fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1.54fr) minmax(0, 1fr);
   grid-auto-rows: max-content;
   align-content: safe center;
   align-items: center;
-  gap: clamp(17px, 3vw, 30px);
+  gap: clamp(22px, 3.4vw, 36px);
   min-height: 0;
   overflow: auto;
-  padding: 3px 26px 25px;
+  padding: 3px 30px 18px;
 }
 .editor-onboarding-stage {
   position: relative;
   min-width: 0;
   aspect-ratio: 560 / 344;
   overflow: hidden;
-  border: 1px solid var(--ob-rule);
-  border-radius: 15px;
+  border-radius: 18px;
   background: var(--ob-stage);
 }
 .editor-onboarding-scene { position: absolute; inset: 0; pointer-events: none; }
@@ -133,51 +147,76 @@ body[data-background-tone="dark"] :is(.editor-onboarding, .editor-practice) {
   align-items: center;
   gap: 6px;
   position: absolute;
-  right: 10px;
-  bottom: 10px;
-  min-height: 28px;
-  padding: 0 9px;
-  border-color: var(--ob-stroke);
-  border-radius: 8px;
-  background: var(--ob-ui);
-  color: var(--ob-muted);
-  font-size: 11px;
+  right: 11px;
+  bottom: 11px;
+  min-height: 31px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ob-ui) 82%, var(--ob-stage));
+  color: var(--ob-ink);
+  font-size: 11.5px;
+  font-weight: 520;
   white-space: nowrap;
 }
-.editor-onboarding-replay span:first-child { font-size: 15px; line-height: 1; }
+.editor-onboarding :is(.editor-onboarding-replay, .editor-onboarding-next) svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.45;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform 210ms var(--ob-ease);
+}
+.editor-onboarding-replay:is(:hover, :focus-visible) svg { transform: rotate(-16deg); }
+.editor-onboarding-copy-slot { position: relative; min-width: 0; }
 .editor-onboarding-copy { min-width: 0; }
+.editor-onboarding-outgoing-copy {
+  position: absolute;
+  inset: 0 0 auto;
+  pointer-events: none;
+}
 .editor-onboarding-copy h3 {
   margin: 0;
-  font-size: clamp(23px, 3vw, 34px);
-  font-weight: 690;
-  line-height: 1.24;
-  letter-spacing: -.028em;
+  font-family: var(--canvas-guide-display);
+  font-size: clamp(24px, 3.1vw, 34px);
+  font-weight: 595;
+  line-height: 1.27;
+  letter-spacing: -.026em;
+  text-wrap: balance;
   overflow-wrap: anywhere;
 }
-.editor-onboarding-description { margin: 16px 0 0; color: var(--ob-ink); font-size: 14px; line-height: 1.7; }
+.editor-onboarding-description {
+  margin: 15px 0 0;
+  color: var(--ob-ink);
+  font-size: 14.5px;
+  line-height: 1.7;
+  text-wrap: pretty;
+}
 .editor-onboarding-note {
-  margin: 16px 0 0;
-  padding-top: 13px;
-  border-top: 1px solid var(--ob-rule);
+  margin: 12px 0 0;
   color: var(--ob-muted);
-  font-size: 12px;
+  font-size: 13px;
   line-height: 1.65;
+  text-wrap: pretty;
 }
 .editor-onboarding-foot {
-  min-height: 61px;
+  min-height: 65px;
   gap: 12px;
-  padding: 10px 26px;
-  border-top: 1px solid var(--ob-rule);
+  padding: 10px 30px 15px;
 }
 .editor-onboarding-foot :is(.editor-onboarding-skip, .editor-onboarding-back, .editor-onboarding-next) {
-  min-height: 36px;
-  padding: 0 11px;
-  border-radius: 9px;
-  font-size: 12px;
+  min-height: 37px;
+  padding: 0 12px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 520;
   white-space: nowrap;
 }
 .editor-onboarding .editor-onboarding-skip { color: var(--ob-muted); padding-inline: 7px; }
-.editor-onboarding .editor-onboarding-back { border-color: var(--ob-stroke); }
+.editor-onboarding .editor-onboarding-back:enabled { background: var(--ob-stage); }
+.editor-onboarding .editor-onboarding-back:enabled:hover { background: var(--ob-hover); }
 .editor-onboarding .editor-onboarding-next {
   display: inline-flex;
   align-items: center;
@@ -185,25 +224,43 @@ body[data-background-tone="dark"] :is(.editor-onboarding, .editor-practice) {
   gap: 8px;
   color: var(--ob-on-primary);
   background: var(--ob-primary);
-  font-weight: 650;
+  padding-inline: 14px;
+  font-weight: 590;
 }
 .editor-onboarding .editor-onboarding-next:hover { background: color-mix(in srgb, var(--ob-primary) 85%, var(--ob-paper)); }
-.editor-onboarding-next i { font-style: normal; }
-.editor-onboarding-progress { display: flex; justify-content: center; gap: 3px; }
+.editor-onboarding-next:is(:hover, :focus-visible) svg { transform: translateX(2px); }
+.editor-onboarding-progress {
+  --ob-page-width: 25px;
+  --ob-page-gap: 3px;
+  position: relative;
+  display: flex;
+  justify-self: center;
+  width: max-content;
+  gap: var(--ob-page-gap);
+}
+.editor-onboarding-progress::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: var(--ob-page-width);
+  border-radius: 999px;
+  background: var(--ob-hover);
+  transform: translateX(calc((var(--ob-page-width) + var(--ob-page-gap)) * var(--ob-page-index, 0)));
+  transition: transform 250ms var(--ob-ease);
+}
 .editor-onboarding-progress button {
-  width: 25px;
+  position: relative;
+  width: var(--ob-page-width);
   height: 26px;
   padding: 0;
-  border-radius: 6px;
+  border-radius: 999px;
   color: var(--ob-muted);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
 }
 .editor-onboarding-progress button[aria-current="step"] {
-  border-color: var(--ob-stroke);
-  background: var(--ob-hover);
   color: var(--ob-ink);
-  font-weight: 700;
+  font-weight: 625;
 }
 .editor-onboarding-actions { display: flex; align-items: center; gap: 7px; }
 .editor-onboarding-actions > span { display: none; color: var(--ob-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
@@ -213,7 +270,7 @@ body[data-background-tone="dark"] :is(.editor-onboarding, .editor-practice) {
 .ob-ui, .ob-card, .ob-chip, .ob-key, .ob-tab-active {
   fill: var(--ob-ui);
   stroke: var(--ob-stroke);
-  stroke-width: 1;
+  stroke-width: .8;
 }
 .ob-card { fill: var(--ob-card); }
 .ob-card[data-selected="true"], .ob-key[data-selected="true"] { stroke: var(--ob-edge); stroke-width: 2.2; }
@@ -228,10 +285,10 @@ body[data-background-tone="dark"] :is(.editor-onboarding, .editor-practice) {
 .ob-tab-active { fill: var(--ob-primary); stroke: var(--ob-primary); }
 .ob-tab-active + text { fill: var(--ob-on-primary); }
 .ob-key { fill: var(--ob-hover); }
-.ob-label, .ob-small, .ob-reader-title { fill: var(--ob-ink); font-weight: 625; }
+.ob-label, .ob-small, .ob-reader-title { fill: var(--ob-ink); font-weight: 555; }
 .ob-label { font-size: 15px; }
 .ob-small { font-size: 12px; }
-.ob-reader-title { font-size: 22px; }
+.ob-reader-title { font-size: 22px; font-weight: 600; }
 .ob-centered { text-anchor: middle; }
 .ob-soft { fill: var(--ob-muted); font-weight: 500; }
 .ob-text-line { fill: var(--ob-stroke); }
@@ -371,7 +428,6 @@ body[data-background-tone="dark"] :is(.editor-onboarding, .editor-practice) {
   .editor-onboarding-body { grid-template-columns: minmax(0, 1fr); align-content: start; gap: 14px; padding: 3px 15px 16px; }
   .editor-onboarding-stage { width: min(100%, 545px); justify-self: center; }
   .editor-onboarding-description, .editor-onboarding-note { margin-top: 10px; }
-  .editor-onboarding-note { padding-top: 9px; }
   .editor-onboarding-foot { display: grid; grid-template-columns: 1fr auto; padding: 8px 15px; gap: 5px 8px; }
   .editor-onboarding-progress { grid-column: 1 / -1; grid-row: 1; }
   .editor-onboarding-skip { justify-self: start; }
@@ -379,8 +435,7 @@ body[data-background-tone="dark"] :is(.editor-onboarding, .editor-practice) {
   .editor-onboarding-actions > span { display: inline; }
 }
 @media (max-width: 410px) {
-  .editor-onboarding-progress { gap: 1px; }
-  .editor-onboarding-progress button { width: 22px; }
+  .editor-onboarding-progress { --ob-page-gap: 1px; --ob-page-width: 22px; }
   .editor-onboarding-foot { padding-inline: 9px; }
   .editor-language-choices { grid-template-columns: 1fr; margin-inline: 16px; }
   .editor-language-choices button { min-height: 74px; }
@@ -390,7 +445,13 @@ body[data-background-tone="dark"] :is(.editor-onboarding, .editor-practice) {
   .editor-onboarding-foot { min-height: 50px; padding-block: 5px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .editor-onboarding, .editor-onboarding button, .editor-practice, .editor-practice-target { transition: none; }
+  .editor-onboarding, .editor-onboarding.open, .editor-onboarding.open .editor-onboarding-panel,
+  .editor-onboarding-panel, .editor-onboarding button, .editor-onboarding-close::before,
+  .editor-onboarding-close::after, .editor-onboarding-progress::before,
+  .editor-onboarding :is(.editor-onboarding-replay, .editor-onboarding-next) svg,
+  .editor-practice, .editor-practice-target { transition: none; }
+  .editor-onboarding button:where(:active),
+  .editor-onboarding :is(.editor-onboarding-next, .editor-onboarding-replay):is(:hover, :focus-visible) svg { transform: none; }
   .editor-practice-target::after, .editor-mode-switch.onboarding-attention, .help-fab.onboarding-attention { animation: none; }
   .editor-mode-switch.onboarding-attention, .help-fab.onboarding-attention { outline: 2px solid currentColor; outline-offset: 2px; }
 }
