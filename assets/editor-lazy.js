@@ -132,9 +132,25 @@
     graphToggle.addEventListener('click', openGraphWhenReady, true);
   }
 
+  function loadOnboarding() {
+    return Promise.all([loadStyle('editor-onboarding.css'), loadScript('editor-onboarding-scenes.js')])
+      .then(() => loadScript('editor-onboarding.js'));
+  }
+
+  const replayGuide = document.querySelector('[data-role="onboarding-reset"]');
+  replayGuide?.addEventListener('click', (event) => {
+    event.preventDefault();
+    if (replayGuide.getAttribute('aria-busy') === 'true') return;
+    replayGuide.setAttribute('aria-busy', 'true');
+    loadOnboarding()
+      .then(() => window.RelatumEditorOnboarding.open({ page: 0, trigger: replayGuide }))
+      .catch((error) => console.warn('[编辑器] 新手引导加载失败', error))
+      .finally(() => replayGuide.removeAttribute('aria-busy'));
+  });
+
   document.addEventListener('editor:ready', () => {
     // 新手引导与说明框只影响首屏之后的辅助交互；样式和脚本一起延后，避免占用画布揭幕前的解析时间。
-    loadStyle('editor-onboarding.css').then(() => loadScript('editor-onboarding.js'))
+    loadOnboarding()
       .catch((error) => console.warn('[编辑器] 新手引导加载失败', error));
     scheduleIdle(() => {
       // 首次交互仍可抢先触发同一 Promise；若用户暂未操作，则在揭幕后空闲补齐，

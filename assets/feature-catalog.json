@@ -105,6 +105,7 @@
         "richtext.js",
         "markdown-table.js",
         "editor-onboarding.js",
+        "editor-onboarding-scenes.js",
         "editor-onboarding.css",
         "table-editor.js"
       ],

@@ -18,7 +18,7 @@ const app = read('app.py');
 assert(html.includes('<script src="editor-lazy.js" defer></script>'));
 assert(html.indexOf('<script src="canvas.js" defer></script>') < html.indexOf('</head>'), 'critical scripts must be discovered from head');
 assert(html.includes('window.__relatumOpeningRequests'));
-['graph-gl.js', 'graph-engine.js', 'graph-view.js', 'editor-onboarding.js', 'ai.js', 'tooltip.js']
+['graph-gl.js', 'graph-engine.js', 'graph-view.js', 'editor-onboarding.js', 'editor-onboarding-scenes.js', 'ai.js', 'tooltip.js']
   .forEach((source) => assert(!html.includes('<script src="' + source + '" defer></script>'), source + ' must stay off the critical path'));
 assert(!html.includes('<link rel="stylesheet" href="editor-onboarding.css">'));
 
@@ -28,6 +28,7 @@ assert(lazy.includes('ensureAIRuntime().catch'));
 assert(lazy.includes('ensureGraphRuntime().catch'));
 assert(lazy.includes('}, 3200);'), 'AI and graph runtimes should warm only after the editor enters an idle period');
 assert(lazy.includes("loadStyle('editor-onboarding.css')"));
+assert(lazy.includes("loadScript('editor-onboarding-scenes.js')"));
 assert(lazy.includes("loadScript('tooltip.js')"));
 assert(fontLoader.includes('window.RelatumFontLoader'));
 assert(fontLoader.includes("document.fonts.load('16px \"KoseFont\"')"));

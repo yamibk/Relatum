@@ -29423,14 +29423,20 @@ html.dark-semantic-ui body.editor-page[data-background-tone="dark"] #editor-sett
 }
 
 .shortcuts-card {
+  --text: #1b1b1b;
+  --text-secondary: #555;
+  --text-tertiary: #656565;
+  --border: #dedede;
+  --border-strong: #bfbfbf;
+  --surface: #f3f3f3;
+  --bg: #fafafa;
   width: min(1080px, 100%);
   max-height: min(88vh, 100%);
   overflow: auto;
   scrollbar-width: none;
   -ms-overflow-style: none;
-  background: rgba(255, 255, 255, 0.86);
-  backdrop-filter: blur(28px) saturate(1.5);
-  -webkit-backdrop-filter: blur(28px) saturate(1.5);
+  color: var(--text);
+  background: var(--bg);
   border: 1px solid rgba(255, 255, 255, 0.6);
   border-radius: 20px;
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.6);
@@ -29441,6 +29447,22 @@ html.dark-semantic-ui body.editor-page[data-background-tone="dark"] #editor-sett
   display: none;
   width: 0;
   height: 0;
+}
+
+.editor-page[data-background-tone="dark"] .shortcuts-overlay {
+  background: rgba(0, 0, 0, 0.52);
+}
+
+.editor-page[data-background-tone="dark"] .shortcuts-card {
+  --text: #f3f3f3;
+  --text-secondary: #bdbdbd;
+  --text-tertiary: #a2a2a2;
+  --border: #3d3d3d;
+  --border-strong: #575757;
+  --surface: #2d2d2d;
+  --bg: #202020;
+  border-color: var(--border);
+  box-shadow: 0 24px 70px rgba(0, 0, 0, .44);
 }
 
 .shortcuts-head {
@@ -29474,7 +29496,7 @@ html.dark-semantic-ui body.editor-page[data-background-tone="dark"] #editor-sett
 
 .shortcuts-close:hover {
   color: var(--text);
-  background: rgba(0, 0, 0, 0.04);
+  background: var(--surface);
 }
 
 .shortcuts-starter {
@@ -29484,7 +29506,7 @@ html.dark-semantic-ui body.editor-page[data-background-tone="dark"] #editor-sett
   padding: 13px 15px;
   border: 1px solid var(--border);
   border-radius: 14px;
-  background: rgba(251, 251, 250, 0.82);
+  background: var(--surface);
 }
 
 .shortcuts-starter-copy {
@@ -29519,7 +29541,7 @@ html.dark-semantic-ui body.editor-page[data-background-tone="dark"] #editor-sett
   padding: 3px 7px;
   border: 1px solid var(--border);
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.72);
+  background: var(--bg);
 }
 
 .shortcuts-starter-grid span {
@@ -29581,72 +29603,42 @@ html.dark-semantic-ui body.editor-page[data-background-tone="dark"] #editor-sett
 .shortcuts-replay-hints {
   appearance: none;
   -webkit-appearance: none;
-  position: relative;
   width: 100%;
-  min-height: 58px;
+  min-height: 48px;
   display: flex;
   align-items: center;
   gap: 12px;
   margin: -2px 0 14px;
-  padding: 9px 13px 9px 10px;
-  overflow: hidden;
-  border: 1px solid rgba(36, 67, 49, 0.72);
-  border-radius: 15px;
-  color: #f8f6ef;
-  background:
-    radial-gradient(circle at 88% 10%, rgba(211, 233, 219, 0.17), transparent 28%),
-    linear-gradient(135deg, #3d6049, #294635);
-  box-shadow:
-    0 11px 25px rgba(37, 68, 50, 0.19),
-    inset 0 1px 0 rgba(255, 255, 255, 0.15);
+  padding: 6px 13px 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  color: var(--text);
+  background: var(--surface);
   font: inherit;
   text-align: left;
   cursor: pointer;
-  transition:
-    transform 180ms cubic-bezier(.16, 1, .3, 1),
-    box-shadow 180ms ease,
-    border-color 180ms ease;
-}
-
-.shortcuts-replay-hints::after {
-  content: "";
-  position: absolute;
-  left: -34%;
-  top: -90%;
-  width: 34%;
-  height: 280%;
-  background: linear-gradient(90deg, transparent, rgba(255,255,255,.13), transparent);
-  transform: rotate(17deg);
-  transition: left 520ms cubic-bezier(.16, 1, .3, 1);
-  pointer-events: none;
+  transition: background-color 110ms ease, border-color 110ms ease;
 }
 
 .shortcuts-replay-icon {
-  position: relative;
-  z-index: 1;
-  width: 36px;
-  height: 36px;
-  flex: 0 0 36px;
+  width: 32px;
+  height: 32px;
+  flex: 0 0 32px;
   display: grid;
   place-items: center;
-  border: 1px solid rgba(255,255,255,.18);
-  border-radius: 11px;
-  background: rgba(255,255,255,.1);
-  box-shadow: inset 0 1px rgba(255,255,255,.1);
-  font-size: 19px;
-  transition: transform 320ms cubic-bezier(.16, 1, .3, 1);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--border);
+  font-size: 17px;
 }
 
 .shortcuts-replay-copy {
-  position: relative;
-  z-index: 1;
   min-width: 0;
   display: grid;
   gap: 3px;
 }
 
 .shortcuts-replay-copy strong {
-  color: #fffdf7;
   font-size: 13px;
   line-height: 1.2;
   font-weight: 700;
@@ -29654,47 +29646,27 @@ html.dark-semantic-ui body.editor-page[data-background-tone="dark"] #editor-sett
 }
 
 .shortcuts-replay-copy small {
-  color: rgba(239, 246, 241, .68);
-  font-size: 10px;
+  color: var(--text-secondary);
+  font-size: 11px;
   line-height: 1.25;
 }
 
 .shortcuts-replay-arrow {
-  position: relative;
-  z-index: 1;
   margin-left: auto;
   padding: 0 5px;
-  color: rgba(255,255,255,.88);
+  color: var(--text-secondary);
   font-size: 17px;
-  transition: transform 180ms cubic-bezier(.16, 1, .3, 1);
 }
 
 .shortcuts-replay-hints:hover,
-.shortcuts-replay-hints:focus-visible {
-  border-color: rgba(43, 79, 58, .92);
-  box-shadow:
-    0 15px 31px rgba(37, 68, 50, .25),
-    inset 0 1px 0 rgba(255, 255, 255, .18);
-  transform: translateY(-1px);
-}
-
-.shortcuts-replay-hints:hover::after,
-.shortcuts-replay-hints:focus-visible::after {
-  left: 112%;
-}
-
-.shortcuts-replay-hints:hover .shortcuts-replay-icon,
-.shortcuts-replay-hints:focus-visible .shortcuts-replay-icon {
-  transform: rotate(26deg);
-}
-
-.shortcuts-replay-hints:hover .shortcuts-replay-arrow,
-.shortcuts-replay-hints:focus-visible .shortcuts-replay-arrow {
-  transform: translateX(3px);
-}
-
 .shortcuts-replay-hints:active {
-  transform: translateY(1px) scale(.992);
+  border-color: var(--border-strong);
+  background: var(--border);
+}
+
+.shortcuts-replay-hints:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
 }
 
 .shortcuts-group dl > div {
@@ -29788,8 +29760,7 @@ kbd {
 
 /* 当前画布图谱：大幅半透明浮窗，内部复用博客图谱的轻量力导向交互。 */
 html.dark-semantic-ui {
-  .editor-page[data-background-tone="dark"] .formula-panel,
-  .editor-page[data-background-tone="dark"] .shortcuts-card {
+  .editor-page[data-background-tone="dark"] .formula-panel {
     --text: #edf4f1;
     --text-secondary: rgba(226, 237, 232, 0.76);
     --text-tertiary: rgba(214, 228, 221, 0.5);
@@ -29827,14 +29798,12 @@ html.dark-semantic-ui {
     padding-top: 9px;
   }
 
-  .editor-page[data-background-tone="dark"] .formula-panel-close:hover,
-  .editor-page[data-background-tone="dark"] .shortcuts-close:hover {
+  .editor-page[data-background-tone="dark"] .formula-panel-close:hover {
     color: #fff;
     background: rgba(225, 240, 234, 0.1);
   }
 
-  .editor-page[data-background-tone="dark"] .formula-panel-hint kbd,
-  .editor-page[data-background-tone="dark"] .shortcuts-card kbd {
+  .editor-page[data-background-tone="dark"] .formula-panel-hint kbd {
     color: rgba(240, 247, 244, 0.9);
     border-color: rgba(222, 239, 232, 0.14);
     background: rgba(225, 240, 234, 0.075);
@@ -29868,36 +29837,6 @@ html.dark-semantic-ui {
     box-shadow: 0 14px 36px rgba(0, 0, 0, 0.34);
     backdrop-filter: blur(16px);
     -webkit-backdrop-filter: blur(16px);
-  }
-
-  .editor-page[data-background-tone="dark"] .shortcuts-overlay {
-    background: rgba(2, 8, 10, 0.34);
-    backdrop-filter: blur(7px) saturate(0.92);
-    -webkit-backdrop-filter: blur(7px) saturate(0.92);
-  }
-
-  .editor-page[data-background-tone="dark"] .shortcuts-card {
-    background:
-      radial-gradient(circle at 78% 0%, rgba(110, 167, 147, 0.12), transparent 32%),
-      linear-gradient(145deg, rgba(38, 50, 49, 0.9), rgba(14, 20, 22, 0.87));
-  }
-
-  .editor-page[data-background-tone="dark"] .shortcuts-starter {
-    border-color: rgba(218, 237, 229, 0.1);
-    background:
-      linear-gradient(135deg, rgba(221, 238, 230, 0.09), rgba(171, 205, 192, 0.04));
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
-  }
-
-  .editor-page[data-background-tone="dark"] .shortcuts-starter-grid > div {
-    border-color: rgba(218, 237, 229, 0.1);
-    background: rgba(225, 240, 234, 0.055);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
-  }
-
-  .editor-page[data-background-tone="dark"] .shortcuts-group dl > div,
-  .editor-page[data-background-tone="dark"] .shortcuts-foot {
-    border-color: rgba(217, 235, 228, 0.08);
   }
 
   .editor-page[data-background-tone="dark"] .formula-grid {
