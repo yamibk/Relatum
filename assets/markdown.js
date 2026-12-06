@@ -1258,7 +1258,7 @@
     return out;
   }
 
-  function protectCode(src, noteBlocks) {
+  function protectCode(src, { noteBlocks, noteBlockPosition, noteParagraphEnd }) {
     const codes = [];
     const lines = normalizeSource(src).split('\n');
     const output = [];
@@ -1269,6 +1269,22 @@
         if (noteBlocks && /^(?: {4}|\t)/.test(quote.text)) {
           let close = i + 1;
           while (close < lines.length && quoteLine(lines[close]).depth >= quote.depth && /^(?: {4}|\t)/.test(stripQuote(lines[close], quote.depth))) close++;
+          // An image may continue an open paragraph despite its indentation.
+          // Use the original paragraph boundary so a following code block stays literal.
+          const paragraphEnd = noteBlockPosition && noteParagraphEnd?.(noteBlockPosition(i, false));
+          if (paragraphEnd) {
+            let paragraphClose = close;
+            while (paragraphClose > i && noteBlockPosition(paragraphClose - 1, false) >= paragraphEnd) paragraphClose--;
+            const continuation = lines.slice(i, paragraphClose);
+            if (continuation.some(line => {
+              const text = stripQuote(line, quote.depth);
+              return /^[ \t]+!\[/.test(text) && parseImageBlock(text);
+            })) {
+              for (const line of continuation) output.push(line);
+              i = paragraphClose - 1;
+              continue;
+            }
+          }
           codes.push({ lang: '', code: lines.slice(i, close).map(line => stripQuote(line, quote.depth).replace(/^(?: {4}|\t)/, '')).join('\n'), sourceLine: i, sourceEndLine: close });
           output.push(quote.prefix + '\x00CODE' + (codes.length - 1) + '\x00');
           for (let pad = i + 1; pad < close; pad++) output.push(quote.prefix);
@@ -2173,7 +2189,7 @@
     if (opts.mermaid === false) features.mermaid = false;
     try {
       const mediaGuard = protectMediaBlocks(body, opts);
-      const codeGuard = protectCode(mediaGuard.protected, opts.noteBlocks);
+      const codeGuard = protectCode(mediaGuard.protected, opts);
       if (mediaGuard.blocks.length) features.mermaid = opts.mermaid !== false && scanFeatures(mediaGuard.protected).mermaid;
       const inlineCodeGuard = protectInlineCode(codeGuard.protected);
       const imageGuard = protectLocalImages(inlineCodeGuard.protected, opts.localImages === true);

@@ -21,6 +21,16 @@ const source = [
   '| Repeated heading | Description |', '| --- | --- |',
   ...Array.from({ length: 66 }, (_, i) => `| Table row ${i} | ${'wide-word'.repeat(8)} |`),
   '', '## 屏外内容', '', '![Local image](研究笔记.assets/local.png)', '',
+  '![First diagram|557](研究笔记.assets/local.png)',
+  '\t![Tabbed diagram|553](研究笔记.assets/local.png)',
+  '    ![[研究笔记.assets/local.png|Spaced diagram|540]]', '',
+  'Figure caption', '\t![Diagram after caption|510](研究笔记.assets/local.png)', '',
+  'Another figure caption', '\tCaption continuation',
+  '    ![Diagram after continuation|480](研究笔记.assets/local.png)', '',
+  '> Quoted caption', '>     ![Quoted diagram|420](研究笔记.assets/local.png)', '',
+  '    ![Indented code example](研究笔记.assets/local.png)', '',
+  '### Code samples', '\t![Code immediately after heading](研究笔记.assets/local.png)', '',
+  fence + 'markdown', '![Fenced code example](研究笔记.assets/local.png)', fence, '',
   '![Missing image](研究笔记.assets/missing.png)', '', '![Remote image](https://example.com/image.png)', '',
   '![Shared.canvas|640x360](canvases/Shared.canvas)', '',
   fence + 'database records', fence, '',
@@ -91,6 +101,13 @@ async function verifyPrintFrame(frame) {
       mathFallback: article.querySelector('.md-math-block pre')?.textContent,
       diagramFallback: article.querySelector('.note-mermaid-error pre')?.textContent,
       image: article.querySelector('img[alt="Local image"]')?.naturalWidth,
+      diagrams: ['First diagram', 'Tabbed diagram', 'Spaced diagram', 'Diagram after caption',
+        'Diagram after continuation', 'Quoted diagram'].map(alt => {
+        const image = article.querySelector(`img[alt="${alt}"]`);
+        return [image?.naturalWidth, image?.parentElement.style.width];
+      }),
+      quotedDiagram: !!article.querySelector('blockquote img[alt="Quoted diagram"]'),
+      codeExamples: [...article.querySelectorAll('pre.md-code')].map(code => code.textContent),
       missing: article.querySelector('img[alt="Missing image"]')?.parentElement.classList.contains('is-failed'),
       remote: article.querySelector('img[alt="Remote image"]')?.hasAttribute('src'),
       tall: article.querySelector('img[alt="Tall"]')?.getBoundingClientRect().height,
@@ -123,6 +140,11 @@ async function verifyPrintFrame(frame) {
   }
   assert.match(contents.svg, /MermaidEnd/);
   assert(contents.math && contents.image && contents.missing && !contents.remote);
+  assert.deepEqual(contents.diagrams, [557, 553, 540, 510, 480, 420].map(width => [1, `min(100%, ${width}px)`]));
+  assert(contents.quotedDiagram);
+  assert(contents.codeExamples.includes('![Indented code example](研究笔记.assets/local.png)'));
+  assert(contents.codeExamples.includes('![Code immediately after heading](研究笔记.assets/local.png)'));
+  assert(contents.codeExamples.includes('![Fenced code example](研究笔记.assets/local.png)'));
   assert.match(contents.mathFallback, /notARealMathCommand/);
   assert.match(contents.diagramFallback, /A\[/);
   assert(contents.tall > 900 && contents.tall < 955, contents.tall);

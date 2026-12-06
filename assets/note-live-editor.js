@@ -3562,7 +3562,7 @@
     const hasHtmlCandidate = (printing || safeOptions.htmlEmbed) && htmlEmbedOpener.test(original);
     const hasPdfCandidate = (printing || safeOptions.pdfEmbed) && pdfEmbedOpener.test(original);
     // Headings need original offsets; Callout ranges follow the rendered source.
-    const initialTree = hasDatabaseCandidate || hasHtmlCandidate || hasPdfCandidate || hasCallouts && !canvasRefs.length ? headingParser().parse(original) : null;
+    const initialTree = headingParser().parse(original);
     const databasePositions = hasDatabaseCandidate ? databaseBlockPositions(original, initialTree) : null;
     const htmlPositions = hasHtmlCandidate ? referenceBlockPositions(original, initialTree, htmlEmbedOpener) : null;
     const pdfPositions = hasPdfCandidate ? referenceBlockPositions(renderedSource, canvasRefs.length ? null : initialTree, pdfEmbedOpener) : null;
@@ -3592,6 +3592,11 @@
     const readingSyntax = window.MarkdownMini.noteSyntax.scan(renderedSource);
     const noteCallouts = hasCallouts ? readingCallouts(renderedSource, canvasRefs.length ? null : initialTree) : [];
     const result = safeIsolatedResult(renderedSource, { noteHeadings, noteCallouts, noteSourcePosition, noteSourceMap: true, noteContext: readingSyntax, noteSections: references,
+      noteParagraphEnd(position) {
+        let node = initialTree.resolve(position, 1);
+        while (node && node.name !== 'Paragraph') node = node.parent;
+        return node?.to;
+      },
       noteTableDataCells: !printing,
       deferCodeHighlight: printing ? null : readingCodeParser,
       renderFence(block) {
