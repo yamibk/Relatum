@@ -294,7 +294,8 @@ async function waitFor(check, description = 'the test host') {
       const rect = content.getBoundingClientRect();
       const shell = content.closest('.canvas-reader-surface').getBoundingClientRect();
       const style = getComputedStyle(content);
-      return { left: rect.left - shell.left, width: rect.width, top: rect.top + parseFloat(style.paddingTop) - shell.top,
+      return { left: rect.left - shell.left, width: rect.width, shellWidth: shell.width,
+        top: rect.top + parseFloat(style.paddingTop) - shell.top,
         size: parseFloat(style.fontSize) };
     });
     const screenshot = process.env.RELATUM_ARTIFACT_DIR && !native
@@ -304,6 +305,10 @@ async function waitFor(check, description = 'the test host') {
     await overlay.evaluate(async el => { await Promise.all(el.getAnimations({ subtree: true }).map(animation => animation.finished.catch(() => {}))); });
     const initial = await geometry();
     assert(initial.left >= 24 && initial.top >= 28 && initial.width <= 761 && initial.size > 17, JSON.stringify(initial));
+    if (initial.shellWidth >= 1100) {
+      assert((initial.shellWidth - initial.width) / 2 - initial.left >= 40, 'the reading column leaves extra room for the outline');
+    }
+    assert.equal(await page.evaluate(() => !!window.RelatumNoteOutline), false, 'opening Markdown keeps the outline module lazy');
     const cardSpace = await overlay.evaluate(el => {
       const card = el.querySelector('.canvas-reader-card');
       return el.clientHeight - card.offsetHeight;
@@ -362,7 +367,9 @@ async function waitFor(check, description = 'the test host') {
     const beforeOutline = await geometry();
     await overlay.getByRole('button', { name: /^(Outline|大纲)$/ }).click();
     assert.deepEqual(await geometry(), beforeOutline);
-    assert.equal(await overlay.locator('.canvas-reader-sidebar').evaluate(el => getComputedStyle(el).position), 'absolute');
+    const outlinePanel = overlay.locator('.canvas-reader-sidebar');
+    assert.equal(await outlinePanel.evaluate(el => getComputedStyle(el).position), 'absolute');
+    if (beforeOutline.shellWidth > 600) assert.equal(await outlinePanel.evaluate(el => el.offsetWidth), 284);
     await overlay.locator('.canvas-reader-outline').getByText('Heading 200', { exact: true }).click();
     await screenshot('canvas-reader-outline.png');
     await overlay.getByRole('button', { name: /^(Source|源码)$/ }).click();

@@ -53,9 +53,12 @@
       await Promise.all([
         this.loadCodeMirror().then(() => loadScriptsInOrder(['note-table-editor.js',
           'note-media-frame.js', 'note-media.js', 'note-shortcuts.js', 'note-cards.js',
-          'note-live-editor.js', 'note-outline.js'])),
+          'note-live-editor.js'])),
         loadStyle('note-cards.css'), loadStyle('note-media.css'),
       ]);
+    },
+    loadCanvasOutline() {
+      return loadScript('note-outline.js');
     },
     async loadCanvasReader() {
       await loadStyle('canvas-reader.css');

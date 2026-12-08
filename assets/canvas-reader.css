@@ -176,7 +176,14 @@ body.editor-page[data-background-tone="dark"].dark-semantic-ui .canvas-reader-ov
   color: var(--reader-muted);
   font: 13px/1.45 var(--font-ui, system-ui, sans-serif);
 }
-.canvas-reader-content { position: relative; display: flex; flex: 1; min-height: 0; }
+.canvas-reader-content {
+  --reader-column-width: 760px;
+  --reader-outline-extra: 44px;
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
 .canvas-reader-surface { display: flex; position: relative; flex: 1; min-height: 0; min-width: 0; }
 .canvas-reader-surface > .note-live-editor-host {
   --note-font-scale: var(--canvas-reader-font-scale, 1.1);
@@ -202,9 +209,9 @@ body.editor-page[data-background-tone="dark"].dark-semantic-ui .canvas-reader-su
 }
 .canvas-reader-surface > .note-live-editor-host > .cm-editor > .cm-scroller > .cm-content {
   flex: 0 0 auto;
-  width: min(760px, calc(100% - 2 * var(--reader-gutter)));
+  width: min(var(--reader-column-width), calc(100% - 2 * var(--reader-gutter)));
   max-width: none;
-  margin-inline: auto;
+  margin-inline: max(var(--reader-gutter), calc((100% - var(--reader-column-width)) / 2 - var(--reader-outline-extra))) auto;
   padding-block: clamp(29px, 4.7vh, 56px) 110px;
 }
 .canvas-index-preview > .note-live-editor-host > .cm-editor > .cm-scroller > .cm-content {
@@ -295,7 +302,7 @@ body.editor-page[data-background-tone="dark"].dark-semantic-ui .canvas-reader-su
   inset-block: 0;
   inset-inline-end: 0;
   z-index: 4;
-  width: min(240px, calc(100% - 24px));
+  width: min(calc(240px + var(--reader-outline-extra)), calc(100% - 24px));
   box-sizing: border-box;
   padding: 12px;
   background: var(--reader-paper);
@@ -453,6 +460,7 @@ body.editor-page[data-background-tone="dark"].dark-semantic-ui .canvas-reader-su
   }
 }
 @container canvas-reader (max-width: 600px) {
+  .canvas-reader-content { --reader-outline-extra: 24px; }
   .canvas-reader-tools { gap: 5px 7px; }
   .canvas-reader-modes button { min-height: 28px; padding-inline: 8px; font-size: 12px; }
   .canvas-reader-tools .canvas-reader-tool-icon { width: 28px; height: 30px; }

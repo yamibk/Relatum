@@ -102,10 +102,12 @@ function annotationExtension(initial, formatting, onChange, onSelect) {
       const before = transaction.startState.field(field);
       if (before === transaction.state.field(field)) return [];
       return [restore.of(before)];
-    }), EditorView.updateListener.of(update => {
-      if (read(update.startState) !== read(update.state)) onChange();
-      if (update.selectionSet) onSelect();
-    })],
+    }), onChange || onSelect ? EditorView.updateListener.of(update => {
+      const annotationsChanged = read(update.startState) !== read(update.state);
+      // The shared editor delivers content changes once, after IME settles.
+      if (annotationsChanged && !update.docChanged) onChange?.();
+      if (annotationsChanged || update.docChanged || update.selectionSet) onSelect?.();
+    }) : []],
   };
 }
 
@@ -148,10 +150,10 @@ export function create({ getPath, viewport, readOnly, onClose, onOpen, onDirty, 
 
   const positions = new Map();
   const pdfPositions = new Map();
-  let active, focusBefore, pdf, pdfLoading, pdfDirty = false, lastDirty = false, closing;
+  let active, focusBefore, pdf, pdfLoading, pdfDirty = false, lastDirty = false, closing, pageHiding = false;
   let animations = [];
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
-  const visible = () => !document.hidden && document.documentElement.dataset.desktopMinimized !== '1';
+  const visible = () => !pageHiding && !document.hidden && document.documentElement.dataset.desktopMinimized !== '1';
 
   function animate(opening) {
     const opacity = opening ? 0 : getComputedStyle(overlay).opacity;
@@ -200,15 +202,24 @@ export function create({ getPath, viewport, readOnly, onClose, onOpen, onDirty, 
   }
 
   function refreshVisibility() {
-    if (!visible()) animations.forEach(animation => animation.finish());
-    if (active?.editor) active.editor.setExtensionsActive(visible());
-    if (visible()) pdf?.sync();
+    const foreground = visible();
+    if (!foreground) animations.forEach(animation => animation.finish());
+    if (active?.editor && !active.abort.signal.aborted && active.foreground !== foreground) {
+      active.foreground = foreground;
+      active.editor.setExtensionsActive(foreground);
+      active.syncOutline?.();
+    }
+    if (foreground) pdf?.sync();
     else pdf?.suspend();
   }
   document.addEventListener('visibilitychange', refreshVisibility);
   window.addEventListener('canvasdesktop:visibility', refreshVisibility);
-  window.addEventListener('pagehide', () => { pdf?.suspend(); void pdf?.flush({ keepalive: true }); });
-  window.addEventListener('pageshow', refreshVisibility);
+  window.addEventListener('pagehide', () => {
+    pageHiding = true;
+    refreshVisibility();
+    void pdf?.flush({ keepalive: true });
+  });
+  window.addEventListener('pageshow', () => { pageHiding = false; refreshVisibility(); });
   reducedMotion.addEventListener('change', () => {
     if (reducedMotion.matches) animations.forEach(animation => animation.finish());
   });
@@ -224,7 +235,9 @@ export function create({ getPath, viewport, readOnly, onClose, onOpen, onDirty, 
     if (map.size > 48) map.delete(map.keys().next().value);
   }
 
-  function mountEditor(host, target, data, { locked, preview = false, changed, selectionChanged } = {}) {
+  function mountEditor(host, target, data, {
+    locked, preview = false, documentChanged, annotationsChanged, selectionChanged,
+  } = {}) {
     const { Compartment, EditorState, EditorView } = window.RelatumCodeMirror;
     const readonly = new Compartment();
     const readFacets = value => [EditorState.readOnly.of(value), EditorView.editable.of(!value),
@@ -233,7 +246,7 @@ export function create({ getPath, viewport, readOnly, onClose, onOpen, onDirty, 
       && Number.isInteger(record.from) && Number.isInteger(record.to) && record.from >= 0
       && record.from < record.to && record.to <= data.content.length && kinds.includes(record.kind) && Object.hasOwn(colors, record.color));
     const formatting = (data.formatting || []).map(({ start, end, ...style }) => ({ ...style, from: start, to: end }));
-    const annotations = annotationExtension(initial, formatting, changed || (() => {}), selectionChanged || (() => {}));
+    const annotations = annotationExtension(initial, formatting, annotationsChanged, selectionChanged);
     const editor = window.RelatumNoteLiveEditor.create(host, {
       value: data.content, notePath: target.asset || target.id,
       extensions: [readonly.of(readFacets(locked)), annotations.extension],
@@ -241,7 +254,7 @@ export function create({ getPath, viewport, readOnly, onClose, onOpen, onDirty, 
       readOnlyCardsTasks: preview || readOnly,
       shortcutBindings: window.RelatumNoteShortcuts?.load(),
       imageUrl: (_path, source) => imageUrl(target, source),
-      onDocChanged: changed || (() => {}),
+      onDocChanged: documentChanged || (() => {}),
       onSaveRequest: () => onDirty?.(dirty(), true),
       onOpenExternal: source => openLink(target, source),
       onOpenLocalFile: source => openLink(target, source),
@@ -382,25 +395,26 @@ export function create({ getPath, viewport, readOnly, onClose, onOpen, onDirty, 
     const [data, , controls] = await Promise.all([
       target.asset ? request(markdownUrl(target), { signal: abort.signal }) : readNode(target),
       lazy.loadCanvasMarkdownReader(),
-      lazy.loadSettingsChoices(),
+      readOnly ? null : lazy.loadSettingsChoices(),
     ]);
     if (active !== session || abort.signal.aborted) return;
     const host = element('div', 'note-live-editor-host');
     surface.replaceChildren(host);
     session.data = data;
     session.mode = readOnly ? 'read' : 'live';
-    const changed = () => {
+    const queueSave = () => {
       if (active !== session || readOnly) return;
       session.dirty = true;
       session.generation++;
       signalDirty();
       clearTimeout(session.timer);
       session.timer = setTimeout(() => void saveMarkdown(session), 600);
-      session.outline?.documentChanged();
-      session.refreshTools?.();
     };
     Object.assign(session, mountEditor(host, target, data, {
-      locked: readOnly, changed, selectionChanged: () => session.refreshTools?.(),
+      locked: readOnly,
+      documentChanged: () => { queueSave(); session.outline?.documentChanged(); },
+      annotationsChanged: queueSave,
+      selectionChanged: () => session.refreshAnnotationTools?.(),
     }));
     session.editor.restoreViewport(positions.get(session.key));
     observeMarkdownWidth(session, host);
@@ -415,8 +429,16 @@ export function create({ getPath, viewport, readOnly, onClose, onOpen, onDirty, 
     let width = host.clientWidth;
     let anchor = editor.captureViewport();
     const scroller = editor.view.scrollDOM;
+    const measure = {
+      key: host,
+      read() {
+        if (!abort.signal.aborted && visible() && host.clientWidth === width) {
+          anchor = editor.captureViewport() || anchor;
+        }
+      },
+    };
     scroller.addEventListener('scroll', () => {
-      if (host.clientWidth === width) anchor = editor.captureViewport() || anchor;
+      editor.view.requestMeasure(measure);
     }, { passive: true, signal: abort.signal });
     const observer = new ResizeObserver(() => {
       const next = host.clientWidth;
@@ -441,7 +463,8 @@ export function create({ getPath, viewport, readOnly, onClose, onOpen, onDirty, 
       session.setLocked(mode === 'read');
       editor.setSourceMode(mode === 'source');
       editor.restoreViewport(anchor);
-      session.refreshTools();
+      refreshModes();
+      session.refreshAnnotationTools();
       placeModeSlider();
     })]);
     const outlineButton = button(copy('大纲', 'Outline'), () => setOutline(sidebar.inert), 'panel-left');
@@ -449,27 +472,44 @@ export function create({ getPath, viewport, readOnly, onClose, onOpen, onDirty, 
     outlineButton.setAttribute('aria-controls', sidebar.id);
     sidebar.inert = true;
     sidebar.hidden = false;
+    let outlineHost, outlineLoading;
+    const outlineVisible = () => active === session && !session.abort.signal.aborted && !sidebar.inert && visible();
+    function syncOutline() {
+      if (!outlineVisible()) { session.outline?.suspend(); return; }
+      if (session.outline) { session.outline.resume(); return; }
+      if (outlineLoading) return;
+      outlineHost.replaceChildren(element('p', 'note-outline-status', copy('正在载入…', 'Loading…')));
+      outlineLoading = lazy.loadCanvasOutline().then(() => {
+        if (!outlineVisible()) return;
+        session.outline = attachOutline(session, outlineHost);
+        session.outline.resume();
+      }).catch(() => {
+        if (!outlineVisible()) return;
+        const retry = button(copy('大纲暂时无法加载，点击重试', 'Outline unavailable. Click to retry'), syncOutline);
+        retry.className = 'note-outline-status';
+        outlineHost.replaceChildren(retry);
+      }).finally(() => { outlineLoading = null; });
+    }
     function setOutline(show) {
       if (!show && sidebar.inert) return false;
       sidebar.inert = !show;
       sidebar.classList.toggle('is-outline-open', show);
       outlineButton.setAttribute('aria-expanded', String(show));
       if (show) {
-        if (!session.outline) {
+        if (!outlineHost) {
           const head = element('header', 'canvas-reader-outline-head');
           head.append(element('h3', '', copy('大纲', 'Outline')),
             button(copy('收起大纲', 'Close outline'), () => setOutline(false), 'x'));
-          const list = element('nav', 'canvas-reader-outline note-outline');
-          sidebar.replaceChildren(head, list);
-          session.outline = attachOutline(session, list);
+          outlineHost = element('nav', 'canvas-reader-outline note-outline');
+          sidebar.replaceChildren(head, outlineHost);
         }
-        session.outline.resume();
       } else {
-        session.outline?.suspend();
         outlineButton.focus({ preventScroll: true });
       }
+      syncOutline();
       return true;
     }
+    session.syncOutline = syncOutline;
     session.closeOutline = () => setOutline(false);
     const palette = element('select', 'canvas-reader-palette');
     palette.setAttribute('aria-label', copy('批注颜色', 'Annotation color'));
@@ -581,15 +621,22 @@ export function create({ getPath, viewport, readOnly, onClose, onOpen, onDirty, 
       catch (error) { message(error.message); }
     }, 'external-link'));
     tools.hidden = false;
-    session.refreshTools = () => {
+    function refreshModes() {
       modeControls.forEach(([mode, control]) => {
         control.setAttribute('aria-pressed', String(session.mode === mode));
         control.disabled = readOnly && mode !== 'read';
       });
-      marks.forEach(control => { control.disabled = selection().empty || session.mode === 'source'; });
-      listButton.disabled = !annotations.read(view.state).length;
+    }
+    session.refreshAnnotationTools = () => {
+      const marksDisabled = selection().empty || session.mode === 'source';
+      for (const control of marks) {
+        if (control.disabled !== marksDisabled) control.disabled = marksDisabled;
+      }
+      const listDisabled = !annotations.read(view.state).length;
+      if (listButton.disabled !== listDisabled) listButton.disabled = listDisabled;
     };
-    session.refreshTools();
+    refreshModes();
+    session.refreshAnnotationTools();
     placeModeSlider();
     const modeResize = new ResizeObserver(placeModeSlider);
     modeResize.observe(modeGroup);
@@ -718,11 +765,11 @@ export function create({ getPath, viewport, readOnly, onClose, onOpen, onDirty, 
       if (!await flush()) return false;
       session.choices?.dispose();
       session.abort.abort();
+      session.outline?.suspend();
       clearTimeout(session.timer);
       if (session.editor) remember(positions, session.key, session.editor.captureViewport());
       card.inert = true;
       await animate(false);
-      session.outline?.suspend();
       session.editor?.destroy();
       session.code?.destroy();
       session.pdf?.dispose();
