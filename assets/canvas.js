@@ -2919,7 +2919,15 @@
       try { return normalizeCodeLanguage(localStorage.getItem('canvas:codeDefaultLanguage')); }
       catch (e) { return 'c'; }
     }
-    // 代码节点绕开 MarkdownMini.render 与 MathJax：整块内容始终等价于一个围栏代码块。
+    function forEachCodeToken(source, language, visit) {
+      const cm = global.RelatumCodeMirror;
+      const parser = cm?.relatumCodeParser(language);
+      if (parser) cm.highlightTree(parser.parse(source), cm.relatumCodeStyle, (from, to, style) => {
+        visit(from, to, style.split(' ')[0].replace('note-live-', 'canvas-'));
+      });
+    }
+
+    // 纯代码预览沿用笔记语法，着色之前即可用同一排版显示源码。
     function renderCodeNodeText(textEl, raw, language) {
       const source = raw || '';
       const lang = normalizeCodeLanguage(language);
@@ -2928,14 +2936,33 @@
       textEl.classList.remove('canvas-node-markdown', 'canvas-node-markdown-inline');
       textEl.dataset.source = source;
       textEl.dataset.codeLanguage = lang;
-      const md = global.MarkdownMini;
-      const escaped = md && typeof md.escapeHtml === 'function'
-        ? md.escapeHtml(source)
-        : source.replace(/[&<>"]/g, function (c) {
-          return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
+      const pre = document.createElement('pre');
+      pre.className = 'md-code code-node-pre';
+      pre.dataset.lang = lang;
+      const code = document.createElement('code');
+      code.textContent = source;
+      pre.append(code);
+      textEl.replaceChildren(pre);
+      const paint = () => {
+        if (pre.parentElement !== textEl) return;
+        const content = document.createDocumentFragment();
+        let offset = 0;
+        forEachCodeToken(source, lang, (from, to, name) => {
+          if (from > offset) content.append(source.slice(offset, from));
+          const token = document.createElement('span');
+          token.className = name;
+          token.textContent = source.slice(from, to);
+          content.append(token);
+          offset = to;
         });
-      const inner = md && typeof md.highlightCode === 'function' ? md.highlightCode(source, lang) : escaped;
-      textEl.innerHTML = '<pre class="md-code code-node-pre" data-lang="' + lang + '"><code>' + inner + '</code></pre>';
+        if (!offset) return;
+        if (offset < source.length) content.append(source.slice(offset));
+        code.replaceChildren(content);
+      };
+      if (global.RelatumCodeMirror) paint();
+      else void global.RelatumEditorLazy.loadCodeMirror().then(paint).catch(() => {
+        if (pre.parentElement === textEl) delete textEl.dataset.source;
+      });
     }
 
     // 让 MathJax 处理 textEl 里的 $...$；MathJax 没加载好就静默跳过
@@ -8991,6 +9018,8 @@
 
     function renderTextNodeMeta(el, node) {
       if (isIndexNode(node) || el.__indexEdgeToggle) syncIndexEdgeToggle(el, node);
+      if (isCodeNode(node)) el.dataset.codeLanguage = normalizeCodeLanguage(node.language);
+      else if (el.dataset.codeLanguage) delete el.dataset.codeLanguage;
       let meta = el.querySelector('.text-node-meta');
       let previewBody = el.querySelector('.preview-node-body');
       let codeLabel = el.querySelector('.code-node-language');
@@ -11092,6 +11121,13 @@
         refreshEditPanel();
       });
     }
+    function setCodeNodeBody(node, value) {
+      if (value) node.body = value;
+      else delete node.body;
+      delete node.bodyMarks;
+      delete node.textMarks;
+      node.text = codeTitleFromBody(value, node.language);
+    }
     function applyTextNodeBody(node, value, marks, syncLegacyPanel = true, preserveSource = false) {
       if (!node || !isBodyNode(node)) return;
       const before = Changes ? { ...node } : null;
@@ -11100,15 +11136,14 @@
         value = draft.text;
         marks = draft.marks;
       }
-      if (value) node.body = value;
-      else delete node.body;
-      if (isCodeNode(node)) delete node.bodyMarks;
-      else if (marks != null) storeRichMarks(node, 'body', marks);
       if (isCodeNode(node)) {
-        node.text = codeTitleFromBody(value, node.language);
-        delete node.textMarks;
+        setCodeNodeBody(node, value);
+      } else {
+        if (value) node.body = value;
+        else delete node.body;
+        if (marks != null) storeRichMarks(node, 'body', marks);
+        if (isStickyNode(node)) syncStickyTitleFromBody(node, value);
       }
-      else if (isStickyNode(node)) syncStickyTitleFromBody(node, value);
       const el = nodeMap.get(node.id);
       if (el) {
         renderTextNodeMeta(el, node);
@@ -19606,13 +19641,17 @@
       // Markdown 高光恢复可编辑的 ==，工具栏样式仍用结构化 DOM。
       // 代码节点仍是严格纯文本源码编辑器。
       if (isCodeNode(node)) {
-        text.textContent = editingOriginalText;
+        const scrollLeft = text.scrollLeft;
+        text.textContent = editingOriginalText.replace(/\r\n?/g, '\n');
         text.contentEditable = 'plaintext-only';
+        text.focus({ preventScroll: true });
+        text.scrollLeft = scrollLeft;
+        scheduleCodeEditHighlight(text, node);
       } else {
         setRichEditable(text, editingOriginalText, editingOriginalMarks);
         text.contentEditable = 'true';
+        text.focus();
       }
-      text.focus();
       if (caretPoint && placeEditableCaretFromPoint(text, caretPoint.x, caretPoint.y)) {
         if (!isCodeNode(node)) applyMarkHighlight(text);   // 代码节点不识别 Markdown 标记
         return;
@@ -19655,14 +19694,15 @@
       const sel = window.getSelection();
       sel.removeAllRanges();
       sel.addRange(range);
-      if (!isCodeNode(node)) applyMarkHighlight(textEl);   // 代码节点不识别 Markdown 标记
+      if (isCodeNode(node)) scheduleCodeEditHighlight(textEl, node);
+      else applyMarkHighlight(textEl);
       edgesIncidentTo(new Set([node.id])).forEach(updateEdgePath);
     }
 
     // 代码节点的 Tab / Shift+Tab：对当前行或选中多行增减两个空格，保留原始换行与缩进。
     function transformCodeIndent(text, start, end, outdent) {
       const effectiveEnd = end > start && text.charAt(end - 1) === '\n' ? end - 1 : end;
-      const first = text.lastIndexOf('\n', Math.max(0, start - 1)) + 1;
+      const first = start ? text.lastIndexOf('\n', start - 1) + 1 : 0;
       let last = text.indexOf('\n', effectiveEnd);
       if (last < 0) last = text.length;
       const changes = [];
@@ -19709,11 +19749,19 @@
       if (!sel || !sel.rangeCount) return;
       const range = sel.getRangeAt(0);
       if (!el.contains(range.startContainer) || !el.contains(range.endContainer)) return;
-      const start = ceCharOffset(el, range.startContainer, range.startOffset);
-      const end = ceCharOffset(el, range.endContainer, range.endOffset);
-      const res = transformCodeIndent(el.textContent || '', start, end, outdent);
-      el.textContent = res.text;
-      setNodeSelection(el, res.start, res.end);
+      const start = RichText?.editableOffset(el, range.startContainer, range.startOffset)
+        ?? ceCharOffset(el, range.startContainer, range.startOffset);
+      const end = RichText?.editableOffset(el, range.endContainer, range.endOffset)
+        ?? ceCharOffset(el, range.endContainer, range.endOffset);
+      const source = RichText?.editableSource(el).text ?? el.textContent ?? '';
+      const res = transformCodeIndent(source, start, end, outdent);
+      if (res.text === source) return;
+      const whole = document.createRange();
+      whole.selectNodeContents(el);
+      sel.removeAllRanges();
+      sel.addRange(whole);
+      if (!document.execCommand('insertText', false, res.text)) el.textContent = res.text;
+      setNodeSelection(el, res.start, res.end, RichText?.editableSource(el).segments);
       onEditingInput();
     }
 
@@ -19756,13 +19804,62 @@
       CSS.highlights.delete(HL_NAME);
     }
 
+    let codeHighlightFrame = 0;
+    const codeHighlightNames = new Set();
+    function clearCodeEditHighlight() {
+      if (codeHighlightFrame) cancelAnimationFrame(codeHighlightFrame);
+      codeHighlightFrame = 0;
+      for (const name of codeHighlightNames) CSS.highlights.delete(name);
+      codeHighlightNames.clear();
+    }
+    function scheduleCodeEditHighlight(textEl, node) {
+      if (!supportsHighlight || !RichText || !textEl || codeHighlightFrame) return;
+      const current = () => editingNodeId === node.id && textEl.isConnected && textEl.isContentEditable;
+      codeHighlightFrame = requestAnimationFrame(() => {
+        codeHighlightFrame = 0;
+        if (!current() || imeComposing) return;
+        if (!global.RelatumCodeMirror) {
+          void global.RelatumEditorLazy.loadCodeMirror().then(() => {
+            if (current()) scheduleCodeEditHighlight(textEl, node);
+          }).catch(() => {});
+          return;
+        }
+        const { text, segments } = RichText.editableSource(textEl);
+        const colors = new Map();
+        let first = 0;
+        forEachCodeToken(text, normalizeCodeLanguage(node.language), (from, to, name) => {
+          while (first < segments.length && segments[first].end <= from) first++;
+          for (let i = first; i < segments.length && segments[i].start < to; i++) {
+            const segment = segments[i];
+            const range = document.createRange();
+            range.setStart(segment.node, segment.domStart + Math.max(from, segment.start) - segment.start);
+            range.setEnd(segment.node, segment.domStart + Math.min(to, segment.end) - segment.start);
+            if (!colors.has(name)) colors.set(name, new Highlight());
+            colors.get(name).add(range);
+          }
+        });
+        clearCodeEditHighlight();
+        for (const [name, highlight] of colors) {
+          CSS.highlights.set(name, highlight);
+          codeHighlightNames.add(name);
+        }
+      });
+    }
+
+    function refreshEditingHighlight(el, node) {
+      if (!el || imeComposing) return;
+      const text = el.querySelector('.node-text');
+      if (isCodeNode(node)) scheduleCodeEditHighlight(text, node);
+      else applyMarkHighlight(text);
+    }
+
     // 编辑期间打字会改变节点尺寸；监听 input → 同步刷新所有相邻连线 + 标记高亮
     function onEditingInput() {
       if (editingNodeId === null) return;
       const el = nodeMap.get(editingNodeId);
       const node = findNode(editingNodeId);
       // 合成中（拼音未上屏）不刷高亮——避免在临时拼音上误标；compositionend 会补刷
-      if (el && !imeComposing && !isCodeNode(node)) applyMarkHighlight(el.querySelector('.node-text'));
+      refreshEditingHighlight(el, node);
       edgesIncidentTo(new Set([editingNodeId])).forEach(updateEdgePath);
     }
 
@@ -19775,7 +19872,7 @@
       imeComposing = false;
       const el = nodeMap.get(editingNodeId);
       const node = findNode(editingNodeId);
-      if (el && !isCodeNode(node)) applyMarkHighlight(el.querySelector('.node-text'));
+      refreshEditingHighlight(el, node);
       edgesIncidentTo(new Set([editingNodeId])).forEach(updateEdgePath);
     }
 
@@ -19792,13 +19889,15 @@
       // 先完整读取并规范化草稿，再切换编辑状态。读取阶段若意外失败，节点仍
       // 保持原编辑态与实时 DOM，不会落入“模型是旧值、界面是新值”的半提交状态。
       const draft = isCodeNode(node)
-        ? { text: textEl.textContent || '', marks: [] }
+        ? { text: RichText?.editableSource(textEl).text ?? textEl.textContent ?? '', marks: [] }
         : canonicalRichDraft(readRichEditable(textEl));
       const rawText = draft.text;
       // 代码保留首尾空白与缩进；普通标题多行仍只 trim 首尾。
       const leading = isCodeNode(node) ? 0 : (rawText.match(/^\s*/) || [''])[0].length;
       const trailing = isCodeNode(node) ? 0 : (rawText.match(/\s*$/) || [''])[0].length;
-      const newText = isCodeNode(node) ? rawText : rawText.slice(leading, Math.max(leading, rawText.length - trailing));
+      const newText = isCodeNode(node)
+        ? (rawText === oldText.replace(/\r\n?/g, '\n') ? oldText : rawText)
+        : rawText.slice(leading, Math.max(leading, rawText.length - trailing));
       const newMarks = isCodeNode(node) || !RichText ? []
         : RichText.slice(rawText, draft.marks, leading, rawText.length - trailing);
       const marksChanged = JSON.stringify(newMarks) !== JSON.stringify(oldMarks);
@@ -19810,6 +19909,8 @@
       scheduleTextDock();
 
       clearMarkHighlight();        // Y2：退出编辑清掉标记高亮
+      clearCodeEditHighlight();
+      imeComposing = false;
       hideSelToolbar();            // 退出编辑收起选中工具栏
       textEl.contentEditable = 'false';
       el.classList.remove('editing');
@@ -19817,11 +19918,10 @@
       delete textEl.dataset.source;
 
       if (isCodeNode(node)) {
-        if (newText) node.body = newText; else delete node.body;
-        delete node.bodyMarks;
-        node.text = codeTitleFromBody(newText, node.language);
-        delete node.textMarks;
+        const scrollLeft = textEl.scrollLeft;
+        setCodeNodeBody(node, newText);
         renderCodeNodeText(textEl, newText, node.language);
+        textEl.scrollLeft = scrollLeft;
         renderTextNodeMeta(el, node);
         edgesIncidentTo(new Set([id])).forEach(updateEdgePath);
         if (newText !== oldText || wasNew) {
@@ -19883,6 +19983,8 @@
       scheduleTextDock();
 
       clearMarkHighlight();        // Y2：退出编辑清掉标记高亮
+      clearCodeEditHighlight();
+      imeComposing = false;
       hideSelToolbar();            // 退出编辑收起选中工具栏
       if (wasNew) {
         // 新节点被 Esc 取消 → 同时回滚附带 edge
@@ -19898,8 +20000,11 @@
         // 恢复成原 Markdown / 代码的渲染结果
         delete textEl.dataset.source;
         const node = findNode(id);
-        if (isCodeNode(node)) renderCodeNodeText(textEl, oldText, node.language);
-        else renderNodeText(textEl, oldText, oldMarks);
+        if (isCodeNode(node)) {
+          const scrollLeft = textEl.scrollLeft;
+          renderCodeNodeText(textEl, oldText, node.language);
+          textEl.scrollLeft = scrollLeft;
+        } else renderNodeText(textEl, oldText, oldMarks);
         textEl.blur();
         edgesIncidentTo(new Set([id])).forEach(updateEdgePath);
       }
@@ -20835,7 +20940,7 @@
 
     function canvasReaderTarget(node) {
       if (isCodeNode(node)) return { id: node.id, kind: 'code', title: indexNodeTitle(node),
-        language: normalizeCodeLanguage(node.language), languageLabel: codeLanguageLabel(node.language) };
+        languageLabel: codeLanguageLabel(node.language) };
       return { id: node.id, kind: isPdfNode(node) ? 'pdf' : isMdNode(node) ? 'md' : 'node',
         asset: isAttachmentNode(node) ? node.assetPath : '', title: indexNodeTitle(node) };
     }
@@ -20872,6 +20977,7 @@
       if (canvasReader) return Promise.resolve(canvasReader);
       canvasReaderLoading ??= global.RelatumEditorLazy.loadCanvasReader().then(module => {
         canvasReader = module.create({ getPath: () => filePath, viewport, readOnly: readOnlyCanvas,
+          codeLanguages: CODE_LANGUAGES,
           readNode(target) {
             const node = findNode(target.id);
             const content = canvasReaderSource(node);
@@ -20894,18 +21000,23 @@
           readCode(target) {
             const node = findNode(target.id);
             if (!isCodeNode(node)) throw new Error(document.documentElement.lang === 'en' ? 'Code node unavailable' : '代码节点不可用');
-            return String(node.body || '');
+            return { content: String(node.body || ''), language: normalizeCodeLanguage(node.language) };
           },
-          writeCode(target, previous, source) {
+          writeCode(target, previous, next) {
             const node = findNode(target.id);
-            if (!isCodeNode(node) || String(node.body || '') !== previous ||
-                normalizeCodeLanguage(node.language) !== target.language) {
+            if (!isCodeNode(node) || String(node.body || '') !== previous.content ||
+                normalizeCodeLanguage(node.language) !== previous.language) {
               throw new Error(document.documentElement.lang === 'en' ? 'The code node changed. Your draft is still open.' : '代码节点已变化，草稿已保留。');
             }
-            applyTextNodeBody(node, source);
+            node.language = normalizeCodeLanguage(next.language);
+            setCodeNodeBody(node, next.content);
+            const el = nodeMap.get(node.id);
+            if (el) renderTextNodeMeta(el, node);
+            nodeSizeCache.delete(node.id);
+            edgesIncidentTo(new Set([node.id])).forEach(updateEdgePath);
             pushHistory({ nodes: new Set([node.id]) });
             notify();
-            return indexNodeTitle(node);
+            refreshEditPanel();
           },
           onDirty(dirty, save) {
             document.dispatchEvent(new CustomEvent('canvas:reader-dirty', { detail: dirty }));
@@ -21151,18 +21262,23 @@
       if (!te.contains(range.startContainer)) return 0;
       return ceCharOffset(te, range.startContainer, range.startOffset);
     }
-    function setNodeSelection(te, start, end) {
-      const segs = [];
-      const walker = document.createTreeWalker(te, NodeFilter.SHOW_TEXT, null);
-      let n, base = 0;
-      while ((n = walker.nextNode())) { segs.push({ node: n, s: base, e: base + n.nodeValue.length }); base += n.nodeValue.length; }
-      if (segs.length === 0) return;
+    function setNodeSelection(te, start, end, segments) {
+      if (!segments) {
+        segments = [];
+        const walker = document.createTreeWalker(te, NodeFilter.SHOW_TEXT, null);
+        let node, base = 0;
+        while ((node = walker.nextNode())) {
+          const next = base + node.nodeValue.length;
+          segments.push({ node, start: base, end: next, domStart: 0 });
+          base = next;
+        }
+      }
+      if (!segments.length) return;
       const r = document.createRange();
       let okS = false, okE = false;
-      for (let i = 0; i < segs.length; i++) {
-        const seg = segs[i];
-        if (!okS && start >= seg.s && start <= seg.e) { r.setStart(seg.node, start - seg.s); okS = true; }
-        if (okS && end >= seg.s && end <= seg.e) { r.setEnd(seg.node, end - seg.s); okE = true; break; }
+      for (const seg of segments) {
+        if (!okS && start >= seg.start && start <= seg.end) { r.setStart(seg.node, seg.domStart + start - seg.start); okS = true; }
+        if (okS && end >= seg.start && end <= seg.end) { r.setEnd(seg.node, seg.domStart + end - seg.start); okE = true; break; }
       }
       if (okS && okE) { const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(r); }
     }

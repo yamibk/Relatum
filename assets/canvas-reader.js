@@ -110,7 +110,7 @@ function annotationExtension(initial, formatting, onChange, onSelect) {
 }
 
 export function create({ getPath, viewport, readOnly, onClose, onOpen, onDirty, onAttachmentSaved,
-                         readNode, writeNode, readCode, writeCode, imageUrl, openLink, openExternal }) {
+                         readNode, writeNode, codeLanguages, readCode, writeCode, imageUrl, openLink, openExternal }) {
   const lazy = window.RelatumEditorLazy;
   const copy = (zh, en) => document.documentElement.lang === 'en' ? en : zh;
   const overlay = element('div', 'canvas-reader-overlay');
@@ -262,18 +262,15 @@ export function create({ getPath, viewport, readOnly, onClose, onOpen, onDirty, 
   }
 
   async function showCode(session) {
-    await lazy.loadCodeMirror();
+    const [, controls] = await Promise.all([lazy.loadCodeMirror(), readOnly ? null : lazy.loadSettingsChoices()]);
     if (active !== session || session.abort.signal.aborted) return;
     const { target } = session;
-    const { EditorState, EditorView, defaultKeymap, drawSelection, highlightActiveLine, history,
+    const { Compartment, EditorState, EditorView, defaultKeymap, drawSelection, highlightActiveLine, history,
       historyKeymap, indentWithTab, keymap, lineNumbers, relatumCodeHighlighting,
       relatumCodeLanguage } = window.RelatumCodeMirror;
     const host = element('div', 'canvas-reader-code');
-    const source = readCode(target);
-    const save = button(copy('保存', 'Save'), () => onDirty?.(dirty(), true));
-    save.className = 'canvas-reader-code-save';
-    tools.replaceChildren(save);
-    tools.hidden = readOnly;
+    const saved = readCode(target);
+    const syntax = new Compartment();
     surface.replaceChildren(host);
 
     let composing = false;
@@ -281,9 +278,9 @@ export function create({ getPath, viewport, readOnly, onClose, onOpen, onDirty, 
     const view = new EditorView({
       parent: host,
       state: EditorState.create({
-        doc: source,
+        doc: saved.content,
         extensions: [
-          relatumCodeLanguage(target.language) || [],
+          syntax.of(relatumCodeLanguage(saved.language) || []),
           relatumCodeHighlighting, lineNumbers(), drawSelection(),
           EditorState.tabSize.of(2),
           EditorView.contentAttributes.of({
@@ -307,21 +304,34 @@ export function create({ getPath, viewport, readOnly, onClose, onOpen, onDirty, 
       }),
     });
     const code = session.code = {
-      view, source, savedDoc: view.state.doc,
+      view, saved, savedDoc: view.state.doc, language: saved.language,
       inputPending: () => !!(composing || settleTimer || view.compositionStarted || view.composing),
       updateDraft,
       destroy() { clearTimeout(settleTimer); view.destroy(); },
     };
     function updateDraft() {
-      session.dirty = !view.state.doc.eq(code.savedDoc);
-      const pending = code.inputPending();
-      const returnToEditor = document.activeElement === save;
-      save.disabled = !session.dirty && !pending;
-      if (save.disabled && returnToEditor) view.focus();
+      session.dirty = code.language !== code.saved.language || !view.state.doc.eq(code.savedDoc);
       signalDirty();
-      if (save.disabled) message('');
+      if (!session.dirty && !code.inputPending()) message('');
     }
     const { signal } = session.abort;
+    if (controls) {
+      const select = element('select');
+      select.setAttribute('aria-label', copy('代码语言', 'Code language'));
+      for (const [value, label] of Object.entries(codeLanguages)) select.add(new Option(label, value));
+      select.value = code.language;
+      codeLanguage.replaceChildren(select);
+      session.choices = controls.createManager(card, popovers);
+      session.choices.enhance(select, { searchable: false });
+      select.addEventListener('change', () => {
+        if (select.value === code.language) return;
+        code.language = select.value;
+        view.dispatch({ effects: syntax.reconfigure(relatumCodeLanguage(code.language) || []) });
+        updateDraft();
+      }, { signal });
+    } else {
+      codeLanguage.textContent = codeLanguages[code.language];
+    }
     view.contentDOM.addEventListener('compositionstart', () => {
       clearTimeout(settleTimer);
       settleTimer = 0;
@@ -352,11 +362,12 @@ export function create({ getPath, viewport, readOnly, onClose, onOpen, onDirty, 
     }
     if (active !== session) return false;
     const doc = code.view.state.doc;
-    if (doc.eq(code.savedDoc)) return true;
+    const sameText = doc.eq(code.savedDoc);
+    if (sameText && code.language === code.saved.language) return true;
     try {
-      const source = doc.toString();
-      heading.textContent = writeCode(session.target, code.source, source);
-      code.source = source;
+      const next = { content: sameText ? code.saved.content : doc.toString(), language: code.language };
+      writeCode(session.target, code.saved, next);
+      code.saved = next;
       code.savedDoc = doc;
       code.updateDraft();
       return true;
@@ -651,7 +662,8 @@ export function create({ getPath, viewport, readOnly, onClose, onOpen, onDirty, 
     card.inert = false;
     overlay.hidden = false;
     overlay.dataset.kind = target.kind;
-    heading.textContent = target.title;
+    heading.classList.toggle('canvas-reader-title-visually-hidden', target.kind === 'code');
+    heading.textContent = target.kind === 'code' ? copy('代码节点', 'Code node') : target.title;
     codeLanguage.hidden = target.kind !== 'code';
     codeLanguage.textContent = target.languageLabel || '';
     surface.replaceChildren();

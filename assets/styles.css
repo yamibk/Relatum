@@ -23182,22 +23182,6 @@ body.canvas-ready .canvas-empty-hint:not([hidden]) {
   text-align: var(--textbox-text-align, left);
   white-space: normal;
   text-shadow: none;
-  scrollbar-width: thin;
-  scrollbar-color: color-mix(in srgb, currentColor 24%, transparent) transparent;
-}
-
-.decor-object[data-kind="textBox"][data-box-style] .text-box-content::-webkit-scrollbar {
-  width: 5px;
-  height: 5px;
-}
-
-.decor-object[data-kind="textBox"][data-box-style] .text-box-content::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.decor-object[data-kind="textBox"][data-box-style] .text-box-content::-webkit-scrollbar-thumb {
-  border-radius: 999px;
-  background: color-mix(in srgb, currentColor 22%, transparent);
 }
 
 .decor-object[data-kind="textBox"][data-box-style].editing .text-box-content {
@@ -25414,8 +25398,18 @@ html[data-ui-language="en"] .node[data-kind="index"]::before {
   border-radius: calc(6px * var(--node-scale, 1));
   box-shadow: 0 8px 20px rgba(0, 0, 0, 0.09), inset 0 1px 0 rgba(255, 255, 255, 0.46);
 }
+.node[data-kind="code"][data-code-language="python"] {
+  --code-note-bg: #edf5fc;
+  --code-note-border: #9bb6cf;
+  --code-note-label: #567995;
+}
+.node[data-kind="code"][data-code-language="matlab"] {
+  --code-note-bg: #f2eef9;
+  --code-note-border: #b8a9ce;
+  --code-note-label: #7b6596;
+}
 .node[data-kind="code"].selected {
-  border-color: rgba(26, 26, 26, 0.30);
+  border-color: var(--node-border, rgba(26, 26, 26, 0.30));
   box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.66),
               0 0 0 4px rgba(26, 26, 26, 0.17),
               0 11px 28px rgba(0, 0, 0, 0.11),
@@ -25442,8 +25436,13 @@ html[data-ui-language="en"] .node[data-kind="index"]::before {
   overflow-x: auto;
   font-family: var(--font-mono);
   font-size: calc(13px * var(--node-scale, 1));
+  font-weight: var(--node-font-weight, 400);
+  font-style: normal;
+  font-variant-ligatures: none;
   line-height: 1.62;
   letter-spacing: 0;
+  white-space: pre;
+  tab-size: 2;
 }
 .node[data-kind="code"] .code-node-pre {
   margin: 0;
@@ -25451,25 +25450,45 @@ html[data-ui-language="en"] .node[data-kind="index"]::before {
   border: none;
   border-radius: 0;
   background: transparent;
+  font: inherit;
+  font-variant-ligatures: inherit;
 }
 .node[data-kind="code"] .code-node-pre code {
   display: block;
   padding: 0;
   border-radius: 0;
   background: transparent;
-  color: var(--text);
+  color: inherit;
   font: inherit;
-  white-space: pre;
-  tab-size: 2;
+  font-variant-ligatures: inherit;
+  white-space: inherit;
+  tab-size: inherit;
 }
 .node[data-kind="code"] .code-node-pre[data-lang]::before {
   display: none;
 }
-.node[data-kind="code"].editing > .node-text {
-  min-height: calc(62px * var(--node-scale, 1));
-  white-space: pre;
-  tab-size: 2;
-}
+/* The preview spans and native editing highlights share color-only styles. */
+.canvas-code-comment { color: #65736a; }
+.canvas-code-keyword { color: #943873; }
+.canvas-code-type { color: #985500; }
+.canvas-code-string { color: #247043; }
+.canvas-code-number { color: #704ab0; }
+.canvas-code-function, .canvas-code-definition { color: #28608d; }
+.canvas-code-meta { color: #89590e; }
+.canvas-code-escape { color: #a94d00; }
+.canvas-code-operator { color: #536158; }
+.canvas-code-invalid { color: #a94542; }
+::highlight(canvas-code-comment) { color: #65736a; }
+::highlight(canvas-code-keyword) { color: #943873; }
+::highlight(canvas-code-type) { color: #985500; }
+::highlight(canvas-code-string) { color: #247043; }
+::highlight(canvas-code-number) { color: #704ab0; }
+::highlight(canvas-code-function) { color: #28608d; }
+::highlight(canvas-code-definition) { color: #28608d; }
+::highlight(canvas-code-meta) { color: #89590e; }
+::highlight(canvas-code-escape) { color: #a94d00; }
+::highlight(canvas-code-operator) { color: #536158; }
+::highlight(canvas-code-invalid) { color: #a94542; }
 /* 代码节点右下角「复制」按钮：默认隐身，鼠标移到节点上才淡淡浮现；点一下复制纯代码。
    动效走 --easing 的果冻手感：浮起 / 按压回弹 / 复制成功对勾弹入。 */
 .node[data-kind="code"] .code-copy-btn {
@@ -40011,31 +40030,36 @@ body.start-page[data-start-theme="dark"] .node-text .md-callout.note-color-block
 body.start-page[data-start-theme="dark"] .note-live-callout-title-widget.note-color-block { color: #edf0ea; }
 .note-side-modes { overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
 .note-side-modes::-webkit-scrollbar { display: none; }
-/* Note AI and settings share quiet, arrowless vertical/horizontal scrollbars. */
-:is(.note-ai, .relatum-settings) :is(.note-ai-timeline, .relatum-settings-scroll, .relatum-settings-nav, textarea, pre, .md-scroll-x, .md-math-block) {
+/* Shared appearance for native scrollbars. PDF reading rails have their own controls. */
+:is(.note-ai, .relatum-settings) :is(.note-ai-timeline, .relatum-settings-scroll, .relatum-settings-nav, textarea, pre, .md-scroll-x, .md-math-block),
+body.editor-page :is(.attach-body, .preview-node-body, .node-text:not(:where(.table-node-shell)), .text-box-content,
+  .table-grid-scroll, .text-reader-scroll, .index-reader-nav, .canvas-reader-outline, .canvas-reader-note-form,
+  .canvas-reader-annotation-list),
+body.editor-page :where(.node, .attach-body, .canvas-reader-overlay, .text-reader-overlay, .side-panel-body)
+  :is(.cm-scroller, pre, textarea, .md-scroll-x, .md-math-block, .md-derive-eq, .mermaid-diagram, .note-table-scroll,
+    .note-live-rich-block:where(.is-math, .is-table), .note-pdf-sticky > :where(p, textarea), mjx-container) {
   scrollbar-width: thin;
   scrollbar-color: color-mix(in srgb, currentColor 25%, transparent) transparent;
-}
-@supports selector(::-webkit-scrollbar) {
-  /* Standard non-auto values take precedence over Chromium's custom parts. */
-  :is(.note-ai, .relatum-settings) :is(.note-ai-timeline, .relatum-settings-scroll, .relatum-settings-nav, textarea, pre, .md-scroll-x, .md-math-block) {
+
+  @supports selector(::-webkit-scrollbar) {
+    /* Non-auto standard values suppress Chromium's scrollbar parts. */
     scrollbar-width: auto;
     scrollbar-color: auto;
   }
-}
-:is(.note-ai, .relatum-settings) :is(.note-ai-timeline, .relatum-settings-scroll, .relatum-settings-nav, textarea, pre, .md-scroll-x, .md-math-block)::-webkit-scrollbar { width: 6px; height: 6px; }
-:is(.note-ai, .relatum-settings) :is(.note-ai-timeline, .relatum-settings-scroll, .relatum-settings-nav, textarea, pre, .md-scroll-x, .md-math-block)::-webkit-scrollbar-track,
-:is(.note-ai, .relatum-settings) :is(.note-ai-timeline, .relatum-settings-scroll, .relatum-settings-nav, textarea, pre, .md-scroll-x, .md-math-block)::-webkit-scrollbar-corner { background: transparent; }
-:is(.note-ai, .relatum-settings) :is(.note-ai-timeline, .relatum-settings-scroll, .relatum-settings-nav, textarea, pre, .md-scroll-x, .md-math-block)::-webkit-scrollbar-button {
-  display: none; width: 0; height: 0; min-width: 0; min-height: 0;
-  -webkit-appearance: none; appearance: none; border: 0; background: transparent;
-}
-:is(.note-ai, .relatum-settings) :is(.note-ai-timeline, .relatum-settings-scroll, .relatum-settings-nav, textarea, pre, .md-scroll-x, .md-math-block)::-webkit-scrollbar-thumb {
-  border: 1px solid transparent; border-radius: 999px;
-  background: color-mix(in srgb, currentColor 25%, transparent); background-clip: padding-box;
-}
-:is(.note-ai, .relatum-settings) :is(.note-ai-timeline, .relatum-settings-scroll, .relatum-settings-nav, textarea, pre, .md-scroll-x, .md-math-block)::-webkit-scrollbar-thumb:hover {
-  background-color: color-mix(in srgb, currentColor 42%, transparent);
+
+  &::-webkit-scrollbar { width: 6px; height: 6px; }
+  &::-webkit-scrollbar-track, &::-webkit-scrollbar-corner { background: transparent; }
+  &::-webkit-scrollbar-button {
+    display: none; width: 0; height: 0; min-width: 0; min-height: 0;
+    -webkit-appearance: none; appearance: none; border: 0; background: transparent;
+  }
+  &::-webkit-scrollbar-thumb {
+    border: 1px solid transparent; border-radius: 999px;
+    background: color-mix(in srgb, currentColor 25%, transparent); background-clip: padding-box;
+  }
+  &::-webkit-scrollbar-thumb:hover {
+    background-color: color-mix(in srgb, currentColor 42%, transparent);
+  }
 }
 .note-side-modes button { flex: 0 0 auto; white-space: nowrap; }
 .note-workspace [data-note-action="toggle-notebooks"][hidden],

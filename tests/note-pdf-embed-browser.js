@@ -400,11 +400,46 @@ async function waitFor(check, description = 'the test host') {
   async function checkCanvasCode() {
     const reader = page.locator('.canvas-reader-overlay[data-kind="code"]');
     const editor = reader.locator('.cm-content');
+    const language = reader.getByRole('combobox', { name: /^(Code language|代码语言)$/ });
+    const languageName = language.locator('.review-choice-value');
+    const canvasCode = page.locator('.node[data-id="code"]');
+    const inline = page.locator('.node[data-id="code-c"] > .node-text');
+    const metrics = () => inline.evaluate(el => {
+      const source = document.createTreeWalker(el, NodeFilter.SHOW_TEXT).nextNode();
+      const glyph = document.createRange();
+      glyph.setStart(source, 0);
+      glyph.setEnd(source, 1);
+      const glyphBox = glyph.getBoundingClientRect();
+      const box = el.closest('.node').getBoundingClientRect();
+      return [glyphBox.left - box.left, glyphBox.top - box.top, glyphBox.width, glyphBox.height, box.height]
+        .map(value => Math.round(value * 100) / 100);
+    });
+    await inline.locator('.canvas-code-comment').waitFor();
+    const previewMetrics = await metrics();
+    await inline.dblclick();
+    assert.equal(await inline.getAttribute('contenteditable'), 'plaintext-only');
+    assert.deepEqual(await metrics(), previewMetrics, 'opening inline code preserves text geometry');
+    await inline.press('Control+End');
+    await inline.press('Enter');
+    await page.keyboard.insertText('/* 中文 */');
+    await waitFor(() => inline.evaluate(el => Array.from(CSS.highlights.get('canvas-code-comment') || [])
+      .some(range => el.contains(range.startContainer) && range.toString().includes('中文'))), 'inline code syntax color');
+    assert.equal(await inline.locator('span').count(), 0, 'live color adds no token elements to the editable text');
+    await inline.press('Control+z');
+    assert(!(await inline.innerText()).includes('中文'));
+    await inline.press('Escape');
+    await inline.locator('.canvas-code-comment').waitFor();
+    assert.deepEqual(await metrics(), previewMetrics, 'leaving inline code preserves text geometry');
+    assert.equal(await page.locator('.node[data-id="code-c"]').evaluate(el => getComputedStyle(el).backgroundColor),
+      'rgba(255, 249, 221, 0.88)');
+    assert.notEqual(await canvasCode.evaluate(el => getComputedStyle(el).backgroundColor),
+      await page.locator('.node[data-id="code-matlab"]').evaluate(el => getComputedStyle(el).backgroundColor));
+
     async function openCode(id, language) {
       await page.locator(`.node[data-id="${id}"]`).click();
       await page.keyboard.press('f');
       await editor.waitFor();
-      assert.equal(await reader.locator('.canvas-reader-code-language').textContent(), language);
+      assert.equal(await languageName.textContent(), language);
       await reader.locator('.cm-lineNumbers').waitFor();
     }
     for (const [id, label, comment] of [['code-c', 'C', '/* C fixture */'], ['code-matlab', 'MATLAB', '% MATLAB fixture']]) {
@@ -426,19 +461,45 @@ async function waitFor(check, description = 'the test host') {
     assert(!((await editor.locator('.cm-line').last().textContent()).endsWith('f')));
     await editor.press('Control+y');
     assert.equal(await editor.locator('.cm-line').last().textContent(), '  f');
-    await reader.getByRole('button', { name: /^(Save|保存)$/ }).click();
+    assert.equal(await reader.getByRole('button', { name: /^(Save|保存)$/ }).count(), 0);
+    await editor.press('Control+s');
     await waitFor(() => JSON.parse(fs.readFileSync(canvasPath)).nodes.find(node => node.id === 'code').body === 'def f():\n  f',
       'explicit code save');
     await editor.press('End');
-    await page.keyboard.insertText(' = "实时"');
+    await page.keyboard.insertText(' = "实时" // language switch');
     await editor.locator('.note-live-code-string').filter({ hasText: '实时' }).waitFor();
+    const editorState = () => reader.locator('.cm-editor').evaluate(el => {
+      const view = RelatumCodeMirror.EditorView.findFromDOM(el);
+      const { anchor, head } = view.state.selection.main;
+      return [view.state.doc.toString(), anchor, head, view.scrollDOM.scrollLeft, view.scrollDOM.scrollTop];
+    });
+    const beforeLanguage = await editorState();
+    const chooser = reader.getByRole('listbox', { name: /^(Code language|代码语言)$/ });
+    await language.click();
+    await chooser.getByRole('option', { name: 'Python' }).waitFor();
+    await language.press('Escape');
+    await chooser.waitFor({ state: 'hidden' });
+    assert(await editor.isVisible());
+    await language.press('ArrowDown');
+    await chooser.getByRole('option', { name: 'C', exact: true }).click();
+    assert.equal(await languageName.textContent(), 'C');
+    assert.deepEqual(await editorState(), beforeLanguage, 'switching parsers preserves the editor document and caret');
+    await editor.locator('.note-live-code-comment').filter({ hasText: 'language switch' }).waitFor();
+    await editor.press('Control+z');
+    assert(!((await editorState())[0]).includes('language switch'));
+    assert.equal(await languageName.textContent(), 'C');
+    await editor.press('Control+y');
     await editor.press('Escape');
     await reader.waitFor({ state: 'hidden' });
-    assert.equal(await page.locator('.node[data-id="code"] pre code').textContent(), 'def f():\n  f = "实时"');
-    await openCode('code', 'Python');
-    await editor.locator('.note-live-code-string').filter({ hasText: '实时' }).waitFor();
+    assert.equal(await canvasCode.locator('pre code').textContent(), beforeLanguage[0]);
+    assert.equal(await canvasCode.getAttribute('data-code-language'), 'c');
+    await openCode('code', 'C');
+    await editor.locator('.note-live-code-comment').filter({ hasText: 'language switch' }).waitFor();
     await page.keyboard.press('Escape');
     await reader.waitFor({ state: 'hidden' });
+    await page.keyboard.press('Control+z');
+    assert.equal(await canvasCode.getAttribute('data-code-language'), 'python');
+    assert.equal(await canvasCode.locator('pre code').textContent(), 'def f():\n  f');
   }
 
   try {
