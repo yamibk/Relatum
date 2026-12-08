@@ -7,7 +7,7 @@ dependency graph and registry integrity values used for this vendor snapshot.
 ## Snapshot
 
 - `relatum-codemirror.min.js`
-  - SHA-256: `E3F01CFB8558561073E888DBEFF3345D81D280D50F422287F4632019EE1AD84C`
+  - SHA-256: `DAB879ECCCAAE07EF62BD0913C2CF480AE7B4EA69B25835F047D7B58F6258544`
   - Direct packages: `@codemirror/state@6.7.1`, `@codemirror/view@6.43.9`,
     `@codemirror/language@6.12.4`, `@codemirror/lang-markdown@6.5.2`,
     `@codemirror/lang-cpp@6.0.3`, `@codemirror/lang-python@6.2.1`,

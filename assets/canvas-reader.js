@@ -110,7 +110,7 @@ function annotationExtension(initial, formatting, onChange, onSelect) {
 }
 
 export function create({ getPath, viewport, readOnly, onClose, onOpen, onDirty, onAttachmentSaved,
-                         readNode, writeNode, imageUrl, openLink, openExternal }) {
+                         readNode, writeNode, readCode, writeCode, imageUrl, openLink, openExternal }) {
   const lazy = window.RelatumEditorLazy;
   const copy = (zh, en) => document.documentElement.lang === 'en' ? en : zh;
   const overlay = element('div', 'canvas-reader-overlay');
@@ -123,11 +123,15 @@ export function create({ getPath, viewport, readOnly, onClose, onOpen, onDirty, 
   heading.id = 'canvas-reader-title';
   card.setAttribute('aria-labelledby', heading.id);
   const header = element('header', 'canvas-reader-header');
+  const identity = element('div', 'canvas-reader-identity');
+  const codeLanguage = element('span', 'canvas-reader-code-language');
+  codeLanguage.hidden = true;
   const tools = element('div', 'canvas-reader-tools');
   tools.hidden = true;
   const closeButton = button(copy('关闭', 'Close'), () => void close(), 'x');
   closeButton.classList.add('canvas-reader-close');
-  header.append(heading, tools, closeButton);
+  identity.append(heading, codeLanguage);
+  header.append(identity, tools, closeButton);
   const content = element('div', 'canvas-reader-content');
   const sidebar = element('aside', 'canvas-reader-sidebar');
   sidebar.hidden = true;
@@ -172,7 +176,7 @@ export function create({ getPath, viewport, readOnly, onClose, onOpen, onDirty, 
     if (text) status.append(element('span', '', text));
     if (retry) status.append(button(copy('重试', 'Retry'), retry));
   };
-  const dirty = () => !!(active?.dirty || active?.noteDraftDirty || pdfDirty);
+  const dirty = () => !!(active?.dirty || active?.noteDraftDirty || active?.code?.inputPending() || pdfDirty);
   const signalDirty = () => {
     const value = dirty();
     if (lastDirty === value) return;
@@ -255,6 +259,111 @@ export function create({ getPath, viewport, readOnly, onClose, onOpen, onDirty, 
       getSurface: () => ({ kind: 'live', scroller: editor.view.scrollDOM, view: editor.view }),
       navigate: item => editor.revealPosition(item.from, { align: 'start', unfold: true }),
     });
+  }
+
+  async function showCode(session) {
+    await lazy.loadCodeMirror();
+    if (active !== session || session.abort.signal.aborted) return;
+    const { target } = session;
+    const { EditorState, EditorView, defaultKeymap, drawSelection, highlightActiveLine, history,
+      historyKeymap, indentWithTab, keymap, lineNumbers, relatumCodeHighlighting,
+      relatumCodeLanguage } = window.RelatumCodeMirror;
+    const host = element('div', 'canvas-reader-code');
+    const source = readCode(target);
+    const save = button(copy('保存', 'Save'), () => onDirty?.(dirty(), true));
+    save.className = 'canvas-reader-code-save';
+    tools.replaceChildren(save);
+    tools.hidden = readOnly;
+    surface.replaceChildren(host);
+
+    let composing = false;
+    let settleTimer;
+    const view = new EditorView({
+      parent: host,
+      state: EditorState.create({
+        doc: source,
+        extensions: [
+          relatumCodeLanguage(target.language) || [],
+          relatumCodeHighlighting, lineNumbers(), drawSelection(),
+          EditorState.tabSize.of(2),
+          EditorView.contentAttributes.of({
+            'aria-label': copy('代码正文', 'Code editor'),
+            spellcheck: 'false', autocapitalize: 'off', autocorrect: 'off',
+            ...(readOnly ? { tabindex: '0', 'aria-readonly': 'true' } : {}),
+          }),
+          EditorView.updateListener.of(update => {
+            if (update.docChanged) updateDraft();
+          }),
+          readOnly ? [EditorState.readOnly.of(true), EditorView.editable.of(false)]
+            : [history(), highlightActiveLine(), keymap.of([
+                { key: 'Escape', run() {
+                  if (session.code?.inputPending()) return false;
+                  void close();
+                  return true;
+                } },
+                indentWithTab, ...defaultKeymap, ...historyKeymap,
+              ])],
+        ],
+      }),
+    });
+    const code = session.code = {
+      view, source, savedDoc: view.state.doc,
+      inputPending: () => !!(composing || settleTimer || view.compositionStarted || view.composing),
+      updateDraft,
+      destroy() { clearTimeout(settleTimer); view.destroy(); },
+    };
+    function updateDraft() {
+      session.dirty = !view.state.doc.eq(code.savedDoc);
+      const pending = code.inputPending();
+      const returnToEditor = document.activeElement === save;
+      save.disabled = !session.dirty && !pending;
+      if (save.disabled && returnToEditor) view.focus();
+      signalDirty();
+      if (save.disabled) message('');
+    }
+    const { signal } = session.abort;
+    view.contentDOM.addEventListener('compositionstart', () => {
+      clearTimeout(settleTimer);
+      settleTimer = 0;
+      composing = true;
+      updateDraft();
+    }, { signal });
+    view.contentDOM.addEventListener('compositionend', () => {
+      composing = false;
+      // Chromium can deliver the committed DOM update after compositionend.
+      clearTimeout(settleTimer);
+      function settle() {
+        if (view.compositionStarted || view.composing) settleTimer = setTimeout(settle, 32);
+        else {
+          settleTimer = 0;
+          updateDraft();
+        }
+      }
+      settleTimer = setTimeout(settle, 32);
+    }, { signal });
+    updateDraft();
+  }
+
+  async function saveCode(session) {
+    const code = session.code;
+    if (!code) return true;
+    while (active === session && code.inputPending()) {
+      await new Promise(resolve => setTimeout(resolve, 32));
+    }
+    if (active !== session) return false;
+    const doc = code.view.state.doc;
+    if (doc.eq(code.savedDoc)) return true;
+    try {
+      const source = doc.toString();
+      heading.textContent = writeCode(session.target, code.source, source);
+      code.source = source;
+      code.savedDoc = doc;
+      code.updateDraft();
+      return true;
+    } catch (error) {
+      message(error.message || copy('保存失败', 'Save failed'), () => onDirty?.(dirty(), true));
+      return false;
+    }
   }
 
   async function showMarkdown(session) {
@@ -524,6 +633,7 @@ export function create({ getPath, viewport, readOnly, onClose, onOpen, onDirty, 
   }
 
   async function flush() {
+    if (active?.target.kind === 'code') return saveCode(active);
     await active?.finishNote?.(true, false);
     if (active?.editor) await active.editor.whenInputSettled();
     const markdownSaved = !active || await saveMarkdown(active);
@@ -542,10 +652,12 @@ export function create({ getPath, viewport, readOnly, onClose, onOpen, onDirty, 
     overlay.hidden = false;
     overlay.dataset.kind = target.kind;
     heading.textContent = target.title;
+    codeLanguage.hidden = target.kind !== 'code';
+    codeLanguage.textContent = target.languageLabel || '';
     surface.replaceChildren();
     tools.hidden = sidebar.hidden = true;
     sidebar.inert = false;
-    sidebar.classList.remove('is-outline-open');
+    sidebar.className = 'canvas-reader-sidebar';
     card.focus({ preventScroll: true });
     void animate(true);
     message(copy('正在载入…', 'Loading…'));
@@ -555,16 +667,27 @@ export function create({ getPath, viewport, readOnly, onClose, onOpen, onDirty, 
         if (active !== session || session.abort.signal.aborted) return;
         const host = element('div', 'note-pdf-tab-panel');
         surface.replaceChildren(host);
+        sidebar.classList.add('note-pdf-navigation');
+        sidebar.inert = true;
+        sidebar.hidden = false;
         session.pdf = reader.mountTab(host, {
           mode: 'tab', path: getPath(), id: target.asset, source: 'canvas', readOnly,
           resume: pdfPositions.get(session.key) || (target.page && { page: target.page, fraction: 0 }),
           isCurrent: () => active === session && visible(), navigation: sidebar,
+          overlayNavigation: true,
+          navigationCoversPage: () => getComputedStyle(surface).marginInlineStart === '0px',
           closeNavigationLabel: copy('收起页面栏', 'Close page navigation'),
-          onNavigation: show => { sidebar.hidden = !show; }, onNavigationPreference() {},
+          onNavigation: show => {
+            sidebar.inert = !show;
+            sidebar.classList.toggle('is-pdf-navigation-open', show);
+          },
+          onNavigationPreference() {},
           onPosition: position => remember(pdfPositions, session.key, position),
           onOpenExternal: () => openExternal(target),
         });
         message('');
+      } else if (target.kind === 'code') {
+        await showCode(session);
       } else {
         await showMarkdown(session);
       }
@@ -589,6 +712,7 @@ export function create({ getPath, viewport, readOnly, onClose, onOpen, onDirty, 
       await animate(false);
       session.outline?.suspend();
       session.editor?.destroy();
+      session.code?.destroy();
       session.pdf?.dispose();
       active = null;
       overlay.hidden = true;
@@ -608,6 +732,7 @@ export function create({ getPath, viewport, readOnly, onClose, onOpen, onDirty, 
   overlay.addEventListener('keydown', event => {
     if (!active || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
     if (event.key === 'Escape') {
+      if (active.code?.inputPending()) return;
       const popup = surface.querySelector('.canvas-reader-annotation-list');
       if (popup) popup.remove();
       else if (!active.closeOutline?.() && !active.pdf?.closeNavigation() && !active.editor?.inputPending) void close();
@@ -616,7 +741,7 @@ export function create({ getPath, viewport, readOnly, onClose, onOpen, onDirty, 
     }
     if (event.key === 'Tab' && !event.defaultPrevented) {
       const list = [...card.querySelectorAll('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex="0"], [contenteditable="true"]')]
-        .filter(node => !node.closest('[hidden]') && node.getClientRects().length);
+        .filter(node => !node.closest('[hidden], [inert]') && node.getClientRects().length);
       const boundary = event.shiftKey ? list[0] : list.at(-1);
       if (event.target === boundary) {
         event.preventDefault();
@@ -624,7 +749,8 @@ export function create({ getPath, viewport, readOnly, onClose, onOpen, onDirty, 
       }
     }
     if (event.key.toLowerCase() === 'f' && !event.ctrlKey && !event.metaKey && !event.altKey
-        && !event.target.closest('input, textarea, [contenteditable], .cm-editor')) {
+        && (!event.target.closest('input, textarea, [contenteditable], .cm-editor') ||
+          (readOnly && active.target.kind === 'code' && active.code?.view.contentDOM.contains(event.target)))) {
       event.preventDefault();
       void close();
     }

@@ -946,11 +946,12 @@ Cards 快捷键 `cards` 使用 `Mod-f`，通过 `insert:cards-template` 插入�
 - 普通画布图片也由外层视口独立管理，使用与 PDF/Markdown 相同的垂直 `150%`、水平 `125%` 预加载边界、120ms 稳定激活和 8 秒延迟释放；远处节点只保留固定尺寸外壳，不创建带 `src` 的图片元素。图片被选中或定位时必须立即激活；释放时移除旧 `img` 及其 `src`，让浏览器回收解码表面。异步 load/error 回写必须校验节点、资源 URL、元素和 generation；旧 WebView 无 `IntersectionObserver` 时仍立即加载。
 - PDF/Markdown 画布小预览统一由外层画布视口的 `IntersectionObserver` 管理，预加载边界为垂直 `150%`、水平 `125%`。进入预加载区稳定 120ms、被选中或被定位时才加载。离开 8 秒且未选中时释放 DOM，PDF 还取消在途栅格化、清零位图并销毁节点自己的 PDF.js 文档。F 浮层独立于小预览加载和保存。
 - 画布附件的异步回写必须同时校验节点 ID、资源 URL、当前 body 和 generation。Markdown 只允许合并“同时进行中的同 URL 请求”，Promise 完成后立即从 `markdownInflight` 移除，禁止缓存最终正文，确保外部修改后再次激活能读到新内容。
-- `assets/canvas-reader.js` 处理画布 F 入口的近全屏浮层，复用 `note-live-editor.js` 的实时预览、源码、长文滚动锚点、大纲及输入交接。索引左栏继续做目录导航，右栏挂载只读的共享预览。代码节点沿用高亮源码编辑。正文和 Markdown 附件的划词高亮、下划线与便签使用 UTF-16 源码范围，按 CodeMirror 事务映射位置并随撤销重做。原有节点正文样式区间随同一事务映射。
+- `assets/canvas-reader.js` 处理画布 F 入口的近全屏浮层，复用 `note-live-editor.js` 的实时预览、源码、长文滚动锚点、大纲及输入交接。索引左栏继续做目录导航，右栏显示只读预览。正文和 Markdown 附件的划词高亮、下划线与便签使用 UTF-16 源码范围，按 CodeMirror 事务映射位置并随撤销重做。原有节点正文样式区间随同一事务映射。
+- 代码节点按 F 在同一浮层打开专用 CodeMirror 源码编辑器，按节点既有语言加载笔记的 C、Python 或 MATLAB 语法及高亮，带行号、当前行、横向滚动与 Tab 缩进。只读画布可选字复制。Esc 避让中文输入，显式保存或关闭后将草稿写回节点 `body`，刷新标题和画布预览，并登记一笔对应节点的画布撤销。
 - F 浮层的工具栏和阅读区使用同一纸白表面。Markdown 正文使用居中版心，实时预览、阅读和源码共用两侧留白，选中胶囊沿用画布模式切换的过渡。右侧大纲覆盖正文，开合保持排版宽度。画布设置「编辑 → 放大阅读字号」使用本机偏好 `canvas:readerFontScale:v1`，85%–150%、步长 5%、缺省 110%。批注配色复用 `review-controls` 下拉。入场聚焦对话框，退出在输入和保存交接后播放淡出，低动态或窗口隐藏时结清过渡。
 - `canvas_reader.py` 通过 `/api/canvas-reader/markdown` 原地保存画布内附件副本，保留 UTF-8 BOM 和主要换行。相同附件路径的节点共享正文及批注。正文和批注版本在写入前校验，伴生文件先保存新旧正文对应的批注，正文原子替换失败时继续读取旧版。外部修改后的旧批注按原正文版本保留。
-- `/api/canvas-reader/pdf` 和其 `/file`、`/annotations` 子路径提供版本化的读取和保存。共用笔记 PDF 阅读器、离线 PDF.js、原生页坐标、划词高亮与下划线、钢笔、荧光笔、框选、便签、橡皮和撤销重做。滚远、关闭、隐藏和最小化释放对应的绘制任务。会话内恢复阅读位置。
-- 运行 `py -B -m unittest tests.test_canvas_reader tests.test_note_pdf_annotations tests.test_feature_profile`，以及 `node tests/note-pdf-embed-browser.js --canvas-reader`。浏览器专项支持 `--webview2`，使用仅画布启动配置和隔离数据覆盖正文、重复附件引用、长文大纲、IME 交接和 PDF 伴生批注。索引导航用 `node tests/canvas-index-browser.js` 回归。
+- `/api/canvas-reader/pdf` 和其 `/file`、`/annotations` 子路径提供版本化的读取和保存。共用笔记 PDF 阅读器、离线 PDF.js、原生页坐标、划词高亮与下划线、钢笔、荧光笔、框选、便签、橡皮和撤销重做。画布 PDF 放大窗口上限 1480 CSS 像素，左侧页面栏作为浮层显示缩略图和文件目录，宽窗预留 224 像素，窄窗可覆盖纸页。开关页面栏保持阅读区尺寸，Esc 优先收起页面栏。滚远、关闭、隐藏和最小化释放对应的绘制任务。会话内恢复阅读位置。
+- 验证入口为 `py -B -m unittest tests.test_canvas_reader tests.test_note_pdf_annotations tests.test_feature_profile` 和 `node tests/note-pdf-embed-browser.js --canvas-reader`。浏览器专项支持 `--webview2`，使用仅画布启动配置和隔离数据覆盖正文、重复附件引用、长文大纲、IME 交接、代码语法与保存、PDF 页面栏和伴生批注。索引导航用 `node tests/canvas-index-browser.js` 回归。
 
 ### 模板
 

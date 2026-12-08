@@ -1590,8 +1590,6 @@
     let searchIndex = -1;               // 当前命中在 searchMatches 中的下标
     let textReaderOpen = false;         // 文本节点阅读浮层是否打开
     let readingNodeId = null;           // 当前正在阅读的文本节点
-    let textReaderEditing = false;      // 阅读浮层内是否正在编辑正文
-    let textReaderOriginalBody = '';    // 进入阅读编辑时的正文，用于一次性入历史
     let indexReaderTargetId = null;     // 索引阅读双栏：右栏当前正在读的目录项 id（null=看索引节点自身正文/提示）
     let indexReaderItems = null;
     let indexReaderLitPath = '';
@@ -2949,7 +2947,7 @@
     function typesetMath(textEl) {
       if (!textEl || textEl.dataset.hasMath !== '1') return Promise.resolve();
       const token = nextMathToken(textEl);
-      if (textEl && textEl.closest && (textEl.closest('.node[data-kind="code"]') || textEl.closest('.code-reader-mode'))) {
+      if (textEl.closest?.('.node[data-kind="code"]')) {
         return Promise.resolve();
       }
       const mj = global.MathJax;
@@ -5820,7 +5818,6 @@
         if (editingNodeId !== null) commitNodeEdit();
         if (editingEdgeId !== null) commitEdgeEdit();
         if (editingTextBoxId !== null) commitTextBoxEdit();
-        if (textReaderEditing) finishTextReaderEdit();
         finishMindmapGlide();
         hideNodeMenu();
         hideEdgeMenu();
@@ -14660,7 +14657,6 @@
       if (editingNodeId !== null) commitNodeEdit();
       if (editingEdgeId !== null) commitEdgeEdit();
       if (editingTextBoxId !== null) commitTextBoxEdit();
-      if (textReaderEditing) finishTextReaderEdit();
       const pickedIds = new Set();
       selectedNodeIds.forEach(function (id) {
         const node = findNode(id);
@@ -17147,7 +17143,6 @@
       if (currentMode() !== 'mindmap' || selectedNodeIds.size === 0) return false;
       if (editingNodeId !== null) commitNodeEdit();
       if (editingEdgeId !== null) commitEdgeEdit();
-      if (textReaderEditing) finishTextReaderEdit();
       let changed = 0;
       selectedNodeIds.forEach(function (id) {
         const node = findNode(id);
@@ -20751,7 +20746,6 @@
       }
       const hasDocument = !!entry || !!String(node.body || '').trim();
       empty.hidden = hasDocument;
-      if (!hasDocument) empty.querySelector('[data-role="text-reader-empty-text"]').textContent = '从左侧目录选择一项，在这里阅读它的内容。';
       content.hidden = !hasDocument || !isCodeNode(node);
       preview.hidden = !hasDocument || isCodeNode(node);
       if (isCodeNode(node)) renderCodeNodeText(content, node.body || '', node.language);
@@ -20810,145 +20804,12 @@
       });
     }
     function renderTextReader(node, menuTree) {
-      if (!textReader || !node || (!isIndexNode(node) && !isCodeNode(node))) return;
-      const indexNode = isIndexNode(node);
-      const get = role => textReader.querySelector('[data-role="' + role + '"]');
-      const title = get('text-reader-title'), kicker = get('text-reader-kicker'), content = get('text-reader-content');
-      const empty = get('text-reader-empty'), editor = get('text-reader-editor'), nav = get('index-reader-nav');
-      textReader.classList.toggle('code-reader-mode', !indexNode);
-      textReader.classList.toggle('index-reader-mode', indexNode);
-      if (kicker) kicker.textContent = indexNode ? '索引节点 · 目录阅读' : '代码节点 · ' + codeLanguageLabel(node.language);
+      if (!textReader || !isIndexNode(node)) return;
+      const title = textReader.querySelector('[data-role="text-reader-title"]');
       if (title) renderInlineMarkdown(title, node.text || '未命名索引', richMarks(node, 'text'));
-      const foot = get('text-reader-foot');
-      if (foot) foot.innerHTML = indexNode
-        ? '双击目录项定位 · <kbd>F</kbd> / <kbd>Esc</kbd> 返回画布'
-        : '点击代码编辑 · <kbd>Tab</kbd> 缩进 · <kbd>F</kbd> / <kbd>Esc</kbd> 返回画布';
-      if (editor) editor.hidden = indexNode || !textReaderEditing;
-      if (nav) nav.hidden = !indexNode;
-      if (indexNode) {
-        syncIndexDepthSwitch(node);
-        renderIndexReaderNav(nav, node, menuTree);
-        renderIndexReaderPane(node);
-        return;
-      }
-      indexReaderItems = null;
-      clearIndexReaderTarget();
-      if (nav) nav.replaceChildren();
-      const pane = get('index-pane-head'), preview = get('index-pane-md-host');
-      if (pane) pane.hidden = true;
-      if (preview) preview.hidden = true;
-      const value = String(node.body || '');
-      if (content) {
-        content.hidden = textReaderEditing || !value.trim();
-        renderCodeNodeText(content, value, node.language);
-      }
-      if (empty) {
-        empty.hidden = textReaderEditing || !!value.trim();
-        get('text-reader-empty-text').textContent = '点击这里输入代码。';
-      }
-    }
-
-    // 量出 textarea 中第 pos 个字符所在行的顶端像素（用同字体/同宽镜像 div 测量）
-    function textareaCaretTop(ta, pos) {
-      const cs = getComputedStyle(ta);
-      const div = document.createElement('div');
-      ['boxSizing', 'width', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft',
-        'borderTopWidth', 'borderRightWidth', 'borderBottomWidth', 'borderLeftWidth',
-        'fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'lineHeight', 'letterSpacing',
-        'textTransform', 'wordSpacing', 'tabSize'].forEach(function (p) { div.style[p] = cs[p]; });
-      div.style.position = 'absolute';
-      div.style.visibility = 'hidden';
-      div.style.left = '-9999px';
-      div.style.top = '0';
-      div.style.height = 'auto';
-      div.style.whiteSpace = 'pre-wrap';
-      div.style.overflowWrap = 'break-word';
-      div.style.wordWrap = 'break-word';
-      div.appendChild(document.createTextNode(ta.value.slice(0, pos)));
-      const marker = document.createElement('span');
-      marker.textContent = '​';
-      div.appendChild(marker);
-      document.body.appendChild(div);
-      const top = marker.offsetTop;
-      document.body.removeChild(div);
-      return top;
-    }
-    function lineStartOffset(lines, idx) {
-      let s = 0;
-      for (let k = 0; k < idx && k < lines.length; k++) s += lines[k].length + 1;
-      return s;
-    }
-    // 让编辑框自增高到正文高度，自己不出滚动条（统一用外层容器那条，位置/轨道固定）
-    function autoGrowEditor(ta) {
-      // 增高前先记住外层滚动位置：height:'auto' 会让 textarea 瞬间塌缩、外层 scrollHeight 骤减，
-      // 浏览器会顺手把 scrollTop 夹小；测完高度再把滚动位置原样放回，消除"打字时滑条上下瞬移"。
-      const scroll = ta.closest('.text-reader-scroll');
-      const keep = scroll ? scroll.scrollTop : 0;
-      ta.style.height = 'auto';
-      ta.style.height = ta.scrollHeight + 'px';
-      if (scroll) scroll.scrollTop = keep;
-    }
-    function placeReaderAtLine(scroll, content, node, fullLine, screenY) {
-      if (!scroll || !content) return;
-      const disp = readerDisplayBody(node);
-      const prefix = String(node.body || '').slice(0, disp.offset);
-      const removedLines = prefix ? prefix.split('\n').length - 1 : 0;
-      const displayLine = fullLine - removedLines;
-      let best = null, bestLn = -1;
-      content.querySelectorAll('[data-ln]').forEach(function (b) {
-        const ln = +b.dataset.ln;
-        if (ln <= displayLine && ln > bestLn) { bestLn = ln; best = b; }
-      });
-      if (!best) best = content.firstElementChild;
-      if (!best) return;
-      const scrollRect = scroll.getBoundingClientRect();
-      const blockTopWithin = best.getBoundingClientRect().top - scrollRect.top + scroll.scrollTop;
-      const max = scroll.scrollHeight - scroll.clientHeight;
-      scroll.scrollTop = Math.max(0, Math.min(max, blockTopWithin - (screenY - scrollRect.top)));
-    }
-    function beginTextReaderEdit(event) {
-      const node = findNode(readingNodeId);
-      if (readOnlyCanvas || !textReaderOpen || !isCodeNode(node)) return;
-      const editor = textReader.querySelector('[data-role="text-reader-editor"]');
-      if (!editor) return;
-      const content = textReader.querySelector('[data-role="text-reader-content"] pre code');
-      const point = event && document.caretRangeFromPoint?.(event.clientX, event.clientY);
-      let caret = String(node.body || '').length;
-      if (point && content?.contains(point.startContainer)) {
-        const range = document.createRange();
-        range.selectNodeContents(content);
-        range.setEnd(point.startContainer, point.startOffset);
-        caret = range.toString().length;
-      }
-      textReaderEditing = true;
-      textReaderOriginalBody = node.body || '';
-      editor.value = textReaderOriginalBody;
-      renderTextReader(node);
-      editor.focus({ preventScroll: true });
-      editor.setSelectionRange(caret, caret);
-      autoGrowEditor(editor);
-      const scroll = editor.closest('.text-reader-scroll');
-      if (event && scroll) scroll.scrollTop += editor.getBoundingClientRect().top + textareaCaretTop(editor, caret) - event.clientY;
-    }
-
-    function finishTextReaderEdit() {
-      if (!textReaderEditing) return;
-      const node = findNode(readingNodeId);
-      const editor = textReader.querySelector('[data-role="text-reader-editor"]');
-      const content = textReader.querySelector('[data-role="text-reader-content"]');
-      const scroll = editor?.closest('.text-reader-scroll');
-      const line = editor ? editor.value.slice(0, editor.selectionStart).split('\n').length - 1 : 0;
-      const y = editor ? editor.getBoundingClientRect().top + textareaCaretTop(editor, editor.selectionStart) : 0;
-      textReaderEditing = false;
-      if (!isCodeNode(node) || !editor) return;
-      if (editor.value !== textReaderOriginalBody) {
-        applyTextNodeBody(node, editor.value);
-        pushHistory();
-        notify();
-      }
-      textReaderOriginalBody = '';
-      renderTextReader(node);
-      if (scroll && content) placeReaderAtLine(scroll, content, node, line, y);
+      syncIndexDepthSwitch(node);
+      renderIndexReaderNav(textReader.querySelector('[data-role="index-reader-nav"]'), node, menuTree);
+      renderIndexReaderPane(node);
     }
 
     function armReaderBlurReveal(overlay, cardSelector) {
@@ -20973,6 +20834,8 @@
     let disposeIndexPreview, indexPreviewKey;
 
     function canvasReaderTarget(node) {
+      if (isCodeNode(node)) return { id: node.id, kind: 'code', title: indexNodeTitle(node),
+        language: normalizeCodeLanguage(node.language), languageLabel: codeLanguageLabel(node.language) };
       return { id: node.id, kind: isPdfNode(node) ? 'pdf' : isMdNode(node) ? 'md' : 'node',
         asset: isAttachmentNode(node) ? node.assetPath : '', title: indexNodeTitle(node) };
     }
@@ -21028,6 +20891,22 @@
             pushHistory({ nodes: new Set([node.id]) });
             notify();
           },
+          readCode(target) {
+            const node = findNode(target.id);
+            if (!isCodeNode(node)) throw new Error(document.documentElement.lang === 'en' ? 'Code node unavailable' : '代码节点不可用');
+            return String(node.body || '');
+          },
+          writeCode(target, previous, source) {
+            const node = findNode(target.id);
+            if (!isCodeNode(node) || String(node.body || '') !== previous ||
+                normalizeCodeLanguage(node.language) !== target.language) {
+              throw new Error(document.documentElement.lang === 'en' ? 'The code node changed. Your draft is still open.' : '代码节点已变化，草稿已保留。');
+            }
+            applyTextNodeBody(node, source);
+            pushHistory({ nodes: new Set([node.id]) });
+            notify();
+            return indexNodeTitle(node);
+          },
           onDirty(dirty, save) {
             document.dispatchEvent(new CustomEvent('canvas:reader-dirty', { detail: dirty }));
             if (save) void global.EditorShell?.saveNow();
@@ -21055,7 +20934,7 @@
             if (/^https?:\/\//i.test(source)) { openExternalLink(source, 'url'); return; }
             const asset = relativeReaderAsset(target, source);
             const linked = wiki ? resolveWikiTarget(source) : data.nodes.find(node => isAttachmentNode(node) && node.assetPath === asset);
-            if (linked && !isCodeNode(linked)) { void openCanvasReader(linked); return; }
+            if (linked) { void openCanvasReader(linked); return; }
             if (/\.(?:md|pdf)$/i.test(asset)) {
               void canvasReaderOpenExternal({ asset }).catch(error => showCanvasToast(error.message));
             }
@@ -21083,16 +20962,15 @@
     }
 
     function openTextReader(node) {
-      if (!textReader || !isReadableNode(node)) return;
-      if (!isIndexNode(node) && !isCodeNode(node)) { void openCanvasReader(node); return; }
+      if (!isReadableNode(node)) return;
+      if (!isIndexNode(node)) { void openCanvasReader(node); return; }
+      if (!textReader) return;
       if (editingNodeId !== null) commitNodeEdit();
       if (editingEdgeId !== null) commitEdgeEdit();
       if (searchOpen) closeSearch();
       hideIndexHoverPreview();
       readingNodeId = node.id;
       textReaderOpen = true;
-      textReaderEditing = false;
-      textReaderOriginalBody = '';
       indexReaderTargetId = null;   // 每次打开索引节点都从“总览”起读，不串上次选中项
       indexReaderItems = null;
       renderTextReader(node);
@@ -21107,7 +20985,6 @@
     function closeTextReader() {
       if (!textReaderOpen) return;
       disposeIndexPreview?.(); disposeIndexPreview = null; indexPreviewKey = null;
-      finishTextReaderEdit();
       textReaderOpen = false;
       readingNodeId = null;
       indexReaderTargetId = null;
@@ -23177,7 +23054,6 @@
       if (editingNodeId !== null) commitNodeEdit();
       if (editingEdgeId !== null) commitEdgeEdit();
       if (editingTextBoxId !== null) commitTextBoxEdit();
-      if (textReaderEditing) finishTextReaderEdit();
 
       const built = Matrix.buildCells(rawConfig);
       const config = built.config;
@@ -24660,16 +24536,7 @@
       }
 
       if (textReaderOpen) {
-        const editor = textReader?.querySelector('[data-role="text-reader-editor"]');
         if (e.isComposing || e.keyCode === 229) return;
-        if (textReaderEditing && document.activeElement === editor) {
-          if (e.key === 'Escape') {
-            e.preventDefault();
-            finishTextReaderEdit();
-            textReader.querySelector('[data-role="text-reader-scroll"]')?.focus({ preventScroll: true });
-          }
-          return;
-        }
         if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === 'Escape' || e.key.toLowerCase() === 'f')) {
           e.preventDefault();
           closeTextReader();
@@ -25498,15 +25365,10 @@
     }
     if (textReader) {
       const closeReaderBtn = textReader.querySelector('[data-role="text-reader-close"]');
-      const readerContent = textReader.querySelector('[data-role="text-reader-content"]');
-      const readerEmpty = textReader.querySelector('[data-role="text-reader-empty"]');
-      const readerEditor = textReader.querySelector('[data-role="text-reader-editor"]');
       closeReaderBtn?.addEventListener('click', closeTextReader);
       textReader.addEventListener('mousedown', event => {
-        if (textReaderEditing && event.target !== readerEditor) finishTextReaderEdit();
         if (event.target === textReader) closeTextReader();
       });
-      readerContent?.addEventListener('click', beginTextReaderEdit);
 
       // 索引左栏目录：单击 → 右栏阅读该项；双击 → 跳到画布节点；悬停 → 高亮画布上整条路径
       const indexNav = textReader && textReader.querySelector('[data-role="index-reader-nav"]');
@@ -25564,13 +25426,6 @@
         el.addEventListener('input', function () { applyReaderOpacity(el.value); });
       });
       applyReaderOpacity(readReaderOpacity());   // 首屏按存储值同步变量 + 两个滑条显示
-      readerEmpty?.addEventListener('click', beginTextReaderEdit);
-      readerEditor?.addEventListener('keydown', event => {
-        if (event.key !== 'Tab' || event.isComposing) return;
-        event.preventDefault();
-        indentCodeTextarea(readerEditor, event.shiftKey);
-      });
-      readerEditor?.addEventListener('input', () => autoGrowEditor(readerEditor));
     }
 
     if (rulerMenu) {
@@ -25868,7 +25723,6 @@
       if (editingNodeId !== null) commitNodeEdit();
       if (editingEdgeId !== null) commitEdgeEdit();
       if (editingTextBoxId !== null) commitTextBoxEdit();
-      if (textReaderEditing) finishTextReaderEdit();
       const timerChanged = checkpointCanvasTimers();
       const taskbookChanged = checkpointTaskbookRuntime();
       if (timerChanged || taskbookChanged) notify();
@@ -25883,7 +25737,6 @@
       return editingNodeId !== null
         || editingEdgeId !== null
         || editingTextBoxId !== null
-        || textReaderEditing
         || !!(document.activeElement && document.activeElement.matches
           && document.activeElement.matches('.table-node-title, .table-studio-title'))
         || !!(global.RelatumTableGrid && typeof global.RelatumTableGrid.isEditing === 'function'
@@ -25920,7 +25773,6 @@
       if (!tpl || !Array.isArray(tpl.nodes) || !tpl.nodes.length) return { ok: false, count: 0 };
       if (editingNodeId !== null) commitNodeEdit();
       if (editingEdgeId !== null) commitEdgeEdit();
-      if (textReaderEditing) finishTextReaderEdit();
 
       let dropSurf;
       if (clientPt && typeof clientPt.x === 'number' && typeof clientPt.y === 'number') {
@@ -26916,7 +26768,6 @@
       cancelDecorResize();
       if (editingNodeId !== null) commitNodeEdit();
       if (editingEdgeId !== null) commitEdgeEdit();
-      if (textReaderEditing) finishTextReaderEdit();
 
       // 1) 内容包围盒（节点 + 墨迹 + 连线，跳过 PDF）
       const inkBox = inkBounds();
@@ -28131,7 +27982,6 @@
     function applyMindmapStyle(presetId, options) {
       if (editingNodeId !== null) commitNodeEdit();
       if (editingEdgeId !== null) commitEdgeEdit();
-      if (textReaderEditing) finishTextReaderEdit();
       finishMindmapGlide();
       options = options || {};
       const tree = options.tree && options.tree.nodeSet
@@ -28441,7 +28291,6 @@
     function applyMindmap(layout, options) {
       if (editingNodeId !== null) commitNodeEdit();
       if (editingEdgeId !== null) commitEdgeEdit();
-      if (textReaderEditing) finishTextReaderEdit();
       finishMindmapGlide();   // 上一次滑行未停则先收尾到终态
       options = options || {};
       const tree = buildMindmapTreeForScope(options.scope);
@@ -28478,7 +28327,6 @@
     function alignMindmapLevels(layout, options) {
       if (editingNodeId !== null) commitNodeEdit();
       if (editingEdgeId !== null) commitEdgeEdit();
-      if (textReaderEditing) finishTextReaderEdit();
       finishMindmapGlide();
       options = options || {};
       const tree = buildMindmapTreeForScope(options.scope);
@@ -28544,7 +28392,6 @@
       if (editingNodeId !== null) commitNodeEdit();
       if (editingEdgeId !== null) commitEdgeEdit();
       if (editingTextBoxId !== null) commitTextBoxEdit();
-      if (textReaderEditing) finishTextReaderEdit();
       finishMindmapGlide();
 
       const before = {

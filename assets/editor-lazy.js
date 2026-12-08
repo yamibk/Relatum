@@ -46,11 +46,14 @@
   }
 
   window.RelatumEditorLazy = {
+    loadCodeMirror() {
+      return loadScript('vendor/codemirror/relatum-codemirror.min.js');
+    },
     async loadCanvasMarkdownReader() {
       await Promise.all([
-        loadScriptsInOrder(['vendor/codemirror/relatum-codemirror.min.js', 'note-table-editor.js',
+        this.loadCodeMirror().then(() => loadScriptsInOrder(['note-table-editor.js',
           'note-media-frame.js', 'note-media.js', 'note-shortcuts.js', 'note-cards.js',
-          'note-live-editor.js', 'note-outline.js']),
+          'note-live-editor.js', 'note-outline.js'])),
         loadStyle('note-cards.css'), loadStyle('note-media.css'),
       ]);
     },

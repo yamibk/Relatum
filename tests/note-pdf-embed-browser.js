@@ -148,6 +148,8 @@ async function waitFor(check, description = 'the test host') {
       { id: 'shared', kind: 'md', name: 'Markdown fixture', assetPath: 'attachments/shared.md', x: 490, y: 280, width: 310, height: 180 },
       { id: 'duplicate', kind: 'md', name: 'Shared reference', assetPath: 'attachments/shared.md', x: 805, y: 280, width: 300, height: 180 },
       { id: 'code', kind: 'code', language: 'python', body: 'print(1)', text: 'Code fixture', x: 850, y: 95 },
+      { id: 'code-c', kind: 'code', language: 'c', body: '/* C fixture */\nint i = 1;', x: 490, y: 490 },
+      { id: 'code-matlab', kind: 'code', language: 'matlab', body: '% MATLAB fixture\nx = 2;', x: 805, y: 490 },
     ], edges: [] }));
   }
   const port = await freePort(), origin = 'http://127.0.0.1:' + port;
@@ -206,10 +208,47 @@ async function waitFor(check, description = 'the test host') {
     await node.locator('canvas').first().waitFor();
     await node.dblclick();
     const reader = canvasPage.locator('.canvas-reader-overlay[data-kind="pdf"]');
-    await reader.locator('.note-pdf-scroll canvas').first().waitFor();
+    const stage = reader.locator('.note-pdf-scroll');
+    await stage.locator('canvas').first().waitFor();
+    const pages = reader.getByRole('button', { name: /^(Pages|页面)$/ });
+    const navigation = reader.locator('.note-pdf-navigation');
+    const pageInput = reader.locator('.note-pdf-page-input');
+    const position = () => stage.evaluate(el => [el.clientWidth, el.scrollLeft, el.scrollTop]);
+    async function checkPageDrawer(narrow) {
+      await stage.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      const before = await position();
+      await pages.click();
+      await navigation.getByRole('button', { name: /^(Close page navigation|收起页面栏)$/ }).waitFor();
+      await navigation.getByRole('button', { name: /^(Thumbnails|缩略图)$/ }).waitFor();
+      assert.deepEqual(await position(), before, 'opening the page drawer preserves PDF geometry');
+      assert.equal(await navigation.evaluate(el => getComputedStyle(el).position), 'absolute');
+      const [drawerBox, stageBox] = await Promise.all([navigation.boundingBox(), stage.boundingBox()]);
+      assert.equal(drawerBox.x + drawerBox.width > stageBox.x, narrow);
+      await canvasPage.keyboard.press('Escape');
+      assert.equal(await pages.getAttribute('aria-expanded'), 'false');
+      assert.deepEqual(await position(), before, 'closing the page drawer preserves PDF geometry');
+    }
+    if (!native) {
+      const originalSize = canvasPage.viewportSize();
+      await checkPageDrawer(false);
+      await canvasPage.setViewportSize({ width: 600, height: 760 });
+      await checkPageDrawer(true);
+      await canvasPage.setViewportSize(originalSize);
+    }
+    await pages.click();
+    await navigation.locator('.note-pdf-thumb[data-page="1"][aria-current="page"]').waitFor();
+    await navigation.locator('.note-pdf-thumb[data-page="2"]').click();
+    await waitFor(async () => await pageInput.inputValue() === '2', 'PDF thumbnail jump');
+    if (await pages.getAttribute('aria-expanded') === 'false') await pages.click();
+    await navigation.getByRole('button', { name: /^(Outline|目录)$/ }).click();
+    await navigation.getByRole('button', { name: 'Lab experiments' }).waitFor();
+    await navigation.getByRole('button', { name: /^(Close page navigation|收起页面栏)$/ }).click();
+    await pageInput.fill('1');
+    await pageInput.press('Enter');
+    await waitFor(async () => await pageInput.inputValue() === '1', 'PDF first page');
     await reader.getByRole('button', { name: /^(Annotate|批注)$/ }).click();
     await reader.getByRole('button', { name: /^(Sticky note|便签)$/ }).click();
-    await reader.locator('.note-pdf-annotations').first().click({ position: { x: 65, y: 105 } });
+    await reader.locator('.note-pdf-page[data-page="1"] .note-pdf-annotations').click({ position: { x: 65, y: 105 } });
     await reader.getByRole('textbox', { name: /^(Sticky note text|便签内容)$/ }).fill('Lab annotation');
     await reader.getByRole('button', { name: /^(Close|关闭)$/ }).click();
     await reader.waitFor({ state: 'hidden' });
@@ -356,17 +395,50 @@ async function waitFor(check, description = 'the test host') {
     await page.keyboard.press('Escape');
     await overlay.waitFor({ state: 'hidden' });
 
-    const code = page.locator('.node[data-id="code"]');
-    await code.click();
-    await page.keyboard.press('f');
-    const codeReader = page.locator('[data-role="text-reader"]');
-    await codeReader.locator('pre code').click();
-    const textarea = codeReader.locator('textarea');
-    await textarea.fill('print(2)');
-    await textarea.press('Escape');
-    assert.equal(await codeReader.locator('pre code').textContent(), 'print(2)');
+  }
+
+  async function checkCanvasCode() {
+    const reader = page.locator('.canvas-reader-overlay[data-kind="code"]');
+    const editor = reader.locator('.cm-content');
+    async function openCode(id, language) {
+      await page.locator(`.node[data-id="${id}"]`).click();
+      await page.keyboard.press('f');
+      await editor.waitFor();
+      assert.equal(await reader.locator('.canvas-reader-code-language').textContent(), language);
+      await reader.locator('.cm-lineNumbers').waitFor();
+    }
+    for (const [id, label, comment] of [['code-c', 'C', '/* C fixture */'], ['code-matlab', 'MATLAB', '% MATLAB fixture']]) {
+      await openCode(id, label);
+      await editor.locator('.note-live-code-comment').filter({ hasText: comment }).waitFor();
+      await page.keyboard.press('Escape');
+      await reader.waitFor({ state: 'hidden' });
+    }
+    await openCode('code', 'Python');
+    await editor.click();
+    await editor.press('Control+a');
+    await page.keyboard.insertText('def f():');
+    await editor.locator('.note-live-code-keyword').filter({ hasText: 'def' }).waitFor();
+    await editor.press('Enter');
+    await editor.press('Tab');
+    await editor.press('f');
+    assert.equal(await editor.locator('.cm-line').last().textContent(), '  f');
+    await editor.press('Control+z');
+    assert(!((await editor.locator('.cm-line').last().textContent()).endsWith('f')));
+    await editor.press('Control+y');
+    assert.equal(await editor.locator('.cm-line').last().textContent(), '  f');
+    await reader.getByRole('button', { name: /^(Save|保存)$/ }).click();
+    await waitFor(() => JSON.parse(fs.readFileSync(canvasPath)).nodes.find(node => node.id === 'code').body === 'def f():\n  f',
+      'explicit code save');
+    await editor.press('End');
+    await page.keyboard.insertText(' = "实时"');
+    await editor.locator('.note-live-code-string').filter({ hasText: '实时' }).waitFor();
+    await editor.press('Escape');
+    await reader.waitFor({ state: 'hidden' });
+    assert.equal(await page.locator('.node[data-id="code"] pre code').textContent(), 'def f():\n  f = "实时"');
+    await openCode('code', 'Python');
+    await editor.locator('.note-live-code-string').filter({ hasText: '实时' }).waitFor();
     await page.keyboard.press('Escape');
-    await codeReader.waitFor({ state: 'hidden' });
+    await reader.waitFor({ state: 'hidden' });
   }
 
   try {
@@ -375,6 +447,7 @@ async function waitFor(check, description = 'the test host') {
       const server = native ? new URL(page.url()).origin : origin;
       if (!native || !page.url().includes('/editor.html')) await page.goto(server + '/editor.html?file=' + encodeURIComponent(canvasPath));
       await checkCanvasMarkdown();
+      await checkCanvasCode();
       await checkCanvasPdf(page);
       console.log('Canvas reader passed (' + (native ? 'WebView2' : 'Edge') + ', canvas-only)');
       return;

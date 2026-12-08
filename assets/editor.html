@@ -3031,12 +3031,12 @@
     </section>
   </div>
 
-  <!-- 索引/正文节点阅读浮层：画布本身可只放标题，长正文在此专注阅读 -->
-  <div class="text-reader-overlay" data-role="text-reader" hidden>
-    <section class="text-reader-card" role="dialog" aria-modal="true" aria-label="正文节点阅读">
+  <!-- 索引节点的目录和只读预览 -->
+  <div class="text-reader-overlay index-reader-mode" data-role="text-reader" hidden>
+    <section class="text-reader-card" role="dialog" aria-modal="true" aria-label="索引节点阅读">
       <header class="text-reader-head">
         <div>
-          <div class="text-reader-kicker" data-role="text-reader-kicker">索引节点</div>
+          <div class="text-reader-kicker" data-role="text-reader-kicker">索引节点 · 目录阅读</div>
           <h2 class="text-reader-title" data-role="text-reader-title">未命名索引</h2>
         </div>
         <div class="index-depth-switch" data-role="index-depth-switch" role="group" aria-label="目录最大层级">
@@ -3065,15 +3065,12 @@
           <article class="text-reader-content" data-role="text-reader-content"></article>
           <div class="index-pane-md-host" data-role="index-pane-md-host" hidden></div>
           <div class="text-reader-empty" data-role="text-reader-empty" hidden>
-            <span data-role="text-reader-empty-text">这张索引节点还没有正文。点击这里开始录入内容。</span>
+            <span data-role="text-reader-empty-text">从左侧目录选择一项，在这里阅读它的内容。</span>
           </div>
-          <textarea class="text-reader-editor code-source-editor" data-role="text-reader-editor" hidden
-                    placeholder="直接输入代码。Tab 缩进，Shift+Tab 减少缩进。"
-                    spellcheck="false"></textarea>
         </div>
       </div>
       <footer class="text-reader-foot" data-role="text-reader-foot">
-        <kbd>F</kbd> / <kbd>Esc</kbd> 返回画布
+        双击目录项定位 · <kbd>F</kbd> / <kbd>Esc</kbd> 返回画布
       </footer>
     </section>
   </div>

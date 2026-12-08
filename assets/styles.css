@@ -393,7 +393,7 @@ body.start-page:not([data-start-workspace="canvas"]) .top-actions {
   scrollbar-color: rgba(55, 55, 50, 0.22) transparent;
 }
 .note-source-editor::placeholder { color: var(--text-tertiary); }
-:is(.note-live-editor-host, .note-reading-content) {
+:is(.note-live-editor-host, .note-reading-content, .canvas-reader-code) {
   --note-live-link: #4183c4;
   --note-quote-rule: #dfe2e5;
   --note-list-bullet-size: calc(6px * var(--note-font-scale, 1));
@@ -783,16 +783,16 @@ body.start-page[data-start-theme="dark"] .note-live-editor-host:not(.is-source-m
 .note-live-code-language:focus-visible { color: #39433b; background: rgba(255,255,255,.9); box-shadow: inset 0 0 0 1px rgba(57,67,59,.12); outline: none; }
 .note-live-code-language.is-copied { color: #2f6b46; background: #edf7f0; }
 .note-live-code-language.is-copy-failed { color: #873f38; background: #fcf3f2; }
-:is(.note-live-editor-host, .note-reading-content) .note-live-code-comment { color: var(--note-code-comment); }
-:is(.note-live-editor-host, .note-reading-content) .note-live-code-keyword { color: var(--note-code-keyword); font-weight: 600; }
-:is(.note-live-editor-host, .note-reading-content) .note-live-code-type { color: var(--note-code-type); }
-:is(.note-live-editor-host, .note-reading-content) .note-live-code-string { color: var(--note-code-string); }
-:is(.note-live-editor-host, .note-reading-content) .note-live-code-number { color: var(--note-code-number); }
-:is(.note-live-editor-host, .note-reading-content) :is(.note-live-code-function, .note-live-code-definition) { color: var(--note-code-function); }
-:is(.note-live-editor-host, .note-reading-content) .note-live-code-meta { color: var(--note-code-meta); }
-:is(.note-live-editor-host, .note-reading-content) .note-live-code-escape { color: var(--note-code-escape); }
-:is(.note-live-editor-host, .note-reading-content) .note-live-code-operator { color: var(--note-code-operator); }
-:is(.note-live-editor-host, .note-reading-content) .note-live-code-invalid { color: var(--note-code-invalid); text-decoration: underline wavy color-mix(in srgb, var(--note-code-invalid) 50%, transparent); }
+:is(.note-live-editor-host, .note-reading-content, .canvas-reader-code) .note-live-code-comment { color: var(--note-code-comment); }
+:is(.note-live-editor-host, .note-reading-content, .canvas-reader-code) .note-live-code-keyword { color: var(--note-code-keyword); font-weight: 600; }
+:is(.note-live-editor-host, .note-reading-content, .canvas-reader-code) .note-live-code-type { color: var(--note-code-type); }
+:is(.note-live-editor-host, .note-reading-content, .canvas-reader-code) .note-live-code-string { color: var(--note-code-string); }
+:is(.note-live-editor-host, .note-reading-content, .canvas-reader-code) .note-live-code-number { color: var(--note-code-number); }
+:is(.note-live-editor-host, .note-reading-content, .canvas-reader-code) :is(.note-live-code-function, .note-live-code-definition) { color: var(--note-code-function); }
+:is(.note-live-editor-host, .note-reading-content, .canvas-reader-code) .note-live-code-meta { color: var(--note-code-meta); }
+:is(.note-live-editor-host, .note-reading-content, .canvas-reader-code) .note-live-code-escape { color: var(--note-code-escape); }
+:is(.note-live-editor-host, .note-reading-content, .canvas-reader-code) .note-live-code-operator { color: var(--note-code-operator); }
+:is(.note-live-editor-host, .note-reading-content, .canvas-reader-code) .note-live-code-invalid { color: var(--note-code-invalid); text-decoration: underline wavy color-mix(in srgb, var(--note-code-invalid) 50%, transparent); }
 .note-live-raw-html-line { color: #8b6a55; font-size: .9em; }
 .note-live-long-source-line { font-family: "Cascadia Mono", "SFMono-Regular", Consolas, monospace; color: var(--text-secondary); }
 .note-live-inline-math { display: inline-block; max-width: 100%; vertical-align: middle; cursor: text; }
@@ -26202,7 +26202,7 @@ mark[data-hl="gray"]   { background: rgba(183, 190, 187, 0.42); }
 
 /* ── 围栏代码块 ``` + 轻量语法高亮 ──────────────────── */
 .node:not([data-kind="code"]) .node-text pre.md-code,
-.text-reader-overlay:not(.code-reader-mode) .text-reader-content pre.md-code {
+.text-reader-overlay .text-reader-content pre.md-code {
   margin: 0 0 10px;
   padding: 14px 16px;
   background: var(--md-code-bg);
@@ -26213,9 +26213,9 @@ mark[data-hl="gray"]   { background: rgba(183, 190, 187, 0.42); }
   position: relative;
 }
 .node:not([data-kind="code"]) .node-text pre.md-code:last-child,
-.text-reader-overlay:not(.code-reader-mode) .text-reader-content pre.md-code:last-child { margin-bottom: 0; }
+.text-reader-overlay .text-reader-content pre.md-code:last-child { margin-bottom: 0; }
 .node:not([data-kind="code"]) .node-text pre.md-code code,
-.text-reader-overlay:not(.code-reader-mode) .text-reader-content pre.md-code code {
+.text-reader-overlay .text-reader-content pre.md-code code {
   display: block;
   font-family: var(--font-mono);
   font-size: 0.88em;
@@ -26229,7 +26229,7 @@ mark[data-hl="gray"]   { background: rgba(183, 190, 187, 0.42); }
 }
 /* 语言角标：极淡、不抢内容 */
 .node:not([data-kind="code"]) .node-text pre.md-code[data-lang]::before,
-.text-reader-overlay:not(.code-reader-mode) .text-reader-content pre.md-code[data-lang]::before {
+.text-reader-overlay .text-reader-content pre.md-code[data-lang]::before {
   content: attr(data-lang);
   position: absolute;
   top: 7px;
@@ -30453,63 +30453,12 @@ body.start-page[data-start-theme="dark"] .note-graph-panel .graph-tool-btn:hover
   cursor: text;
 }
 
-.text-reader-editor {
-  display: block;
-  box-sizing: border-box;
-  width: min(680px, 100%);
-  min-height: 100%;
-  margin: 0 auto;
-  padding: 0 0 32px;
-  border: none;
-  resize: none;
-  overflow: hidden;            /* 不要自己的滚动条：靠 JS 自增高，统一走外层容器滚动条 */
-  background: transparent;
-  color: #252525;
-  font: 16px/1.86 var(--font-ui);
-  letter-spacing: 0.01em;
-  outline: none;
-}
-
-.text-reader-editor[hidden] {
-  display: none;
-}
-
 .code-source-editor {
   font-family: var(--font-mono);
   letter-spacing: 0;
   white-space: pre;
   tab-size: 2;
 }
-.code-reader-mode .text-reader-content {
-  width: min(920px, 100%);
-  max-width: none;
-  font-family: var(--font-mono);
-  font-size: 14px;
-  line-height: 1.72;
-}
-.code-reader-mode .text-reader-content .code-node-pre {
-  margin: 0;
-  padding: 18px 20px;
-  overflow-x: auto;
-  border: 1px solid var(--code-note-border);
-  border-radius: var(--radius);
-  background: var(--code-note-bg);
-}
-.code-reader-mode .text-reader-content .code-node-pre code {
-  display: block;
-  padding: 0;
-  border-radius: 0;
-  background: transparent;
-  color: var(--text);
-  font: inherit;
-  white-space: pre;
-  tab-size: 2;
-}
-.code-reader-mode .text-reader-editor {
-  width: min(920px, 100%);
-  font: 14px/1.72 var(--font-mono);
-}
-
 .text-reader-foot {
   flex-shrink: 0;
   padding: 13px 22px;

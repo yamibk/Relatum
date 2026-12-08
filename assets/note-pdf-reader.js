@@ -703,7 +703,15 @@ export function create({ language, isCurrent, icon, onDirty, confirmReload, noti
     const plus = button(copy('放大', 'Zoom in'), () => entry.reader.zoom(1.2));
     minus.textContent = '−'; plus.textContent = '+';
     const fit = button(copy('适合宽度', 'Fit width'), () => entry.reader.zoom(0));
-    middle.append(pageInput, count, minus, plus, fit);
+    if (options.overlayNavigation) {
+      const pageControls = element('div', 'note-pdf-page-controls');
+      const zoomControls = element('div', 'note-pdf-zoom-tools');
+      pageControls.append(pageInput, count);
+      zoomControls.append(minus, plus, fit);
+      middle.append(pageControls, zoomControls);
+    } else {
+      middle.append(pageInput, count, minus, plus, fit);
+    }
 
     const updateSave = () => {
       if (!saveButton) return;
@@ -816,11 +824,15 @@ export function create({ language, isCurrent, icon, onDirty, confirmReload, noti
     const files = button(copy('文件', 'Files'), () => {
       rememberNavigation('files');
       void showNavigation(false, false, true);
-    }, 'note-pdf-files-button', 'file-text');
+    }, 'note-pdf-files-button', options.overlayNavigation ? 'x' : 'file-text');
     const closeNavigationLabel = options.closeNavigationLabel || copy('文件', 'Files');
     files.title = closeNavigationLabel; files.setAttribute('aria-label', closeNavigationLabel);
-    files.append(document.createTextNode(closeNavigationLabel));
-    const tabs = element('div', 'note-pdf-tool-group');
+    if (!options.overlayNavigation) files.append(document.createTextNode(closeNavigationLabel));
+    const tabs = element('div', 'note-pdf-tool-group note-pdf-navigation-views');
+    if (options.overlayNavigation) {
+      tabs.setAttribute('role', 'group');
+      tabs.setAttribute('aria-label', copy('页面栏视图', 'Page navigation view'));
+    }
     const thumbnails = button(copy('缩略图', 'Thumbnails'), () => selectNavigationView('thumbnails'));
     const chapters = button(copy('目录', 'Outline'), () => selectNavigationView('outline'));
     chapters.hidden = true; tabs.append(thumbnails, chapters); navigationHead.append(files, tabs);
@@ -836,7 +848,7 @@ export function create({ language, isCurrent, icon, onDirty, confirmReload, noti
       const show = !navigationOpen;
       rememberNavigation(show ? 'pages' : 'files');
       void showNavigation(show, true);
-    }, '', 'panel-left');
+    }, 'note-pdf-pages-button', 'panel-left');
     pages.append(copy('页面', 'Pages'));
     pages.setAttribute('aria-controls', navigation.id);
     function rememberNavigation(mode, view = navigationPreference.view) {
@@ -849,7 +861,7 @@ export function create({ language, isCurrent, icon, onDirty, confirmReload, noti
       showOutline(view === 'outline');
     }
     function afterNavigate() {
-      if (matchMedia('(max-width: 760px)').matches) {
+      if (options.navigationCoversPage?.() ?? matchMedia('(max-width: 760px)').matches) {
         void showNavigation(false);
         stage.focus({ preventScroll: true });
       }
@@ -924,7 +936,7 @@ export function create({ language, isCurrent, icon, onDirty, confirmReload, noti
       },
       closeNavigation() {
         if (!navigationOpen) return false;
-        void showNavigation(false);
+        void showNavigation(false, options.overlayNavigation);
         return true;
       },
       dispose() {
