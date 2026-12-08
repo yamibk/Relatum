@@ -623,7 +623,7 @@ Callout 仍由 CodeMirror 原生行构成，完整连续底色覆盖活动行，
 - 每张画布可选保存笔记坞为顶层 `markdownNotebook:{version:1,notes[]}`；每篇笔记保存 `id/title/markdown/createdAt/updatedAt`，数组顺序就是用户排序。首次打开的空白笔记是会话虚拟页，只有输入正文或修改标题后才落盘；最后一篇删除后移除整个字段，不提升 `.canvas` 版本。笔记编辑不进入画布撤销历史。
 - 每个画布的资源目录是同名 `<stem>.assets/`。移动、重命名、删除画布时必须同步处理这个目录。
 - 图片和背景资源按后端上传接口管理。画布附件位于 `.assets/attachments/`。
-- Markdown 附件批注保存在附件旁的 `<asset>.annot.json`。文本区/阅读器手写批注保存在 `.assets/node-annotations.json`。
+- F 阅读器的节点文字批注随 `bodyAnnotations` 存入 `.canvas`。Markdown 和 PDF 批注分别保存在附件旁的 `<asset>.reader-text.json` 和 `<asset>.reader-pdf.json`，随伴生素材移动及导入。旧 `.annot.json` 和 `node-annotations.json` 可作为备份留在磁盘。
 - `clean-assets` 会根据画布中仍引用的资源清理孤儿文件；不要手写另一个清理逻辑。
 - 起步页“导入画布”通过服务端原生选择器把一张外部 `.canvas` 复制到 `canvases/`，同名时加 `-2/-3`，并复制实际引用的素材与批注；缺失素材只警告，导入后立即打开项目内副本。“导入文件夹”只接受顶层 `.canvas` 和对应 `.assets`；回收站、未知顶层条目、孤立/未知/缺失素材、损坏批注或链接/重解析点都拒绝整批。批量导入先暂存和复检来源，再一次提交画布、素材、最近索引与活动账本；任一步失败都回滚。外部目录的分组、收藏、排序和回收站不导入。若用户已经手工把文件复制进当前 `canvases/`，可在起步页“未分组”标题旁手动扫描：只登记合法的顶层 `.canvas`，不复制素材、不伪造打开时间；失效登记必须预览确认后才从 `recent.json` 清理。
 
@@ -944,13 +944,13 @@ Cards 快捷键 `cards` 使用 `Mod-f`，通过 `insert:cards-template` 插入�
 ### 附件和批注
 
 - 普通画布图片也由外层视口独立管理，使用与 PDF/Markdown 相同的垂直 `150%`、水平 `125%` 预加载边界、120ms 稳定激活和 8 秒延迟释放；远处节点只保留固定尺寸外壳，不创建带 `src` 的图片元素。图片被选中或定位时必须立即激活；释放时移除旧 `img` 及其 `src`，让浏览器回收解码表面。异步 load/error 回写必须校验节点、资源 URL、元素和 generation；旧 WebView 无 `IntersectionObserver` 时仍立即加载。
-- PDF/Markdown 画布附件统一由外层画布视口的 `IntersectionObserver` 管理，预加载边界为垂直 `150%`、水平 `125%`，与画布节点总数无关。节点初建只保留固定外壳、标题和加载占位；进入预加载区稳定 120ms、被选中、被定位或打开阅读器时才加载正文，避免长距离相机滑行沿途激活附件。不支持 `IntersectionObserver` 的旧 WebView 回退为立即加载。
-- 附件离开预加载区 8 秒且未选中、未阅读时释放重资源；快速往返必须取消待卸载。Markdown 先提交待保存批注，再移除正文 DOM 与净 HTML 快照，但保留 marks/strokes/boxes 轻量状态；PDF 断开页 observer、取消在途栅格化、清零 Canvas 并销毁节点自己的 PDF.js 文档。删除、撤销快照重建或资源更换还要注销外层 observer 和 generation 票据。
+- PDF/Markdown 画布小预览统一由外层画布视口的 `IntersectionObserver` 管理，预加载边界为垂直 `150%`、水平 `125%`。进入预加载区稳定 120ms、被选中或被定位时才加载。离开 8 秒且未选中时释放 DOM，PDF 还取消在途栅格化、清零位图并销毁节点自己的 PDF.js 文档。F 浮层独立于小预览加载和保存。
 - 画布附件的异步回写必须同时校验节点 ID、资源 URL、当前 body 和 generation。Markdown 只允许合并“同时进行中的同 URL 请求”，Promise 完成后立即从 `markdownInflight` 移除，禁止缓存最终正文，确保外部修改后再次激活能读到新内容。
-- PDF 使用离线 PDF.js。画布附件、索引右栏和大阅读器都只保留视野缓冲带内的页面；滚远、关闭、删除、快照重建或资源更换时必须取消在途 canvas/文字层任务、清零位图、断开 observer 并销毁 PDF 文档。大阅读器的会话 token 用于隔离快速关闭/重开；调整附件尺寸后只重栅格化可见页以恢复清晰。
-- PDF 读者批注包括文本高亮/下划线、画笔、荧光笔、框选、便签、橡皮、撤销/重做、清页。坐标归一化到虚拟宽度 `PDF_ANNOT_VW = 1000`。
-- Markdown 附件的文本高亮按源文件指纹处理；源文本变更时，字符偏移型标注可能失效，手写/框选仍保留。
-- 文本读者的节点批注不写进 `.canvas`，写在 `.assets/node-annotations.json`。
+- `assets/canvas-reader.js` 处理画布 F 入口的近全屏浮层，复用 `note-live-editor.js` 的实时预览、源码、长文滚动锚点、大纲及输入交接。索引左栏继续做目录导航，右栏挂载只读的共享预览。代码节点沿用高亮源码编辑。正文和 Markdown 附件的划词高亮、下划线与便签使用 UTF-16 源码范围，按 CodeMirror 事务映射位置并随撤销重做。原有节点正文样式区间随同一事务映射。
+- F 浮层的工具栏和阅读区使用同一纸白表面。Markdown 正文使用居中版心，实时预览、阅读和源码共用两侧留白，选中胶囊沿用画布模式切换的过渡。右侧大纲覆盖正文，开合保持排版宽度。画布设置「编辑 → 放大阅读字号」使用本机偏好 `canvas:readerFontScale:v1`，85%–150%、步长 5%、缺省 110%。批注配色复用 `review-controls` 下拉。入场聚焦对话框，退出在输入和保存交接后播放淡出，低动态或窗口隐藏时结清过渡。
+- `canvas_reader.py` 通过 `/api/canvas-reader/markdown` 原地保存画布内附件副本，保留 UTF-8 BOM 和主要换行。相同附件路径的节点共享正文及批注。正文和批注版本在写入前校验，伴生文件先保存新旧正文对应的批注，正文原子替换失败时继续读取旧版。外部修改后的旧批注按原正文版本保留。
+- `/api/canvas-reader/pdf` 和其 `/file`、`/annotations` 子路径提供版本化的读取和保存。共用笔记 PDF 阅读器、离线 PDF.js、原生页坐标、划词高亮与下划线、钢笔、荧光笔、框选、便签、橡皮和撤销重做。滚远、关闭、隐藏和最小化释放对应的绘制任务。会话内恢复阅读位置。
+- 运行 `py -B -m unittest tests.test_canvas_reader tests.test_note_pdf_annotations tests.test_feature_profile`，以及 `node tests/note-pdf-embed-browser.js --canvas-reader`。浏览器专项支持 `--webview2`，使用仅画布启动配置和隔离数据覆盖正文、重复附件引用、长文大纲、IME 交接和 PDF 伴生批注。索引导航用 `node tests/canvas-index-browser.js` 回归。
 
 ### 模板
 

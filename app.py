@@ -46,6 +46,7 @@ from ai_plan import (
 )
 from notes_library import MAX_NOTE_BYTES, MAX_NOTE_IMAGE_BYTES, MAX_NOTE_PDF_BYTES, NotesError, NotesStore
 import note_pdf_annotations
+import canvas_reader
 from research_store import ResearchConflictError, ResearchStoreError, ResearchWorkspaceStore
 from feature_profile import FEATURES, FULL_PROFILE, LaunchProfile, ProfileError, render_html
 from usage_store import UsageStore, CATEGORIES
@@ -360,6 +361,7 @@ def _canvas_references(payload: dict) -> tuple[set[str], set[str]]:
             normalized = asset.replace("\\", "/")
             active_assets.add(normalized)
             active_assets.add(normalized + ".annot.json")
+            active_assets.update(normalized + suffix for suffix in (canvas_reader.MARKDOWN_SIDECAR, canvas_reader.PDF_SIDECAR))
     return active_assets, active_node_ids
 
 
@@ -1025,6 +1027,7 @@ def copy_canvas_import_assets(
             requested.append((raw, normalized))
 
     planned: list[tuple[str, str, Path, Path]] = []
+    reader_sidecars: list[tuple[Path, Path]] = []
     destination_by_source: dict[str, str] = {}
     reserved_destinations: set[str] = set()
     for raw, normalized in requested:
@@ -1050,28 +1053,38 @@ def copy_canvas_import_assets(
             preferred = _resolve_canvas_asset(target, normalized)
         except ValueError as err:
             raise CanvasImportLibraryError(str(err), code="INVALID_ASSET_PATH") from err
+        suffix = source_asset.suffix.lower()
+        sidecar_suffix = {'.md': canvas_reader.MARKDOWN_SIDECAR, '.markdown': canvas_reader.MARKDOWN_SIDECAR,
+                          '.pdf': canvas_reader.PDF_SIDECAR}.get(suffix)
         destination = preferred
         destination_key = os.path.normcase(_norm(destination))
-        if destination.exists() or destination_key in reserved_destinations:
-            destination = _unused_path(destination.parent, destination.stem, destination.suffix)
+        number = 1
+        while (os.path.lexists(destination) or destination_key in reserved_destinations
+               or sidecar_suffix and os.path.lexists(destination.with_name(destination.name + sidecar_suffix))):
+            number += 1
+            destination = preferred.with_name(f'{preferred.stem}-{number}{preferred.suffix}')
             destination_key = os.path.normcase(_norm(destination))
-            while destination_key in reserved_destinations:
-                destination = _unused_path(
-                    destination.parent,
-                    destination.stem + "-copy",
-                    destination.suffix,
-                )
-                destination_key = os.path.normcase(_norm(destination))
         reserved_destinations.add(destination_key)
         relative = destination.relative_to(canvas_assets_root(target).resolve()).as_posix()
         destination_by_source[source_key] = relative
         planned.append((source_key, normalized, source_asset, destination))
+        if sidecar_suffix:
+            sidecar = source_asset.with_name(source_asset.name + sidecar_suffix)
+            if os.path.lexists(sidecar):
+                try:
+                    _validate_annotation_json(sidecar, sidecar.name)
+                except ExternalCanvasImportError as error:
+                    raise CanvasImportLibraryError(str(error), code='INVALID_ANNOTATION') from error
+                reader_sidecars.append((sidecar, destination.with_name(destination.name + sidecar_suffix)))
 
     created: list[Path] = []
     target_assets = canvas_assets_root(target).resolve()
     try:
         for _, _, source_asset, destination in planned:
             _atomic_copy_file(source_asset, destination)
+            created.append(destination)
+        for source_sidecar, destination in reader_sidecars:
+            _atomic_copy_file(source_sidecar, destination)
             created.append(destination)
     except OSError as err:
         for created_file in reversed(created):
@@ -8929,12 +8942,13 @@ def _external_asset_manifest(
         planned.append((asset, relative))
         allowed_files.add(relative.casefold())
 
-        annotation = asset.with_name(asset.name + ".annot.json")
-        if annotation.exists():
-            annotation_relative = relative + ".annot.json"
-            _validate_annotation_json(annotation, annotation_relative)
-            planned.append((annotation, annotation_relative))
-            allowed_files.add(annotation_relative.casefold())
+        for sidecar in (".annot.json", canvas_reader.MARKDOWN_SIDECAR, canvas_reader.PDF_SIDECAR):
+            annotation = asset.with_name(asset.name + sidecar)
+            if annotation.exists():
+                annotation_relative = relative + sidecar
+                _validate_annotation_json(annotation, annotation_relative)
+                planned.append((annotation, annotation_relative))
+                allowed_files.add(annotation_relative.casefold())
 
     node_annotations = root / "node-annotations.json"
     if node_annotations.exists():
@@ -9969,6 +9983,7 @@ class RequestBodyError(ValueError):
 # autosave in another request thread.
 POST_WITHOUT_DATA_LOCK = {
     "/api/note-pdf/annotations",
+    "/api/canvas-reader/pdf/annotations",
     "/api/note-file-colors/query",
     "/api/review-import-preview",
     "/api/review-import",
@@ -10006,13 +10021,12 @@ POST_WITHOUT_DATA_LOCK = {
 # the canvas lock first to keep one lock order throughout the process.
 CANVAS_FILE_POST_ROUTES = {
     "/api/clean-assets",
+    "/api/canvas-reader/markdown",
     "/api/trash-empty",
     "/api/canvas-import-assets",
     "/api/upload-background-image",
     "/api/upload-canvas-image",
     "/api/upload-canvas-attachment",
-    "/api/save-canvas-annotation",
-    "/api/save-node-annotations",
     "/api/archive-canvas",
 }
 CANVAS_AND_DATA_POST_ROUTES = {
@@ -10443,6 +10457,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self._api_note_ai(parsed.path, query=urllib.parse.parse_qs(parsed.query))
         if not self.launch_profile.api_allowed(parsed.path):
             return self._send_json(403, {"error": "本次启动未启用此功能", "code": "feature-disabled"})
+        if parsed.path.startswith('/api/canvas-reader/'):
+            query = {key: values[0] for key, values in urllib.parse.parse_qs(parsed.query).items()}
+            return self._api_canvas_reader(parsed.path.rsplit('/api/canvas-reader/', 1)[-1], query)
         if parsed.path == "/api/runtime":
             return self._send_json(200, {
                 "schema": RUNTIME_SCHEMA,
@@ -10769,12 +10786,6 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if parsed.path == "/api/canvas-asset":
             q = urllib.parse.parse_qs(parsed.query)
             return self._api_canvas_asset(q.get("path", [""])[0], q.get("asset", [""])[0])
-        if parsed.path == "/api/canvas-annotation":
-            q = urllib.parse.parse_qs(parsed.query)
-            return self._api_canvas_annotation(q.get("path", [""])[0], q.get("asset", [""])[0])
-        if parsed.path == "/api/node-annotations":
-            q = urllib.parse.parse_qs(parsed.query)
-            return self._api_node_annotations(q.get("path", [""])[0])
         if parsed.path == "/api/background-preference":
             return self._api_background_preference()
         return super().do_GET()
@@ -10794,7 +10805,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             self.close_connection = True
             return self._send_json(415, {"error": "附件下载请求必须为 JSON", "code": "invalid_content_type"})
         raw_length = str(self.headers.get("Content-Length") or "").strip()
-        if path == "/api/note-pdf/annotations":
+        if path in ("/api/note-pdf/annotations", "/api/canvas-reader/pdf/annotations"):
             if self.headers.get_content_type() != 'application/json':
                 self.close_connection = True
                 return self._send_json(415, {"error": "PDF 批注请求必须为 JSON", "code": "invalid_content_type"})
@@ -11013,6 +11024,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if path == "/api/note-pdf/annotations":
             return self._api_note_pdf_annotations(body.get('note'), body.get('id'), body.get('assetRevision'),
                                                   source=body.get('source', 'embed'), body=body)
+        if path in ('/api/canvas-reader/markdown', '/api/canvas-reader/pdf/annotations'):
+            return self._api_canvas_reader(path.removeprefix('/api/canvas-reader/'), body, write=True)
         if path in {"/api/note-database/action", "/api/note-database/attachment/import"}:
             return self._api_note_database(body, upload=path.endswith('/import'))
         if path == "/api/note-database/chart":
@@ -11232,10 +11245,6 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self._api_upload_canvas_image(body)
         if path == "/api/upload-canvas-attachment":
             return self._api_upload_canvas_attachment(body)
-        if path == "/api/save-canvas-annotation":
-            return self._api_save_canvas_annotation(body)
-        if path == "/api/save-node-annotations":
-            return self._api_save_node_annotations(body)
         if path == "/api/background-preference":
             return self._api_set_background_preference(body)
         if path == "/api/viewport":
@@ -11519,14 +11528,17 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 note_pdf_annotations.check_asset(pdf.stat(), version)
             return pdf, pdf.with_name(note_pdf_annotations.FILENAME)
 
+        return self._api_pdf_annotation_records(resolve, version, edit, body, NOTES_MUTATION_LOCK, NOTES_STORE.atomic_bytes)
+
+    def _api_pdf_annotation_records(self, resolve, version, edit, body, lock, atomic_bytes):
         try:
-            with _cross_process_mutation_lock(), NOTES_MUTATION_LOCK:
+            with _cross_process_mutation_lock(), lock:
                 pdf, sidecar = resolve()
                 snapshot = note_pdf_annotations.read(sidecar) if body is None else None
             if body is not None or edit or snapshot['pdfHash']:
                 # Hash outside the notes lock so a large PDF cannot stall autosave.
                 digest = note_pdf_annotations.fingerprint(pdf, version)
-                with _cross_process_mutation_lock(), NOTES_MUTATION_LOCK:
+                with _cross_process_mutation_lock(), lock:
                     _, sidecar = resolve()
                     if body is not None:
                         snapshot = note_pdf_annotations.read(sidecar)
@@ -11536,7 +11548,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                     else:
                         if body.get('pdfHash') != digest:
                             raise NotesError('PDF 文件已变化，请重新打开。', status=409, code='pdf_changed')
-                        snapshot = note_pdf_annotations.save(sidecar, snapshot, digest, body, NOTES_STORE.atomic_bytes)
+                        snapshot = note_pdf_annotations.save(sidecar, snapshot, digest, body, atomic_bytes)
             snapshot.pop('lastWrite', None)
             return self._send_json(200, snapshot)
         except NotesError as error:
@@ -11545,6 +11557,66 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self._send_json(404, {"error": "PDF 文件不存在", "code": "not_found"})
         except (OSError, sqlite3.Error):
             return self._send_json(500, {"error": "无法读取或保存 PDF 批注", "code": "annotation_io"})
+
+    def _api_canvas_reader(self, route, query, *, write=False):
+        path, asset = query.get('path'), query.get('asset')
+        if (not isinstance(path, str) or not path or not isinstance(asset, str) or not asset
+                or route not in {'markdown', 'pdf', 'pdf/file', 'pdf/annotations'}):
+            return self._send_json(400, {'error': '画布或附件路径无效', 'code': 'invalid_path'})
+        canvas_path = Path(path)
+        version = query.get('assetRevision')
+        markdown = route == 'markdown'
+
+        def attachment():
+            if canvas_path.suffix.lower() != '.canvas' or not canvas_path.is_file() or not is_authorized(canvas_path):
+                raise NotesError('画布路径未授权。', status=403, code='forbidden')
+            root = canvas_assets_root(canvas_path)
+            _, target = _resolve_external_asset(root, asset)
+            if target.suffix.lower() not in ({'.md', '.markdown'} if markdown else {'.pdf'}):
+                raise NotesError('附件格式无效。', status=422, code='invalid_attachment')
+            if not target.is_file():
+                raise FileNotFoundError(target)
+            if any(_is_link_or_reparse(part) for part in (target, *target.parents) if part == root or root in part.parents):
+                raise NotesError('附件路径未授权。', status=403, code='forbidden')
+            return target
+
+        def sidecar_for(target, suffix):
+            sidecar = target.with_name(target.name + suffix)
+            if (sidecar.exists() or sidecar.is_symlink()) and _is_link_or_reparse(sidecar):
+                raise NotesError('批注路径未授权。', status=403, code='forbidden')
+            return sidecar
+
+        def pdf_with_annotations():
+            target = attachment()
+            note_pdf_annotations.check_asset(target.stat(), version)
+            return target, sidecar_for(target, canvas_reader.PDF_SIDECAR)
+
+        try:
+            if route == 'pdf/annotations':
+                return self._api_pdf_annotation_records(pdf_with_annotations, version, query.get('edit') == '1',
+                                                        query if write else None, CANVAS_FILE_MUTATION_LOCK, _atomic_write_bytes)
+            if markdown:
+                with (_cross_process_mutation_lock() if not write else nullcontext()), CANVAS_FILE_MUTATION_LOCK:
+                    target = attachment()
+                    result = canvas_reader.markdown_document(target, sidecar_for(target, canvas_reader.MARKDOWN_SIDECAR),
+                                                            query if write else None, _atomic_write_bytes)
+                return self._send_json(200, result)
+            target = attachment()
+            with target.open('rb') as stream:
+                info = os.fstat(stream.fileno())
+                if version or route == 'pdf/file':
+                    note_pdf_annotations.check_asset(info, version)
+                if route == 'pdf':
+                    return self._send_json(200, {'name': target.name, 'assetRevision': note_pdf_annotations.asset_revision(info)})
+                return self._send_local_file(target, 'application/pdf', '读取画布 PDF 失败', opened_file=stream)
+        except ExternalCanvasImportError:
+            return self._send_json(403, {'error': '附件路径未授权', 'code': 'forbidden'})
+        except NotesError as error:
+            return self._send_notes_error(error)
+        except FileNotFoundError:
+            return self._send_json(404, {'error': '附件不存在', 'code': 'not_found'})
+        except (OSError, ValueError):
+            return self._send_json(500, {'error': '无法读取或保存画布附件', 'code': 'read_failed'})
 
     def _api_note_pdf_import(self, query: dict):
         origin = self.headers.get('Origin')
@@ -13665,6 +13737,18 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         target = attach_dir / f"{digest}{'.md' if suffix == '.markdown' else suffix}"
         try:
             attach_dir.mkdir(parents=True, exist_ok=True)
+            if target.suffix == '.md':
+                # The import hash is a filename seed, since the reader can edit
+                # the attachment in place after import.
+                same = next((candidate for candidate in attach_dir.glob('*.md')
+                             if candidate.is_file() and not _is_link_or_reparse(candidate)
+                             and candidate.stat().st_size == len(content) and candidate.read_bytes() == content), None)
+                number = 1
+                while same is None and os.path.lexists(target):
+                    number += 1
+                    target = attach_dir / f'{digest}-{number}.md'
+                if same is not None:
+                    target = same
             if not target.is_file():
                 _atomic_write_bytes(target, content)
         except OSError as err:
@@ -13675,80 +13759,6 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             "assetPath": relative,
             "name": source_name,
         })
-
-    def _api_canvas_annotation(self, raw_path: str, asset_path: str):
-        """读取某个 PDF 附件旁的批注伴生文件 `<pdf>.annot.json`；不存在则返回空。"""
-        if not raw_path or not asset_path:
-            return self._send_json(400, {"error": "缺少画布或附件路径"})
-        canvas_path = Path(raw_path)
-        if not canvas_path.is_file() or not is_authorized(canvas_path):
-            return self._send_json(403, {"error": "画布路径未授权"})
-        try:
-            target = _resolve_canvas_asset(canvas_path, asset_path + ".annot.json")
-        except ValueError as err:
-            return self._send_json(403, {"error": str(err)})
-        if not target.is_file():
-            return self._send_json(200, {"ok": True, "annotation": None})
-        try:
-            data = json.loads(target.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as err:
-            return self._send_json(500, {"error": f"读取批注失败：{err}"})
-        self._send_json(200, {"ok": True, "annotation": data})
-
-    def _api_save_canvas_annotation(self, body: dict):
-        """原子写入 PDF 附件旁的批注伴生文件 `<pdf>.annot.json`（批注属于论文，随 PDF 走）。"""
-        raw = (body.get("path") or "").strip()
-        asset = (body.get("asset") or "").strip()
-        payload = body.get("data")
-        if not raw or not asset or not isinstance(payload, dict):
-            return self._send_json(400, {"error": "缺少 path / asset / data"})
-        canvas_path = Path(raw)
-        if not canvas_path.is_file() or not is_authorized(canvas_path):
-            return self._send_json(403, {"error": "画布路径未授权"})
-        try:
-            pdf_target = _resolve_canvas_asset(canvas_path, asset)
-            annot_target = _resolve_canvas_asset(canvas_path, asset + ".annot.json")
-        except ValueError as err:
-            return self._send_json(403, {"error": str(err)})
-        if pdf_target.suffix.lower() not in (".pdf", ".md") or not pdf_target.is_file():
-            return self._send_json(404, {"error": "附件不存在"})
-        try:
-            _atomic_write_json(annot_target, payload)
-        except OSError as err:
-            return self._send_json(500, {"error": f"保存批注失败：{err}"})
-        self._send_json(200, {"ok": True})
-
-    def _api_node_annotations(self, raw_path: str):
-        """读取画布正文节点的阅读批注；批注独立于 `.canvas` 正文与布局。"""
-        if not raw_path:
-            return self._send_json(400, {"error": "缺少画布路径"})
-        canvas_path = Path(raw_path)
-        if not canvas_path.is_file() or not is_authorized(canvas_path):
-            return self._send_json(403, {"error": "画布路径未授权"})
-        target = canvas_assets_root(canvas_path) / "node-annotations.json"
-        if not target.is_file():
-            return self._send_json(200, {"ok": True, "annotations": None})
-        try:
-            data = json.loads(target.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as err:
-            return self._send_json(500, {"error": f"读取节点批注失败：{err}"})
-        self._send_json(200, {"ok": True, "annotations": data})
-
-    def _api_save_node_annotations(self, body: dict):
-        """原子写入 `<画布名>.assets/node-annotations.json`。"""
-        raw = (body.get("path") or "").strip()
-        payload = body.get("data")
-        if not raw or not isinstance(payload, dict):
-            return self._send_json(400, {"error": "缺少 path / data"})
-        canvas_path = Path(raw)
-        if not canvas_path.is_file() or not is_authorized(canvas_path):
-            return self._send_json(403, {"error": "画布路径未授权"})
-        target = canvas_assets_root(canvas_path) / "node-annotations.json"
-        try:
-            _atomic_write_json(target, payload)
-        except OSError as err:
-            return self._send_json(500, {"error": f"保存节点批注失败：{err}"})
-        self._send_json(200, {"ok": True})
 
     def _api_export_markdown(self, body: dict):
         """把当前编辑中的画布数据导出到用户选择目录下的 Markdown 包裹文件夹。"""

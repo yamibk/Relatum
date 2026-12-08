@@ -270,7 +270,8 @@ class FeatureProfileTests(unittest.TestCase):
                      ('canvas', 'canvas.editor'), ('notes', 'canvas', 'canvas.quicknotes')):
             profile = self.only(*keys)
             for resource in resources:
-                self.assertEqual(profile.resource_allowed(resource), 'notes' in keys and 'notes.mermaid' in keys)
+                self.assertEqual(profile.resource_allowed(resource),
+                                 'canvas.editor' in keys or ('notes' in keys and 'notes.mermaid' in keys))
             self.assertEqual(profile.resource_allowed('mermaid-renderer.js'),
                              'canvas.editor' in keys or 'canvas.quicknotes' in keys)
         profile = self.only('notes', 'notes.mermaid')

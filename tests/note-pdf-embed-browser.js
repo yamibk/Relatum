@@ -17,6 +17,7 @@ const notesOnly = args.includes('--notes-only');
 const navigationOnly = args.includes('--navigation-memory');
 const databaseOnly = args.includes('--database-attachment');
 const saveOnly = args.includes('--save-attachment');
+const canvasReaderOnly = args.includes('--canvas-reader');
 const repo = path.join(__dirname, '..');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'relatum-note-pdf-embed-'));
 const notes = path.join(root, 'notes');
@@ -130,11 +131,23 @@ async function waitFor(check, description = 'the test host') {
   for (let number = 1; number <= 52; number++) fs.writeFileSync(path.join(notes, 'Reading ' + number + '.md'), '');
   const canvasPath = path.join(root, 'canvases', 'Lab.canvas');
   const canvasAttachment = path.join(root, 'canvases', 'Lab.assets', 'attachments', 'lab.pdf');
-  if (!notesOnly && !native) {
+  const canvasMarkdown = path.join(path.dirname(canvasAttachment), 'shared.md');
+  const prose = '# Shared title\r\n\r\nA paragraph to annotate.\r\n\r\n' +
+    '![](figure.png)\r\n\r\n| A | B |\r\n| --- | --- |\r\n| 1 | 2 |\r\n\r\n' +
+    '$$\r\nx^2\r\n$$\r\n\r\n```mermaid\r\nflowchart LR\r\n  A --> B\r\n```\r\n\r\n' +
+    Array.from({ length: 320 }, (_, i) => `## Heading ${i}\r\n\r\n${'Long document text. '.repeat(5)}\r\n`).join('\r\n');
+  if (canvasReaderOnly || !notesOnly && !native) {
     fs.mkdirSync(path.dirname(canvasAttachment), { recursive: true });
     fs.writeFileSync(canvasAttachment, pdf);
+    fs.writeFileSync(canvasMarkdown, '\ufeff' + prose);
+    fs.writeFileSync(path.join(path.dirname(canvasAttachment), 'figure.png'), Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/qV0AAAAASUVORK5CYII=', 'base64'));
     fs.writeFileSync(canvasPath, JSON.stringify({ version: 2, nodes: [
       { id: 'lab', kind: 'pdf', name: 'PDF fixture', assetPath: 'attachments/lab.pdf', x: 120, y: 120, width: 420, height: 320 },
+      { id: 'text', kind: 'card', text: 'Node fixture', body: '# Node title\n\nNode body text.', x: 510, y: 110 },
+      { id: 'shared', kind: 'md', name: 'Markdown fixture', assetPath: 'attachments/shared.md', x: 490, y: 280, width: 310, height: 180 },
+      { id: 'duplicate', kind: 'md', name: 'Shared reference', assetPath: 'attachments/shared.md', x: 805, y: 280, width: 300, height: 180 },
+      { id: 'code', kind: 'code', language: 'python', body: 'print(1)', text: 'Code fixture', x: 850, y: 95 },
     ], edges: [] }));
   }
   const port = await freePort(), origin = 'http://127.0.0.1:' + port;
@@ -161,6 +174,12 @@ async function waitFor(check, description = 'the test host') {
   if (notesOnly) command.push('--launch-profile', JSON.stringify({
     version: 1, features: Object.fromEntries(features.map(({ id }) => [id, id === 'notes'])),
   }));
+  if (canvasReaderOnly) {
+    command.push('--launch-profile', JSON.stringify({
+      version: 1, features: Object.fromEntries(features.map(({ id }) => [id, id === 'canvas' || id === 'canvas.editor'])),
+    }));
+    command.push(canvasPath);
+  }
   let host, exited, browser, page, logs = '';
   async function launch() {
     host = spawn(python, command, { cwd: repo, windowsHide: true, env: {
@@ -182,8 +201,184 @@ async function waitFor(check, description = 'the test host') {
     page.setDefaultTimeout(12000);
   }
 
+  async function checkCanvasPdf(canvasPage) {
+    const node = canvasPage.locator('.node[data-id="lab"]');
+    await node.locator('canvas').first().waitFor();
+    await node.dblclick();
+    const reader = canvasPage.locator('.canvas-reader-overlay[data-kind="pdf"]');
+    await reader.locator('.note-pdf-scroll canvas').first().waitFor();
+    await reader.getByRole('button', { name: /^(Annotate|批注)$/ }).click();
+    await reader.getByRole('button', { name: /^(Sticky note|便签)$/ }).click();
+    await reader.locator('.note-pdf-annotations').first().click({ position: { x: 65, y: 105 } });
+    await reader.getByRole('textbox', { name: /^(Sticky note text|便签内容)$/ }).fill('Lab annotation');
+    await reader.getByRole('button', { name: /^(Close|关闭)$/ }).click();
+    await reader.waitFor({ state: 'hidden' });
+    await waitFor(() => {
+      const sidecar = canvasAttachment + '.reader-pdf.json';
+      return fs.existsSync(sidecar) && JSON.parse(fs.readFileSync(sidecar)).annotations.some(item => item.text === 'Lab annotation');
+    }, 'canvas PDF annotation');
+    assert.deepEqual(fs.readFileSync(canvasAttachment), pdf);
+  }
+
+  async function checkCanvasMarkdown() {
+    const overlay = page.locator('.canvas-reader-overlay');
+    const host = overlay.locator('.note-live-editor-host');
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await page.evaluate(() => {
+      const original = Element.prototype.animate;
+      window.readerMotions = [];
+      Element.prototype.animate = function (frames, options) {
+        if (this.matches('.canvas-reader-overlay')) readerMotions.push(frames.at(-1).opacity);
+        return original.call(this, frames, options);
+      };
+    });
+    const open = async id => {
+      await page.locator(`.node[data-id="${id}"]`).click();
+      await page.keyboard.press('f');
+      await host.locator('.cm-editor').waitFor();
+    };
+    async function select(value) {
+      await host.evaluate((el, text) => {
+        const view = RelatumCodeMirror.EditorView.findFromDOM(el.querySelector('.cm-editor'));
+        const from = view.state.doc.toString().indexOf(text);
+        if (from < 0) throw new Error('Missing source: ' + text);
+        view.dispatch({ selection: { anchor: from, head: from + text.length }, scrollIntoView: true });
+        view.focus();
+      }, value);
+    }
+    const read = () => host.evaluate(el => RelatumCodeMirror.EditorView.findFromDOM(el.querySelector('.cm-editor')).state.doc.toString());
+    const close = async () => {
+      await overlay.getByRole('button', { name: /^(Close|关闭)$/ }).click();
+      await overlay.waitFor({ state: 'hidden' });
+    };
+    const geometry = () => host.locator('.cm-content').evaluate(content => {
+      const rect = content.getBoundingClientRect();
+      const shell = content.closest('.canvas-reader-surface').getBoundingClientRect();
+      const style = getComputedStyle(content);
+      return { left: rect.left - shell.left, width: rect.width, top: rect.top + parseFloat(style.paddingTop) - shell.top,
+        size: parseFloat(style.fontSize) };
+    });
+    const screenshot = process.env.RELATUM_ARTIFACT_DIR && !native
+      ? name => page.screenshot({ path: path.join(process.env.RELATUM_ARTIFACT_DIR, name), scale: 'css', animations: 'disabled' }) : () => {};
+    await open('text');
+    await host.locator('.cm-content').getByText('Node title', { exact: true }).waitFor();
+    await overlay.evaluate(async el => { await Promise.all(el.getAnimations({ subtree: true }).map(animation => animation.finished.catch(() => {}))); });
+    const initial = await geometry();
+    assert(initial.left >= 24 && initial.top >= 28 && initial.width <= 761 && initial.size > 17, JSON.stringify(initial));
+    const cardSpace = await overlay.evaluate(el => {
+      const card = el.querySelector('.canvas-reader-card');
+      return el.clientHeight - card.offsetHeight;
+    });
+    assert(cardSpace <= 98, 'a short document should still fill the reader height');
+    assert.equal(await overlay.evaluate(el => document.activeElement === el.querySelector('[role="dialog"]')), true);
+    assert.equal(await overlay.locator('.canvas-reader-close').evaluate(el => el.matches(':focus-visible')), false);
+    const palette = overlay.getByRole('combobox', { name: /^(Annotation color|批注颜色)$/ });
+    await palette.press('ArrowDown');
+    await overlay.getByRole('option', { name: /^(Green|绿色)$/ }).waitFor();
+    assert.deepEqual(await geometry(), initial);
+    await screenshot('canvas-reader-colors.png');
+    await page.keyboard.press('Escape');
+    assert.equal(await palette.getAttribute('aria-expanded'), 'false');
+    assert(await overlay.isVisible());
+    await palette.click();
+    await overlay.getByRole('option', { name: /^(Green|绿色)$/ }).click();
+    assert.equal(await palette.getAttribute('aria-expanded'), 'false');
+    await select('Node body text.');
+    await page.keyboard.insertText('**Node body** text.');
+    await select('Node body');
+    await overlay.getByRole('button', { name: /^(Highlight|高亮)$/ }).click();
+    await overlay.locator('.canvas-reader-mark-highlight.canvas-reader-mark-green').waitFor();
+    await close();
+    assert.deepEqual(await page.evaluate(() => readerMotions), [1, 0]);
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    assert(await page.evaluate(() => EditorShell.saveNow()));
+    const node = JSON.parse(fs.readFileSync(canvasPath)).nodes.find(item => item.id === 'text');
+    assert.equal(node.bodyFormat, 'markdown');
+    assert.match(node.body, /\*\*Node body\*\*/);
+    assert.equal(node.bodyAnnotations.records.length, 1);
+
+    await open('shared');
+    const figure = host.locator('img[src*="figure.png"]');
+    await figure.waitFor();
+    assert(await figure.evaluate(image => image.naturalWidth > 0));
+    await host.locator('table').first().waitFor();
+    await host.locator('mjx-container').first().waitFor();
+    await host.locator('.mermaid-diagram svg').first().waitFor();
+    await select('paragraph to annotate');
+    await overlay.getByRole('button', { name: /^(Underline|下划线)$/ }).click();
+    await select('A ');
+    await page.keyboard.press('ArrowLeft');
+    const ime = await page.context().newCDPSession(page);
+    await ime.send('Input.imeSetComposition', { text: 'zhong', selectionStart: 5, selectionEnd: 5 });
+    await ime.send('Input.imeSetComposition', { text: '', selectionStart: 0, selectionEnd: 0 });
+    assert(!(await read()).includes('zhong'));
+    await ime.send('Input.imeSetComposition', { text: 'zhong', selectionStart: 5, selectionEnd: 5 });
+    await ime.send('Input.insertText', { text: '中文 ' });
+    await ime.detach();
+    await select('paragraph to annotate');
+    await page.keyboard.press('Backspace');
+    assert.equal(await overlay.locator('.canvas-reader-mark-underline').count(), 0);
+    await page.keyboard.press('Control+z');
+    await overlay.locator('.canvas-reader-mark-underline').waitFor();
+    const beforeOutline = await geometry();
+    await overlay.getByRole('button', { name: /^(Outline|大纲)$/ }).click();
+    assert.deepEqual(await geometry(), beforeOutline);
+    assert.equal(await overlay.locator('.canvas-reader-sidebar').evaluate(el => getComputedStyle(el).position), 'absolute');
+    await overlay.locator('.canvas-reader-outline').getByText('Heading 200', { exact: true }).click();
+    await screenshot('canvas-reader-outline.png');
+    await overlay.getByRole('button', { name: /^(Source|源码)$/ }).click();
+    await host.locator('.cm-content').getByText(/Heading 200/).waitFor();
+    await close();
+    const source = fs.readFileSync(canvasMarkdown, 'utf8');
+    assert(source.startsWith('\ufeff# Shared title\r\n'));
+    assert(source.includes('中文 A paragraph to annotate.'));
+    assert(!source.includes('zhong'));
+    assert(source.includes('\r\n## Heading 319\r\n'));
+    await open('duplicate');
+    if (!native) {
+      const size = page.viewportSize();
+      await page.setViewportSize({ width: 540, height: 760 });
+      const narrow = await geometry();
+      await overlay.getByRole('button', { name: /^(Outline|大纲)$/ }).click();
+      const covered = await geometry();
+      assert.deepEqual([covered.left, covered.width], [narrow.left, narrow.width]);
+      const sidebarBox = await overlay.locator('.canvas-reader-sidebar').boundingBox();
+      const textBox = await host.locator('.cm-content').boundingBox();
+      assert(sidebarBox.x < textBox.x + textBox.width, 'the narrow outline covers the right side of the document');
+      await screenshot('canvas-reader-narrow.png');
+      await overlay.getByRole('button', { name: /^(Close outline|收起大纲)$/ }).click();
+      await page.setViewportSize(size);
+    }
+    await select('paragraph to annotate');
+    await overlay.locator('.canvas-reader-mark-underline').waitFor();
+    assert((await read()).includes('中文 A paragraph to annotate.'));
+    await page.keyboard.press('ArrowLeft');
+    await page.keyboard.press('Escape');
+    await overlay.waitFor({ state: 'hidden' });
+
+    const code = page.locator('.node[data-id="code"]');
+    await code.click();
+    await page.keyboard.press('f');
+    const codeReader = page.locator('[data-role="text-reader"]');
+    await codeReader.locator('pre code').click();
+    const textarea = codeReader.locator('textarea');
+    await textarea.fill('print(2)');
+    await textarea.press('Escape');
+    assert.equal(await codeReader.locator('pre code').textContent(), 'print(2)');
+    await page.keyboard.press('Escape');
+    await codeReader.waitFor({ state: 'hidden' });
+  }
+
   try {
     await launch();
+    if (canvasReaderOnly) {
+      const server = native ? new URL(page.url()).origin : origin;
+      if (!native || !page.url().includes('/editor.html')) await page.goto(server + '/editor.html?file=' + encodeURIComponent(canvasPath));
+      await checkCanvasMarkdown();
+      await checkCanvasPdf(page);
+      console.log('Canvas reader passed (' + (native ? 'WebView2' : 'Edge') + ', canvas-only)');
+      return;
+    }
     await page.addInitScript(() => {
       localStorage.setItem('canvas:toolbarLanguage', 'en');
       localStorage.setItem('canvas:startWorkspace:v1', 'notes');
@@ -1193,20 +1388,7 @@ async function waitFor(check, description = 'the test host') {
       const canvasPage = await browser.newPage({ viewport: { width: 1260, height: 820 }, reducedMotion: 'reduce' });
       try {
         await canvasPage.goto(appUrl + '/editor.html?file=' + encodeURIComponent(canvasPath));
-        const node = canvasPage.locator('.node[data-id="lab"]');
-        await node.locator('canvas').first().waitFor();
-        await node.dblclick();
-        const reader = canvasPage.locator('[data-role="pdf-reader"]');
-        await reader.locator('.pdf-reader-canvas').first().waitFor();
-        await reader.locator('[data-pdf-tool="note"]').click();
-        await reader.locator('.pdf-note-layer').first().click({ position: { x: 65, y: 105 } });
-        await reader.locator('.pdf-note-text').fill('Lab annotation');
-        await waitFor(() => {
-          const sidecar = canvasAttachment + '.annot.json';
-          if (!fs.existsSync(sidecar)) return false;
-          return JSON.parse(fs.readFileSync(sidecar)).pages['1']?.some(item => item.text === 'Lab annotation');
-        });
-        assert.deepEqual(fs.readFileSync(canvasAttachment), pdf);
+        await checkCanvasPdf(canvasPage);
       } finally { await canvasPage.close(); }
     }
     await checkNavigationMemory();

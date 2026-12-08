@@ -480,6 +480,8 @@
       textBindToggle: '绑定到所选节点 / 解除跟随', textConvertMindmap: '将文本框转为所选节点的导图子节点',
       panSpeed: '方向键平移速度', panInertia: '拖拽惯性',
       zoomSpeed: '滚轮缩放速度',
+      readerFontScale: '放大阅读字号',
+      readerFontScaleHint: '适用于按 F 打开的节点正文和 Markdown 附件。',
       coordinatesVisible: '显示 xOy 坐标', axisOpacity: '坐标轴直线透明度',
       coordinateLabelsVisible: '显示坐标轴数字', centerCoordinateOrigin: '将坐标原点移到画面中心',
       guideHint: '随画布移动和缩放，可与任意背景同时使用。',
@@ -809,6 +811,8 @@
       textBindToggle: 'Bind to selected node / stop following', textConvertMindmap: 'Convert text box to child of selected node',
       panSpeed: 'Arrow-key pan speed', panInertia: 'Drag momentum',
       zoomSpeed: 'Scroll zoom speed',
+      readerFontScale: 'Reader text size',
+      readerFontScaleHint: 'Applies to node text and Markdown attachments opened with F.',
       coordinatesVisible: 'Show xOy coordinates', axisOpacity: 'Axis line opacity',
       coordinateLabelsVisible: 'Show axis numbers', centerCoordinateOrigin: 'Center the coordinate origin',
       guideHint: 'Moves and zooms with the canvas and works with every background.',
@@ -1182,7 +1186,7 @@
       if (leavingToStart || pageEl.classList.contains('start-route-leaving')) return;
       leavingToStart = true;
       commitPendingCanvasEdits();
-      if (dirty && (EMBED || autosaveEnabled())) {
+      if (window.CanvasModule?.hasReaderDraft?.() || dirty && (EMBED || autosaveEnabled())) {
         const saved = await save();
         if (!saved) {
           leavingToStart = false;
@@ -7783,6 +7787,7 @@
       { role: 'pan-speed', value: '8', event: 'input', key: 'canvas:panSpeed' },
       { role: 'pan-inertia', value: '0.15', event: 'input', key: 'canvas:panInertia' },
       { role: 'zoom-speed', value: '1', event: 'input', key: 'canvas:zoomSpeed' },
+      { role: 'reader-font-scale', value: '110', event: 'input', key: 'canvas:readerFontScale:v1' },
       { role: 'coordinates-visible', checked: false, event: 'change', key: 'canvas:coordinatesVisible:v1' },
       { role: 'axis-opacity', value: '1', event: 'input', key: 'canvas:axisOpacity:v1' },
       { role: 'coordinate-labels-visible', checked: false, event: 'change', key: 'canvas:coordinateLabelsVisible:v1' },
@@ -7808,6 +7813,25 @@
       { role: 'enable-autosave', checked: true, event: 'change', key: 'canvas:autosaveEnabled' },
       { role: 'enable-space-locate', checked: false, event: 'change', key: 'canvas:spaceLocateEnabled' },
     ];
+
+    const readerScale = content.querySelector('[data-role="reader-font-scale"]');
+    const readerScaleValue = content.querySelector('[data-role="reader-font-scale-val"]');
+    const readerScaleKey = 'canvas:readerFontScale:v1';
+    try {
+      const value = localStorage.getItem(readerScaleKey);
+      if (value && Number.isFinite(Number(value))) readerScale.value = value;
+    } catch (_) {}
+    function applyReaderScale() {
+      const scale = readerScale.valueAsNumber;
+      document.documentElement.style.setProperty('--canvas-reader-font-scale', scale / 100);
+      readerScaleValue.textContent = scale + '%';
+      readerScale.setAttribute('aria-valuetext', scale + '%');
+    }
+    applyReaderScale();
+    readerScale.addEventListener('input', () => {
+      applyReaderScale();
+      try { localStorage.setItem(readerScaleKey, readerScale.value); } catch (_) {}
+    });
 
     function resetPreferences(panel) {
       const keys = [];
@@ -7858,6 +7882,7 @@
         ['general', ['常规', 'General'], '<rect x="4" y="5" width="16" height="14" rx="2"/><path d="M8 10h8m-8 4h5"/>'],
         ['interaction', ['画布操作', 'Canvas actions'], '<path d="M12 3v18M3 12h18m-3-3 3 3-3 3M6 9l-3 3 3 3m3-9 3-3 3 3m-6 12 3 3 3-3"/>'],
         ['nodes', ['节点与提示', 'Nodes and tooltips'], '<rect x="3" y="4" width="7" height="6" rx="1"/><rect x="14" y="14" width="7" height="6" rx="1"/><path d="M6.5 10v5a2 2 0 0 0 2 2H14"/>'],
+        ['edit', ['编辑', 'Editing'], '<path d="M12 5H6a2 2 0 0 0-2 2v12a1 1 0 0 0 1 1h12a2 2 0 0 0 2-2v-6m-9 3 1-4 7-7a2 2 0 0 1 3 3l-7 7-4 1Z"/>'],
         ['view', ['视图', 'View'], '<path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.5"/>'],
         ['miscellaneous', ['杂项', 'Miscellaneous'], '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>'],
       ];
@@ -9447,8 +9472,12 @@
   function markClean(label) {
     dirty = false;
     setState(label || '已保存');
-    if (window.CanvasDesktop) window.CanvasDesktop.setDirty(false);
+    if (window.CanvasDesktop) window.CanvasDesktop.setDirty(!!window.CanvasModule?.hasReaderDraft?.());
   }
+
+  document.addEventListener('canvas:reader-dirty', event => {
+    window.CanvasDesktop?.setDirty(dirty || event.detail);
+  });
 
   function queueViewportSave(viewport) {
     pendingViewport = viewport;
@@ -10396,8 +10425,6 @@
           editPanel: document.querySelector('[data-role="edit-panel"]'),
           decorPanel: document.querySelector('[data-role="decor-panel"]'),
           textReader: document.querySelector('[data-role="text-reader"]'),
-          pdfReader: document.querySelector('[data-role="pdf-reader"]'),
-          mdReader: document.querySelector('[data-role="md-reader"]'),
           selToolbar: document.querySelector('[data-role="sel-toolbar"]'),
           textDock: document.querySelector('[data-role="text-format-dock"]'),
           formulaPanel: document.querySelector('[data-role="formula-panel"]'),
@@ -10592,6 +10619,7 @@
   }
 
   async function save() {
+    if (window.CanvasModule?.flushReader && !await window.CanvasModule.flushReader()) return false;
     commitPendingCanvasEdits();
     if (canvasData === null) return false;
     if (savePromise) {
@@ -10615,6 +10643,7 @@
   window.EditorShell = window.EditorShell || {};
   window.EditorShell.saveNow = save;
   window.EditorShell.getFilePath = function () { return filePath; };
+  window.CanvasDesktop?.addBeforeCloseHandler(() => window.CanvasModule?.hasOpenReader?.() ? save() : true);
 
   async function exportMarkdown() {
     if (isExporting || canvasData === null) return;
@@ -11202,6 +11231,12 @@
   window.addEventListener('beforeunload', (e) => {
     commitPendingCanvasEdits();
     unloadSaveBody = null;
+    if (window.CanvasModule?.hasReaderDraft?.()) {
+      e.preventDefault();
+      e.returnValue = '';
+      void window.CanvasModule.flushReader();
+      return;
+    }
     if (!dirty) return;
     const canAutosave = EMBED || autosaveEnabled();
     if (canAutosave) {

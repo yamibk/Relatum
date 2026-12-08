@@ -15,7 +15,8 @@ assert(html.includes('data-role="editor-settings-content" hidden'));
 const sections = new Map([...html.matchAll(/<section data-editor-settings-category="([^"]+)">([\s\S]*?)<\/section>/g)]
   .map(([, id, markup]) => [id, [...markup.matchAll(/<(?:input|select|button)\b[^>]*data-role="([^"]+)"/g)]
     .map(([, role]) => role)]));
-assert.deepEqual([...sections.keys()], ['general', 'interaction', 'nodes', 'view', 'miscellaneous']);
+assert.deepEqual([...sections.keys()], ['general', 'interaction', 'nodes', 'edit', 'view', 'miscellaneous']);
+assert.deepEqual(sections.get('edit'), ['reader-font-scale']);
 assert.deepEqual(sections.get('miscellaneous'), [
   'taskbook-archive-snapshot', 'taskbook-leaf-timer-buttons',
   'enable-inspector', 'enable-mindmap-inspector', 'enable-decor-inspector',

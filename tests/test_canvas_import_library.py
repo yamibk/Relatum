@@ -226,7 +226,7 @@ class CanvasImportLibraryTest(unittest.TestCase):
         self.assertEqual(rejected.exception.code, "SOURCE_TOO_LARGE")
         self.assertEqual(rejected.exception.status, 413)
 
-    def test_assets_copy_once_with_collision_and_without_annotations(self):
+    def test_assets_copy_once_with_collision_and_current_reader_sidecars(self):
         source = self.write_canvas(
             self.canvases_dir / "来源.canvas",
             {
@@ -247,7 +247,9 @@ class CanvasImportLibraryTest(unittest.TestCase):
         (source_assets / "images" / "photo.png.annot.json").write_text("{}", encoding="utf-8")
         (source_assets / "attachments" / "paper.pdf").write_bytes(b"pdf")
         (source_assets / "attachments" / "paper.pdf.annot.json").write_text("{}", encoding="utf-8")
+        (source_assets / "attachments" / "paper.pdf.reader-pdf.json").write_text("{}", encoding="utf-8")
         (source_assets / "attachments" / "note.md").write_text("# note", encoding="utf-8")
+        (source_assets / "attachments" / "note.md.reader-text.json").write_text("{}", encoding="utf-8")
         (source_assets / "node-annotations.json").write_text("{}", encoding="utf-8")
         target_assets = target.canvas_assets_root(target_canvas)
         (target_assets / "images").mkdir(parents=True)
@@ -271,6 +273,8 @@ class CanvasImportLibraryTest(unittest.TestCase):
             self.assertTrue((target_assets / copied).is_file())
         self.assertFalse((target_assets / "node-annotations.json").exists())
         self.assertFalse(any(target_assets.rglob("*.annot.json")))
+        for source_path, suffix in (("attachments/paper.pdf", ".reader-pdf.json"), ("attachments/note.md", ".reader-text.json")):
+            self.assertTrue((target_assets / (result["mapping"][source_path] + suffix)).is_file())
 
     def test_assets_can_copy_to_an_authorized_external_target(self):
         source = self.write_canvas(

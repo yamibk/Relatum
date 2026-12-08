@@ -730,6 +730,19 @@
             </span>
           </label>
         </section>
+        <section data-editor-settings-category="edit">
+          <label class="editor-setting editor-setting-range">
+            <strong id="editor-setting-reader-font-scale-label" data-editor-i18n="readerFontScale">放大阅读字号</strong>
+            <span class="editor-slider-val" data-role="reader-font-scale-val">110%</span>
+            <span class="settings-slider-track-wrap">
+              <input type="range" class="editor-slider-input" data-role="reader-font-scale"
+                     aria-labelledby="editor-setting-reader-font-scale-label" aria-describedby="editor-setting-reader-font-scale-hint"
+                     min="85" max="150" step="5" value="110">
+              <span class="settings-slider-tick" style="--default-pos:38.46%" aria-hidden="true"></span>
+            </span>
+            <small id="editor-setting-reader-font-scale-hint" data-editor-i18n="readerFontScaleHint">适用于按 F 打开的节点正文和 Markdown 附件。</small>
+          </label>
+        </section>
         <section data-editor-settings-category="view">
           <label class="editor-setting editor-setting-check">
             <input type="checkbox" data-role="coordinates-visible">
@@ -3026,17 +3039,6 @@
           <div class="text-reader-kicker" data-role="text-reader-kicker">索引节点</div>
           <h2 class="text-reader-title" data-role="text-reader-title">未命名索引</h2>
         </div>
-        <div class="node-reader-tools">
-          <button type="button" class="md-tool" data-role="node-annot-pen" title="钢笔：在正文上手绘批注（1 / P）">钢笔</button>
-          <button type="button" class="md-tool" data-role="node-annot-box" title="盒子：拖拽框出重点区域（2 / B）">盒子</button>
-          <span class="md-tool-colors">
-            <button type="button" class="md-color" data-node-annot-color="#e8482f" style="--mdc:#e8482f" title="红" aria-label="红"></button>
-            <button type="button" class="md-color" data-node-annot-color="#f4b740" style="--mdc:#f4b740" title="黄" aria-label="黄"></button>
-            <button type="button" class="md-color" data-node-annot-color="#3a9d5d" style="--mdc:#3a9d5d" title="绿" aria-label="绿"></button>
-            <button type="button" class="md-color" data-node-annot-color="#1a1a1a" style="--mdc:#1a1a1a" title="墨" aria-label="墨"></button>
-          </span>
-          <button type="button" class="md-tool" data-role="node-annot-eraser" title="橡皮：擦除整笔或盒子（3 / E）">橡皮</button>
-        </div>
         <div class="index-depth-switch" data-role="index-depth-switch" role="group" aria-label="目录最大层级">
           <button type="button" class="index-depth-opt" data-depth="2" title="只显示一、二级目录">2</button>
           <button type="button" class="index-depth-opt" data-depth="3" title="显示到三级目录">3</button>
@@ -3054,7 +3056,6 @@
       <div class="text-reader-main">
         <!-- 索引节点专用：左侧常驻目录栏（点目录项在右栏阅读，双击跳到画布节点）。仅索引模式显示。 -->
         <nav class="index-reader-nav" data-role="index-reader-nav" aria-label="索引目录" hidden></nav>
-        <nav class="text-reader-toc" data-role="text-reader-toc" aria-label="正文目录" hidden></nav>
         <div class="text-reader-scroll" data-role="text-reader-scroll" tabindex="0">
           <!-- 索引右栏小标题：当前正在阅读的目录项类型 + 名称。仅索引模式有内容时显示。 -->
           <div class="index-pane-head" data-role="index-pane-head" hidden>
@@ -3062,113 +3063,17 @@
             <h3 class="index-pane-title" data-role="index-pane-title"></h3>
           </div>
           <article class="text-reader-content" data-role="text-reader-content"></article>
-          <!-- 索引右栏 MD 专用宿主：在 .text-reader-content 之外，复用 MD 专用浮层的 .md-reader-content/.node-text
-               样式，使排版逐行与浮层一致 → 复刻的笔迹/盒子批注才能贴合。仅显示 MD 附件时启用。 -->
           <div class="index-pane-md-host" data-role="index-pane-md-host" hidden></div>
           <div class="text-reader-empty" data-role="text-reader-empty" hidden>
             <span data-role="text-reader-empty-text">这张索引节点还没有正文。点击这里开始录入内容。</span>
           </div>
-          <textarea class="text-reader-editor" data-role="text-reader-editor" hidden
-                    placeholder="输入正文。支持 Markdown 与数学公式；点击正文外区域返回阅读预览。"
+          <textarea class="text-reader-editor code-source-editor" data-role="text-reader-editor" hidden
+                    placeholder="直接输入代码。Tab 缩进，Shift+Tab 减少缩进。"
                     spellcheck="false"></textarea>
-          <div class="text-reader-editor text-reader-rich-editor" data-role="text-reader-rich-editor"
-               contenteditable="true" aria-label="正文富文本编辑器" data-editor-i18n-aria="richBodyEditor" spellcheck="false" hidden></div>
         </div>
       </div>
       <footer class="text-reader-foot" data-role="text-reader-foot">
-        点击正文编辑 · <kbd>1</kbd>钢笔 <kbd>2</kbd>盒子 <kbd>3</kbd>橡皮 · 再按一次取消工具 · <kbd>Ctrl</kbd>+<kbd>Z</kbd>/<kbd>Y</kbd> 撤销重做 · 正文变化时空间批注自动清除 · <kbd>F</kbd> / <kbd>Esc</kbd> 返回画布
-      </footer>
-    </section>
-  </div>
-
-  <!-- PDF 阅读 + 批注浮层：双击 PDF 附件 / 单选后按 F 打开 -->
-  <div class="pdf-reader-overlay" data-role="pdf-reader" hidden>
-    <section class="pdf-reader-card" role="dialog" aria-modal="true" aria-label="PDF 阅读与批注">
-      <header class="pdf-reader-head">
-        <h2 class="pdf-reader-title" data-role="pdf-reader-title">PDF</h2>
-        <div class="pdf-reader-tools" role="toolbar" aria-label="批注工具">
-          <button type="button" class="pdf-tool" data-pdf-tool="thl" title="划词高光：选中原文加高光（1）">划词高光</button>
-          <button type="button" class="pdf-tool" data-pdf-tool="tul" title="划词下划线：选中原文加下划线（2）">下划线</button>
-          <button type="button" class="pdf-tool" data-pdf-tool="pen" title="钢笔（3）">钢笔</button>
-          <button type="button" class="pdf-tool" data-pdf-tool="hl" title="荧光笔（4）">荧光笔</button>
-          <button type="button" class="pdf-tool" data-pdf-tool="box" title="盒子：拖拽框出重点区域（5）">盒子</button>
-          <button type="button" class="pdf-tool" data-pdf-tool="note" title="便签：点空白处贴便签（6）">便签</button>
-          <button type="button" class="pdf-tool" data-pdf-tool="eraser" title="橡皮（7）">橡皮</button>
-          <span class="pdf-tool-sep"></span>
-          <div class="pdf-color-dd" data-role="pdf-color-dd">
-            <button type="button" class="pdf-color-trigger" data-role="pdf-color-trigger" title="颜色与粗细">
-              <span class="pdf-color-dot" data-role="pdf-color-dot"></span>
-              <span class="pdf-color-caret">▾</span>
-            </button>
-            <div class="pdf-color-pop" data-role="pdf-color-pop" hidden>
-              <div class="pdf-color-grid" data-role="pdf-colors"></div>
-              <div class="pdf-size-row">
-                <span class="pdf-size-label">大小</span>
-                <input type="range" class="pdf-size-range" data-role="pdf-size" min="1" max="5" step="0.5" value="2" aria-label="笔与荧光笔粗细">
-                <span class="pdf-size-val" data-role="pdf-size-val">2.0</span>
-              </div>
-            </div>
-          </div>
-          <span class="pdf-tool-sep"></span>
-          <button type="button" class="pdf-tool pdf-tool-ghost" data-role="pdf-undo" title="撤销（Ctrl+Z）">↶</button>
-          <button type="button" class="pdf-tool pdf-tool-ghost" data-role="pdf-redo" title="重做（Ctrl+Y）">↷</button>
-          <button type="button" class="pdf-tool pdf-tool-ghost" data-role="pdf-clear-page" title="清空本页批注">清空本页</button>
-          <span class="pdf-reader-status" data-role="pdf-reader-status"></span>
-        </div>
-        <button type="button" class="pdf-reader-close" data-role="pdf-reader-close"
-                aria-label="关闭阅读窗口">×</button>
-      </header>
-      <div class="pdf-reader-scroll" data-role="pdf-reader-scroll" tabindex="0">
-        <div class="pdf-reader-pages" data-role="pdf-reader-pages"></div>
-      </div>
-      <footer class="pdf-reader-foot">
-        <kbd>1</kbd>划词高光 <kbd>2</kbd>下划线 <kbd>3</kbd>钢笔 <kbd>4</kbd>荧光笔 <kbd>5</kbd>盒子 <kbd>6</kbd>便签 <kbd>7</kbd>橡皮 · 只读时点已有标注可改色 / 删 · <kbd>Ctrl</kbd>+<kbd>Z</kbd>/<kbd>Y</kbd> 撤销重做 · 批注随 PDF 保存（伴生文件）· <kbd>Esc</kbd> 返回画布
-      </footer>
-    </section>
-  </div>
-
-  <!-- Markdown 附件阅读浮层：双击 MD 附件 / 单选后按 F 打开，大版面只读阅读 + 复用选区高光 -->
-  <div class="text-reader-overlay md-reader-overlay" data-role="md-reader" hidden>
-    <section class="text-reader-card" role="dialog" aria-modal="true" aria-label="Markdown 附件阅读">
-      <header class="text-reader-head">
-        <div>
-          <div class="text-reader-kicker">MARKDOWN 附件</div>
-          <h2 class="text-reader-title" data-role="md-reader-title">Markdown 文档</h2>
-        </div>
-        <div class="md-reader-tools">
-          <button type="button" class="md-tool" data-role="md-open-external"
-                  title="用系统默认程序（如 Typora）打开这份 Markdown 副本编辑">外部打开</button>
-          <span class="md-tool-sep"></span>
-          <button type="button" class="md-tool" data-role="md-pen"
-                   title="钢笔：在正文上手绘批注（1 / P）">钢笔</button>
-          <button type="button" class="md-tool" data-role="md-box"
-                  title="盒子：拖拽框出重点区域（2 / B）">盒子</button>
-          <span class="md-tool-colors">
-            <button type="button" class="md-color" data-md-color="#e8482f" style="--mdc:#e8482f" title="红" aria-label="红"></button>
-            <button type="button" class="md-color" data-md-color="#f4b740" style="--mdc:#f4b740" title="黄" aria-label="黄"></button>
-            <button type="button" class="md-color" data-md-color="#3a9d5d" style="--mdc:#3a9d5d" title="绿" aria-label="绿"></button>
-            <button type="button" class="md-color" data-md-color="#1a1a1a" style="--mdc:#1a1a1a" title="墨" aria-label="墨"></button>
-          </span>
-          <button type="button" class="md-tool" data-role="md-eraser"
-                  title="橡皮：擦笔迹、盒子，也能点掉文字高光 / 字色 / 字号（3 / E）">橡皮</button>
-          <span class="md-tool-sep"></span>
-          <label class="reader-opacity-control" title="调节阅读窗口透明度：往左让画布隐约透出，往右更纯净专注">
-            <span>透明度</span>
-            <input type="range" data-role="reader-opacity" min="50" max="100" step="1" value="80" aria-label="阅读窗口透明度">
-            <output data-role="reader-opacity-val">80%</output>
-          </label>
-          <button type="button" class="text-reader-close" data-role="md-reader-close"
-                  aria-label="关闭阅读窗口">×</button>
-        </div>
-      </header>
-      <div class="text-reader-main">
-        <nav class="text-reader-toc" data-role="md-reader-toc" aria-label="附件目录" hidden></nav>
-        <div class="text-reader-scroll" data-role="md-reader-scroll" tabindex="0">
-          <article class="md-reader-content" data-role="md-reader-content"></article>
-        </div>
-      </div>
-      <footer class="text-reader-foot">
-        选中文字加高光 / 字色 / 字号 · <kbd>1</kbd>钢笔 <kbd>2</kbd>盒子 <kbd>3</kbd>橡皮 · 再按一次取消工具 · 未选工具时点盒子可换色 / <kbd>Delete</kbd> 删除 · <kbd>Ctrl</kbd>+<kbd>Z</kbd>/<kbd>Y</kbd> 撤销重做 · 批注随附件保存 · <kbd>F</kbd> / <kbd>Esc</kbd> 返回
+        <kbd>F</kbd> / <kbd>Esc</kbd> 返回画布
       </footer>
     </section>
   </div>

@@ -1,6 +1,6 @@
 import { loadPdfLibrary, openPdfDocument } from './pdf-runtime.js';
 import { startEmbedResize } from './note-embed-resize.js';
-import { createAnnotationStore, matchesPdfAttachment } from './note-pdf-annotation-state.js';
+import { createAnnotationStore, matchesPdfAttachment, notePdfBackend } from './note-pdf-annotation-state.js';
 import { createAnnotationTools, mountAnnotationPage, mountTextSelection } from './note-pdf-annotation-layer.js';
 import { wrapPdfScroll } from './note-pdf-scrollbar.js';
 
@@ -14,8 +14,6 @@ const element = (tag, className, value) => {
   return node;
 };
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
-const queryFor = ({ path, id, source }) =>
-  new URLSearchParams({ note: path, id, ...(source === 'database' && { source }) });
 const cancel = task => task?.cancel();
 
 function pageText(items) {
@@ -42,7 +40,7 @@ function pageText(items) {
   return { text, offsets };
 }
 
-function createReader(stage, { copy, button, initial, current, onPage, onError, onName, store, annotationTools, scroll, onAnnotation }) {
+function createReader(stage, { copy, button, initial, current, onPage, onError, onName, store, backend, annotationTools, scroll, onAnnotation }) {
   const lifetime = new AbortController(), { signal } = lifetime;
   const stack = element('div', 'note-pdf-pages');
   stage.append(stack);
@@ -426,8 +424,8 @@ function createReader(stage, { copy, button, initial, current, onPage, onError, 
 
   async function start(attachment) {
     try {
-      const query = queryFor(attachment);
-      const response = await fetch('/api/note-pdf?' + query, { signal });
+      const query = new URLSearchParams(backend.location(attachment));
+      const response = await fetch(backend.base + '?' + query, { signal });
       const metadata = await response.json();
       if (!alive()) return false;
       if (!response.ok) throw Object.assign(new Error(metadata.error), { code: metadata.code, status: response.status });
@@ -435,7 +433,7 @@ function createReader(stage, { copy, button, initial, current, onPage, onError, 
       query.set('assetRevision', metadata.assetRevision);
       library = await loadPdfLibrary();
       if (!alive()) return false;
-      loadingTask = openPdfDocument(library, '/api/note-pdf/file?' + query, { disableStream: true, disableAutoFetch: true });
+      loadingTask = openPdfDocument(library, backend.base + '/file?' + query, { disableStream: true, disableAutoFetch: true });
       const document = await loadingTask.promise;
       if (!alive()) return false;
       const page = await document.getPage(1);
@@ -495,10 +493,10 @@ function createReader(stage, { copy, button, initial, current, onPage, onError, 
   };
 }
 
-export function create({ language, isCurrent, icon, onDirty, confirmReload, notify, saveAttachment }) {
+export function create({ language, isCurrent, icon, onDirty, confirmReload, notify, saveAttachment, backend = notePdfBackend }) {
   const entries = new Map();
   const copy = (zh, en) => language() === 'en' ? en : zh;
-  const store = createAnnotationStore(onDirty);
+  const store = createAnnotationStore(onDirty, backend);
   const button = (label, action, className, glyph) => {
     const node = element('button', className, glyph ? '' : label);
     node.type = 'button'; node.title = label; node.setAttribute('aria-label', label);
@@ -569,7 +567,7 @@ export function create({ language, isCurrent, icon, onDirty, confirmReload, noti
     const current = () => present(entry) && entry.reader === reader;
     const reader = createReader(stage, {
       copy, button, initial: entry.resume, current,
-      store, annotationTools: entry.annotationTools, scroll: entry.scroll,
+      store, backend, annotationTools: entry.annotationTools, scroll: entry.scroll,
       onAnnotation(session) {
         if (!entry.annotationHint) return;
         const update = () => {
@@ -645,6 +643,10 @@ export function create({ language, isCurrent, icon, onDirty, confirmReload, noti
         options.onOpen({ path: entry.path, id: entry.id, name: entry.name, page: entry.reader.position().page });
       }
     }, 'note-html-open', 'external-link');
+    if (options.openLabel) {
+      openButton.title = options.openLabel;
+      openButton.setAttribute('aria-label', options.openLabel);
+    }
     openButton.disabled = true;
     bar.append(title, annotationHint, pageLabel, openButton);
     host.replaceChildren(bar, scroll.wrapper);
@@ -678,7 +680,7 @@ export function create({ language, isCurrent, icon, onDirty, confirmReload, noti
     const entry = { ...options, host, stage, scroll, visible: true };
     let saveButton, saveChoices, saveBusy = false;
     const annotationTools = entry.annotationTools = createAnnotationTools({
-      copy, button, confirmReload, notify, signal, current: () => entry.ready && present(entry),
+      copy, button, confirmReload, notify, signal, current: () => !options.readOnly && entry.ready && present(entry),
       popupOwnsFocus: target => saveChoices?.contains(target),
     });
     stage.addEventListener('pointerdown', annotationTools.clearSelectionOnBlank, { capture: true, signal });
@@ -815,7 +817,9 @@ export function create({ language, isCurrent, icon, onDirty, confirmReload, noti
       rememberNavigation('files');
       void showNavigation(false, false, true);
     }, 'note-pdf-files-button', 'file-text');
-    files.append(document.createTextNode(copy('文件', 'Files')));
+    const closeNavigationLabel = options.closeNavigationLabel || copy('文件', 'Files');
+    files.title = closeNavigationLabel; files.setAttribute('aria-label', closeNavigationLabel);
+    files.append(document.createTextNode(closeNavigationLabel));
     const tabs = element('div', 'note-pdf-tool-group');
     const thumbnails = button(copy('缩略图', 'Thumbnails'), () => selectNavigationView('thumbnails'));
     const chapters = button(copy('目录', 'Outline'), () => selectNavigationView('outline'));
@@ -904,7 +908,7 @@ export function create({ language, isCurrent, icon, onDirty, confirmReload, noti
       reset() { showFind(false); void showNavigation(false); setTools(false); },
     };
     const actions = element('div', 'note-pdf-tool-group');
-    actions.append(annotationTools.toggle);
+    if (!options.readOnly) actions.append(annotationTools.toggle);
     if (saveButton) actions.append(saveButton);
     actions.append(findButton);
     toolbar.append(pages, middle, actions);
@@ -918,7 +922,11 @@ export function create({ language, isCurrent, icon, onDirty, confirmReload, noti
         entry.resume = { ...entry.resume, page, fraction: 0 };
         entry.reader?.jump(page);
       },
-      closeNavigation() { if (navigationOpen) void showNavigation(false); },
+      closeNavigation() {
+        if (!navigationOpen) return false;
+        void showNavigation(false);
+        return true;
+      },
       dispose() {
         entries.delete(host); stop(entry); lifetime.abort();
         scroll.dispose(); thumbScroll.dispose(); outlineScroll.dispose();

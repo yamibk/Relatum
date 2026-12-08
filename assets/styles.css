@@ -23402,101 +23402,6 @@ body.canvas-ready .canvas-empty-hint:not([hidden]) {
 .attach-md-body > * { cursor: text; }   /* MD 文字行：文字光标、可选中、不拖动 */
 .attach-md-body a { cursor: pointer; }
 
-/* MD 附件阅读浮层：复用文本阅读浮层外壳（.text-reader-*），正文给更舒适的固定版心。
-   仍沿用 .attach-md-body（高光批注按内容偏移渲染，容器无关，与小框完全共用一份 marks）。
-   固定版心（max-width 锁死、居中）是手绘批注「永不漂移」的前提：笔迹按内容框宽度归一化，
-   窗口缩放只整体等比缩放覆盖层，笔迹始终贴着同一行文字。 */
-.md-reader-content { width: 100%; position: relative; }   /* position：批注 SVG 覆盖层的定位锚 */
-.md-reader-content .attach-md-body {
-  cursor: auto;
-  user-select: text;
-  max-width: 760px;
-  margin: 0 auto;
-  padding: 4px 6px 8px;
-  background: transparent;
-  font-size: 16px;
-  line-height: 1.86;
-  color: #252525;
-}
-/* 手绘批注覆盖层：盖在正文上，按 syncMdAnnotSvg 定位/缩放对齐内容框。
-   只读态不接管指针（放行选字高光）；钢笔/橡皮态才 armed 接管。 */
-.md-annot-svg {
-  position: absolute;
-  pointer-events: none;
-  z-index: 3;
-  overflow: visible;
-}
-.md-annot-svg.armed { pointer-events: auto; touch-action: none; }
-.md-annot-svg.armed.pen { cursor: crosshair; }
-.md-annot-svg.armed.boxing { cursor: crosshair; }
-.md-annot-svg.armed.erasing { cursor: cell; }
-.md-annot-stroke { pointer-events: none; }
-.md-annot-box {
-  fill: transparent;
-  stroke-width: 4;
-  rx: 12;
-  ry: 12;
-  vector-effect: non-scaling-stroke;
-  pointer-events: none;
-}
-.md-annot-box-live { stroke-dasharray: 10 7; }
-.md-annot-svg:not(.armed) .md-annot-box { pointer-events: auto; cursor: pointer; }
-.md-annot-box-selected { filter: drop-shadow(0 0 2px #1a1a1a) drop-shadow(0 0 1px #1a1a1a); }
-/* 钢笔/橡皮态：正文文字不可选，避免拖动时误选；只读态恢复可选。 */
-.md-annot-draw .md-reader-content .attach-md-body,
-.md-annot-draw .md-reader-content .attach-md-body > * { user-select: none; cursor: default; }
-.md-reader-content .attach-md-body a { cursor: pointer; }
-.md-reader-content .attach-status { font-size: 14px; }
-
-/* 浮层标题栏右侧工具组（橡皮 + 关闭） */
-.md-reader-tools {
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-.md-tool {
-  appearance: none;
-  -webkit-appearance: none;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius);
-  background: var(--surface);
-  color: var(--text-secondary);
-  font: 600 12px/1.2 var(--font-ui);
-  padding: 6px 12px;
-  cursor: pointer;
-  transition: background var(--duration) var(--easing),
-              color var(--duration) var(--easing),
-              border-color var(--duration) var(--easing);
-}
-.md-tool:hover { background: rgba(0, 0, 0, 0.04); color: var(--text); }
-.md-tool.active {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: #fff;
-}
-.md-tool[data-role="md-box"]:focus {
-  outline: none;
-  box-shadow: none;
-}
-.md-tool-sep { width: 1px; height: 20px; background: var(--border); }
-/* 钢笔配色板：四个小圆点（红/黄/绿/墨，无蓝），选中态加深色描边圈 */
-.md-tool-colors { display: inline-flex; align-items: center; gap: 6px; }
-.md-tool-colors > .md-color {
-  appearance: none;
-  -webkit-appearance: none;
-  width: 18px;
-  height: 18px;
-  padding: 0;
-  border-radius: 50%;
-  border: 2px solid var(--surface);
-  background: var(--mdc, #e8482f);
-  box-shadow: 0 0 0 1px var(--border-strong);
-  cursor: pointer;
-  transition: transform var(--duration) var(--easing), box-shadow var(--duration) var(--easing);
-}
-.md-tool-colors > .md-color:hover { transform: scale(1.12); }
-.md-tool-colors > .md-color.active { box-shadow: 0 0 0 2px var(--accent); transform: scale(1.12); }
 .attach-status {
   padding: 18px 14px;
   text-align: center;
@@ -23505,210 +23410,6 @@ body.canvas-ready .canvas-empty-hint:not([hidden]) {
 }
 .attach-status.attach-error { color: #b4564f; }
 
-/* ── PDF 阅读 + 批注浮层 ──────────────────────────────────────── */
-.pdf-reader-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 100;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: clamp(12px, 3vh, 32px);
-  background: rgba(0, 0, 0, 0.22);
-  backdrop-filter: blur(3px);
-  -webkit-backdrop-filter: blur(3px);
-  animation: shortcuts-fade var(--duration) var(--easing);
-}
-.pdf-reader-overlay[hidden] { display: none; }
-.pdf-reader-card {
-  width: min(1040px, 96vw);
-  height: min(94vh, 1100px);
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  background: rgba(255, 255, 255, 0.94);
-  /* B1：进场期 blur(0)，进场结束 JS 加 .reader-ready 再 transition 到满值（同 .text-reader-card）。 */
-  backdrop-filter: blur(0) saturate(1.4);
-  -webkit-backdrop-filter: blur(0) saturate(1.4);
-  transition: backdrop-filter 240ms var(--easing-soft),
-              -webkit-backdrop-filter 240ms var(--easing-soft);
-  border: 1px solid rgba(255, 255, 255, 0.6);
-  border-radius: 18px;
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.6);
-}
-.pdf-reader-card.reader-ready {
-  backdrop-filter: blur(28px) saturate(1.4);
-  -webkit-backdrop-filter: blur(28px) saturate(1.4);
-}
-.pdf-reader-head {
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  padding: 12px 18px;
-  border-bottom: 1px solid var(--border);
-}
-.pdf-reader-title {
-  flex: 0 0 auto;
-  max-width: 220px;
-  margin: 0;
-  font: 600 14px/1.3 var(--font-ui);
-  color: var(--text);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.pdf-reader-tools {
-  flex: 1 1 auto;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  flex-wrap: wrap;
-}
-.pdf-tool {
-  appearance: none;
-  -webkit-appearance: none;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius);
-  background: var(--surface);
-  color: var(--text-secondary);
-  font: 600 12px/1 var(--font-ui);
-  padding: 7px 12px;
-  cursor: pointer;
-  transition: background var(--duration) var(--easing),
-              color var(--duration) var(--easing),
-              border-color var(--duration) var(--easing);
-}
-.pdf-tool:hover { border-color: var(--text-tertiary); }
-.pdf-tool.active { background: var(--accent); color: #fff; border-color: var(--accent); }
-.pdf-tool-ghost { border-style: dashed; }
-.pdf-tool-sep { width: 1px; height: 20px; background: var(--border); margin: 0 2px; }
-.pdf-tool-colors { display: inline-flex; gap: 5px; }
-.pdf-swatch {
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  cursor: pointer;
-  border: 2px solid #fff;
-  box-shadow: 0 0 0 1px var(--border-strong);
-}
-.pdf-swatch[data-pdf-color="#e8482f"] { background: #e8482f; }
-.pdf-swatch[data-pdf-color="#f4b740"] { background: #f4b740; }
-.pdf-swatch[data-pdf-color="#3aa66e"] { background: #3aa66e; }
-.pdf-swatch[data-pdf-color="#1a1a1a"] { background: #1a1a1a; }
-.pdf-swatch.active { box-shadow: 0 0 0 2px var(--accent); }
-
-/* 颜色下拉 + 粗细滑条（追平 Zotero 的收起式调色板）*/
-.pdf-color-dd { position: relative; display: inline-flex; }
-.pdf-color-trigger {
-  appearance: none; -webkit-appearance: none;
-  display: inline-flex; align-items: center; gap: 5px;
-  border: 1px solid var(--border-strong); border-radius: var(--radius);
-  background: var(--surface); padding: 5px 8px; cursor: pointer;
-  transition: border-color var(--duration) var(--easing);
-}
-.pdf-color-trigger:hover { border-color: var(--text-tertiary); }
-.pdf-color-dot { width: 15px; height: 15px; border-radius: 50%; box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.2); }
-.pdf-color-caret { font-size: 9px; color: var(--text-tertiary); }
-.pdf-color-pop {
-  position: absolute; top: calc(100% + 8px); left: 0; z-index: 20;
-  background: var(--surface); border: 1px solid var(--border);
-  border-radius: 12px; box-shadow: 0 16px 40px rgba(0, 0, 0, 0.16); padding: 12px;
-}
-.pdf-color-grid { display: grid; grid-template-columns: repeat(5, 22px); gap: 9px; }
-.pdf-size-row { display: flex; align-items: center; gap: 9px; margin-top: 12px; }
-.pdf-size-label { font: 600 12px/1 var(--font-ui); color: var(--text-secondary); }
-.pdf-size-range { flex: 1 1 auto; min-width: 90px; accent-color: var(--accent); cursor: pointer; }
-.pdf-size-val { font: 600 12px/1 var(--font-ui); color: var(--text-tertiary); min-width: 26px; text-align: right; }
-
-/* 划词下划线：原文底部一条线，不挡选字（只读模式才可点选）*/
-.pdf-annot-tul { pointer-events: none; opacity: 0.95; }
-/* 只读模式下已有标注可点选（改色 / 删）；空白处仍可选字复制 */
-.pdf-reader-pages[data-pdf-mode="read"] .pdf-annot-pen,
-.pdf-reader-pages[data-pdf-mode="read"] .pdf-annot-hl,
-.pdf-reader-pages[data-pdf-mode="read"] .pdf-annot-thl,
-.pdf-reader-pages[data-pdf-mode="read"] .pdf-annot-tul,
-.pdf-reader-pages[data-pdf-mode="read"] .pdf-annot-box { pointer-events: auto; cursor: pointer; }
-.pdf-annot-selected { filter: drop-shadow(0 0 2px #1a1a1a) drop-shadow(0 0 1px #1a1a1a); }
-
-/* 点选标注后的改色 / 删除浮层 */
-.pdf-annot-pop {
-  position: fixed; z-index: 50; display: flex; align-items: center; gap: 7px;
-  padding: 8px 10px; background: var(--surface); border: 1px solid var(--border);
-  border-radius: 12px; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.18);
-}
-.pdf-annot-pop[hidden] { display: none; }   /* display:flex 会压过 [hidden] 的 display:none，须显式藏起 */
-.pdf-annot-pop .pdf-swatch { width: 18px; height: 18px; }
-.pdf-annot-pop-del {
-  appearance: none; -webkit-appearance: none;
-  border: 1px solid var(--border-strong); border-radius: 7px;
-  background: var(--surface); color: var(--text-secondary);
-  font: 600 12px/1 var(--font-ui); padding: 6px 10px; cursor: pointer;
-  transition: background var(--duration) var(--easing), color var(--duration) var(--easing);
-}
-.pdf-annot-pop-del:hover { background: #fceceb; color: #b4564f; border-color: #e6b3ae; }
-.pdf-reader-status {
-  font: 500 11px/1 var(--font-ui);
-  color: var(--text-tertiary);
-  margin-left: 2px;
-}
-.pdf-reader-close {
-  appearance: none;
-  -webkit-appearance: none;
-  flex: 0 0 auto;
-  border: none;
-  background: transparent;
-  color: var(--text-tertiary);
-  font: 26px/1 var(--font-ui);
-  padding: 2px 7px;
-  cursor: pointer;
-}
-.pdf-reader-close:hover { color: var(--text); }
-.pdf-reader-scroll {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow: auto;
-  background: #ececeb;
-  padding: 18px 0;
-  outline: none;
-}
-.pdf-reader-pages {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 16px;
-}
-.pdf-reader-page {
-  position: relative;
-  width: min(840px, 92%);
-  background: #fff;
-  box-shadow: 0 2px 12px rgba(26, 26, 26, 0.16);
-}
-.pdf-reader-canvas { display: block; width: 100%; height: auto; }
-.pdf-annot-svg {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  pointer-events: none;
-}
-.pdf-annot-svg.armed { pointer-events: auto; cursor: crosshair; touch-action: none; }
-.pdf-annot-svg.erasing { cursor: cell; }
-.pdf-annot-stroke { pointer-events: none; }
-.pdf-annot-hl { mix-blend-mode: multiply; opacity: 0.42; }
-.pdf-annot-thl { mix-blend-mode: multiply; opacity: 0.4; pointer-events: none; }
-.pdf-annot-box {
-  fill: transparent;
-  stroke-width: 4;
-  rx: 12;
-  ry: 12;
-  vector-effect: non-scaling-stroke;
-  pointer-events: none;
-}
-.pdf-annot-box-live { stroke-dasharray: 10 7; }
-
-/* 文字层：透明可选原文，盖在 canvas 上对齐（划词高光 / 复制用）。默认不接管指针，
-   只在只读 / 划词高光模式接管，避免挡住手绘批注。*/
 .pdf-text-layer {
   position: absolute;
   inset: 0;
@@ -23724,94 +23425,8 @@ body.canvas-ready .canvas-empty-hint:not([hidden]) {
   white-space: pre;
   transform-origin: 0 0;
 }
-.pdf-reader-pages[data-pdf-mode="read"] .pdf-text-layer,
-.pdf-reader-pages[data-pdf-mode="thl"] .pdf-text-layer { pointer-events: auto; cursor: text; }
 .pdf-text-layer ::selection { background: rgba(120, 170, 230, 0.4); }
 .pdf-text-layer ::-moz-selection { background: rgba(120, 170, 230, 0.4); }
-.pdf-annot-svg { z-index: 2; }
-
-/* 便签层：始终在最上层；空白处只有"便签"模式接管（贴新便签），便签本身始终可交互 */
-.pdf-note-layer {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  z-index: 3;
-}
-.pdf-reader-pages[data-pdf-mode="note"] .pdf-note-layer { pointer-events: auto; cursor: copy; }
-.pdf-note {
-  position: absolute;
-  pointer-events: auto;
-  display: flex;
-  flex-direction: column;
-  min-width: 78px;
-  min-height: 46px;
-  background: var(--note-bg, #ffe9a3);
-  opacity: 0.9;                       /* 一定透明度，隐约透出底下原文 */
-  border: 1px solid rgba(0, 0, 0, 0.06);
-  border-radius: 4px;
-  box-shadow: 0 3px 10px rgba(26, 26, 26, 0.2), 0 1px 2px rgba(26, 26, 26, 0.12);
-  overflow: hidden;
-}
-.pdf-note::after {                    /* 便签右下角小折角，更像纸 */
-  content: '';
-  position: absolute;
-  right: 0;
-  bottom: 0;
-  border-style: solid;
-  border-width: 0 0 11px 11px;
-  border-color: transparent transparent rgba(0, 0, 0, 0.1) transparent;
-}
-.pdf-note-head {
-  flex: 0 0 auto;
-  height: 15px;
-  display: flex;
-  justify-content: flex-end;
-  align-items: center;
-  background: rgba(0, 0, 0, 0.06);
-  cursor: grab;
-}
-.pdf-note-head:active { cursor: grabbing; }
-.pdf-note-del {
-  border: none;
-  background: none;
-  width: 17px;
-  height: 15px;
-  line-height: 13px;
-  padding: 0;
-  font-size: 13px;
-  color: rgba(26, 26, 26, 0.4);
-  cursor: pointer;
-}
-.pdf-note-del:hover { color: #b4564f; }
-.pdf-note-text {
-  flex: 1 1 auto;
-  padding: 5px 7px;
-  font: 13px/1.45 var(--font-ui);
-  color: #3a3320;
-  white-space: pre-wrap;
-  word-break: break-word;
-  overflow: auto;
-  outline: none;
-}
-.pdf-note-text:empty::before {
-  content: '便签…';
-  color: rgba(58, 51, 32, 0.4);
-}
-.pdf-reader-loading {
-  padding: 48px;
-  text-align: center;
-  color: var(--text-tertiary);
-  font: 14px var(--font-ui);
-}
-.pdf-reader-foot {
-  flex-shrink: 0;
-  padding: 9px 18px;
-  border-top: 1px solid var(--border);
-  color: var(--text-tertiary);
-  font: 12px/1.4 var(--font-ui);
-  text-align: center;
-}
-
 .group-header { display: contents; }
 
 .decor-box-title {
@@ -26587,8 +26202,7 @@ mark[data-hl="gray"]   { background: rgba(183, 190, 187, 0.42); }
 
 /* ── 围栏代码块 ``` + 轻量语法高亮 ──────────────────── */
 .node:not([data-kind="code"]) .node-text pre.md-code,
-.text-reader-overlay:not(.code-reader-mode) .text-reader-content pre.md-code,
-.md-reader-content .attach-md-body pre.md-code {
+.text-reader-overlay:not(.code-reader-mode) .text-reader-content pre.md-code {
   margin: 0 0 10px;
   padding: 14px 16px;
   background: var(--md-code-bg);
@@ -26599,11 +26213,9 @@ mark[data-hl="gray"]   { background: rgba(183, 190, 187, 0.42); }
   position: relative;
 }
 .node:not([data-kind="code"]) .node-text pre.md-code:last-child,
-.text-reader-overlay:not(.code-reader-mode) .text-reader-content pre.md-code:last-child,
-.md-reader-content .attach-md-body pre.md-code:last-child { margin-bottom: 0; }
+.text-reader-overlay:not(.code-reader-mode) .text-reader-content pre.md-code:last-child { margin-bottom: 0; }
 .node:not([data-kind="code"]) .node-text pre.md-code code,
-.text-reader-overlay:not(.code-reader-mode) .text-reader-content pre.md-code code,
-.md-reader-content .attach-md-body pre.md-code code {
+.text-reader-overlay:not(.code-reader-mode) .text-reader-content pre.md-code code {
   display: block;
   font-family: var(--font-mono);
   font-size: 0.88em;
@@ -26617,8 +26229,7 @@ mark[data-hl="gray"]   { background: rgba(183, 190, 187, 0.42); }
 }
 /* 语言角标：极淡、不抢内容 */
 .node:not([data-kind="code"]) .node-text pre.md-code[data-lang]::before,
-.text-reader-overlay:not(.code-reader-mode) .text-reader-content pre.md-code[data-lang]::before,
-.md-reader-content .attach-md-body pre.md-code[data-lang]::before {
+.text-reader-overlay:not(.code-reader-mode) .text-reader-content pre.md-code[data-lang]::before {
   content: attr(data-lang);
   position: absolute;
   top: 7px;
@@ -29023,8 +28634,7 @@ body.dual-screen-open .formula-panel {
 /* 公式工作流② · 公式引用 \eqref/(n)：可点击跳转，配色用深色强调（禁蓝）；跳转目标短暂高亮 */
 mjx-container a[href^="#mjx-eqn"],
 .node-text a[href^="#mjx-eqn"],
-[data-role="text-reader-content"] a[href^="#mjx-eqn"],
-[data-role="md-reader-content"] a[href^="#mjx-eqn"] {
+[data-role="text-reader-content"] a[href^="#mjx-eqn"] {
   color: var(--accent);
   cursor: pointer;
   text-decoration: none;
@@ -30503,17 +30113,14 @@ body.start-page[data-start-theme="dark"] .note-graph-panel .graph-tool-btn:hover
   from { opacity: 0; transform: translateY(10px) scale(0.985); }
   to   { opacity: 1; transform: translateY(0) scale(1); }
 }
-.text-reader-card,
-.pdf-reader-card {
+.text-reader-card {
   animation: reader-card-in 260ms var(--easing-soft) both;
 }
 @media (prefers-reduced-motion: reduce) {
-  .text-reader-card,
-  .pdf-reader-card { animation: none; transition: none; }
+  .text-reader-card { animation: none; transition: none; }
   /* reduced-motion：不做进场动画，毛玻璃直接到位（animationend 不触发，故不靠 .reader-ready） */
   .text-reader-card { backdrop-filter: blur(28px) saturate(1.5); -webkit-backdrop-filter: blur(28px) saturate(1.5); }
   .text-reader-overlay.index-reader-mode .text-reader-card { backdrop-filter: blur(30px) saturate(1.4); -webkit-backdrop-filter: blur(30px) saturate(1.4); }
-  .pdf-reader-card { backdrop-filter: blur(28px) saturate(1.4); -webkit-backdrop-filter: blur(28px) saturate(1.4); }
 }
 
 .text-reader-main {
@@ -30521,51 +30128,6 @@ body.start-page[data-start-theme="dark"] .note-graph-panel .graph-tool-btn:hover
   min-height: 0;
   display: flex;
 }
-
-.text-reader-toc {
-  flex: 0 0 190px;
-  min-width: 0;
-  overflow-y: auto;
-  padding: 28px 14px 32px 18px;
-  border-right: 1px solid var(--border);
-  background: rgba(255, 255, 255, 0.28);
-}
-
-.text-reader-toc[hidden] {
-  display: none;
-}
-
-.text-reader-toc-label {
-  margin: 0 8px 12px;
-  color: var(--text-tertiary);
-  font-size: 11px;
-  letter-spacing: 0.14em;
-}
-
-.text-reader-toc-link {
-  appearance: none;
-  -webkit-appearance: none;
-  display: block;
-  width: 100%;
-  margin: 1px 0;
-  padding: 6px 8px;
-  border: none;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--text-secondary);
-  font: 12px/1.45 var(--font-ui);
-  text-align: left;
-  cursor: pointer;
-  transition: background var(--duration) var(--easing), color var(--duration) var(--easing);
-}
-
-.text-reader-toc-link.level-h1 { padding-left: 8px; font-weight: 700; }
-.text-reader-toc-link.level-h3 { padding-left: 18px; }
-.text-reader-toc-link.level-h4 { padding-left: 28px; }
-.text-reader-toc-link.level-h5 { padding-left: 38px; color: var(--text-tertiary); }
-.text-reader-toc-link.level-h6 { padding-left: 48px; color: var(--text-tertiary); }
-.text-reader-toc-link:hover { background: rgba(0, 0, 0, 0.04); color: var(--text); }
-.text-reader-toc-link.active { background: rgba(0, 0, 0, 0.065); color: var(--text); }
 
 .text-reader-head {
   flex-shrink: 0;
@@ -30635,15 +30197,9 @@ body.start-page[data-start-theme="dark"] .note-graph-panel .graph-tool-btn:hover
   max-width: 760px;   /* 与 MD/PDF 专用浮层版心一致 → 右栏复刻的笔迹/盒子批注能贴合文字 */
   cursor: default;
 }
-/* 右栏 MD 宿主：在 .text-reader-content 之外，内部复用 .md-reader-content/.attach-md-body.node-text，
-   按「MD 专用浮层在当前窗口对这篇的真实正文宽」(JS 实测 → .index-pane-md-scale 内联宽度) 渲染，
-   再用 transform 整块等比缩放塞进右栏宽度；fit 外框裁溢出并占据缩放后高度，scale 在更宽时居中。 */
 .index-pane-md-host { width: 100%; }
 .index-pane-md-host[hidden] { display: none; }
-.index-pane-md-fit { overflow: hidden; }
-.index-pane-md-scale { position: relative; transform-origin: top left; margin: 0 auto; }
 
-/* ── 索引阅读：左侧常驻目录栏（Obsidian 式：左目录 + 右正文）────────────── */
 .index-reader-nav {
   flex: 0 0 256px;
   min-width: 0;
@@ -30743,57 +30299,6 @@ body.start-page[data-start-theme="dark"] .note-graph-panel .graph-tool-btn:hover
   line-height: 1.35;
 }
 
-/* 索引右栏内嵌 PDF：逐页 canvas 纵向排布，只读阅读（批注仍走双击 PDF 的专用浮层） */
-.index-pane-pdf {
-  display: grid;
-  gap: 14px;
-}
-.index-pane-pdf-page {
-  position: relative;
-  background: #fff;
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  overflow: hidden;
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.06);
-}
-.index-pane-pdf-page canvas {
-  display: block;
-  width: 100%;
-  height: auto;
-}
-/* 右栏 PDF 只读便签：只显示文字，不带拖动/删除/编辑（增改去双击 PDF 的专用浮层） */
-.index-pane-pdf-notes {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  z-index: 3;
-}
-.index-pane-pdf-note {
-  position: absolute;
-  overflow: hidden;
-  padding: 5px 7px;
-  border-radius: var(--radius-sm);
-  background: var(--note-bg, #ffe9a3);
-  opacity: 0.92;
-  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.14);
-  color: #1a1a1a;
-  font-size: 11px;
-  line-height: 1.5;
-  white-space: pre-wrap;
-}
-
-.node-reader-tools {
-  margin-left: auto;
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  align-items: center;
-  gap: 8px;
-}
-.index-reader-mode .node-reader-tools {
-  display: none;
-}
-
 /* ④ 悬停目录项时点亮的连线：换成 accent 描边 + 轻微外发光 */
 .edge-path-lit {
   stroke: var(--accent) !important;
@@ -30876,39 +30381,6 @@ body.start-page[data-start-theme="dark"] .note-graph-panel .graph-tool-btn:hover
 @media (prefers-reduced-motion: reduce) {
   .index-hover-item { transition: none; transition-delay: 0s; }
 }
-.node-annot-draw .text-reader-content,
-.node-annot-draw .text-reader-content > * { user-select: none; cursor: default; }
-.node-annot-svg {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  z-index: 3;
-  pointer-events: none;
-  overflow: visible;
-}
-.node-annot-svg.armed { pointer-events: auto; touch-action: none; cursor: crosshair; }
-.node-annot-svg.erasing { cursor: cell; }
-.node-annot-stroke { pointer-events: none; }
-.node-annot-box {
-  fill: transparent;
-  stroke-width: 4;
-  rx: 12;
-  ry: 12;
-  vector-effect: non-scaling-stroke;
-  pointer-events: none;
-}
-.node-annot-box-live { stroke-dasharray: 10 7; }
-
-.md-reader-content .attach-md-body.node-text {
-  --md-h1-size: 1.72em;
-  --md-h2-size: 1.42em;
-  --md-h3-size: 1.22em;
-  --md-h4-size: 1.1em;
-  --md-h5-size: 1em;
-  --md-h6-size: 0.92em;
-}
-
 .text-reader-content h1,
 .text-reader-content h2,
 .text-reader-content h3,
@@ -31002,20 +30474,11 @@ body.start-page[data-start-theme="dark"] .note-graph-panel .graph-tool-btn:hover
   display: none;
 }
 
-.text-reader-rich-editor {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  caret-color: currentColor;
-}
-
 .code-source-editor {
   font-family: var(--font-mono);
   letter-spacing: 0;
   white-space: pre;
   tab-size: 2;
-}
-.code-reader-mode .node-reader-tools {
-  display: none;
 }
 .code-reader-mode .text-reader-content {
   width: min(920px, 100%);
@@ -31063,7 +30526,6 @@ body.start-page[data-start-theme="dark"] .note-graph-panel .graph-tool-btn:hover
 }
 
 @media (max-width: 900px) {
-  .text-reader-toc { display: none; }
 }
 
 /* ─── 节点右键菜单（C1 轮）────────────────────── */

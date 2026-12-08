@@ -356,6 +356,9 @@
     }
     if (Array.isArray(n.textMarks)) c.textMarks = n.textMarks.map((mark) => ({ ...mark }));
     if (Array.isArray(n.bodyMarks)) c.bodyMarks = n.bodyMarks.map((mark) => ({ ...mark }));
+    if (Array.isArray(n.bodyAnnotations?.records)) {
+      c.bodyAnnotations = { ...n.bodyAnnotations, records: n.bodyAnnotations.records.map(record => ({ ...record })) };
+    }
     if (n.tableLayout && typeof n.tableLayout === 'object') {
       c.tableLayout = {};
       if (Array.isArray(n.tableLayout.columnWidths)) {
@@ -909,8 +912,6 @@
     const editPanel = opts.editPanel || null;  // 5-4：编辑模式右侧抽屉
     const decorPanel = opts.decorPanel || null; // 新版 EXE 第 7 项：图案/图片装饰对象
     const textReader = opts.textReader || null; // 文本节点：长正文专注阅读浮层
-    const pdfReader = opts.pdfReader || null;   // PDF 附件：放大阅读 + 批注浮层
-    const mdReader = opts.mdReader || null;     // MD 附件：放大阅读浮层（只读 + 复用选区高光）
     const selToolbar = opts.selToolbar || null; // 选中文字浮动工具栏（高光 / 字色 / 字号）
     const textDock = opts.textDock || null;     // 底部文字上下文工具栏（节点 / 文本框 / 新建默认）
     const formulaPanel = opts.formulaPanel || null; // LaTeX 公式 / 符号快捷插入面板
@@ -1081,6 +1082,7 @@
           if (before !== JSON.stringify(normalized)) changed = true;
           return;
         }
+        if (field === 'body' && node.bodyFormat === 'markdown') return;
         const parsed = RichText.parseLegacy(value);
         if (!parsed.changed) return;
         node[field] = parsed.text;
@@ -1590,82 +1592,11 @@
     let readingNodeId = null;           // 当前正在阅读的文本节点
     let textReaderEditing = false;      // 阅读浮层内是否正在编辑正文
     let textReaderOriginalBody = '';    // 进入阅读编辑时的正文，用于一次性入历史
-    let textReaderOriginalMarks = [];
     let indexReaderTargetId = null;     // 索引阅读双栏：右栏当前正在读的目录项 id（null=看索引节点自身正文/提示）
     let indexReaderItems = null;
     let indexReaderLitPath = '';
     let indexReaderLitNodeIds = new Set();
     let indexReaderLitEdgeIds = new Set();
-    let indexPaneMdToken = 0;           // 索引右栏 MD 异步加载防竞态：快速连点不同项时只认最后一次
-    // 索引右栏内嵌 PDF：独立一份 PDF.js 文档 + 懒渲染监听，与画布卡片/批注浮层的 attachPdfState 互不影响，切项/关闭即销毁
-    let indexPanePdfDoc = null;
-    let indexPanePdfLoadingTask = null;
-    let indexPanePdfObserver = null;
-    let indexPanePdfToken = 0;          // 右栏 PDF 异步防竞态（快速切项时作废旧加载）
-    let indexPanePdfRatio = 1.414;      // 首页宽高比，用于未渲染前的占位高度
-    let indexPanePdfNodeId = null;      // 右栏当前内嵌的 PDF 节点 id（同一篇仅层级重渲时不重载）
-    let indexPanePdfAnnot = {};         // 右栏当前 PDF 的批注（页号→数组），独立 fetch、不碰全局 pdfAnnot（专用浮层用的）
-    // 右栏 MD 批注（只读显示）：净快照独立于卡片/浮层；覆盖层画笔迹+盒子
-    let indexPaneMdBase = null;
-    let indexPaneMdSvg = null;
-    let indexPaneMdNodeId = null;
-    let indexPaneMdRefW = 760;          // 右栏 MD 固定渲染宽度 = MD 专用浮层对这篇的真实正文宽（实测，笔迹按此宽归一才贴合）
-    // 正文节点阅读批注：独立存进 `<画布名>.assets/node-annotations.json`，不改 node.body / Markdown DOM。
-    let nodeAnnotData = { version: 1, nodes: {} };
-    let nodeAnnotLoaded = false;
-    let nodeAnnotLoadPromise = null;
-    let nodeAnnotSaveTimer = null;
-    let nodeAnnotDirty = false;
-    let nodeAnnotTool = null;           // null=只读 / pen / box / eraser
-    let nodeAnnotColor = '#e8482f';
-    let nodeAnnotSvg = null;
-    let nodeAnnotHistory = [];
-    let nodeAnnotRedo = [];
-    const NODE_ANNOT_VW = 1000;
-    // MD 附件阅读浮层状态（只读 + 复用选区高光，marks 与小框共用一份）
-    let mdReaderOpen = false;
-    let mdReaderNodeId = null;
-    let mdReaderBase = null;            // 浮层正文"无批注净 DOM"快照（套高光时回滚的基准）
-    // MD 阅读浮层手绘批注：固定版心 + SVG 覆盖层，坐标按内容框「宽度」归一化（与 PDF 同套，永不漂移）。
-    let mdAnnotTool = null;            // null=只读(可选字加高光) / 'pen'(钢笔) / 'box'(盒子) / 'eraser'(通用橡皮)
-    let mdAnnotColor = '#e8482f';      // 钢笔颜色（红/黄/绿/墨，无蓝）
-    let mdReaderSvg = null;            // 当前浮层的批注 SVG 覆盖层
-    let mdSelBox = null;               // 只读模式点选中的 MD 盒子
-    const MD_ANNOT_VW = 1000;          // 批注虚拟坐标宽度（高=VW*内容框高/宽）
-    let mdHistory = [];                // MD 批注撤销栈（每项=本节点 {marks,strokes} 深克隆快照）
-    let mdRedo = [];                   // 重做栈；开浮层时清空，只在浮层内生效
-    // PDF 阅读 + 批注浮层状态
-    let pdfReaderOpen = false;
-    let pdfReaderNodeId = null;
-    let pdfReaderDoc = null;            // 浮层专用 PDF.js 文档（关闭即销毁）
-    let pdfReaderLoadingTask = null;     // PDFDocumentLoadingTask；关闭/重开时立即中止网络、解析与 worker
-    let pdfReaderRatio = 1.414;         // 首页 高/宽，用于占位高度
-    let pdfReaderObserver = null;       // 页面懒渲染监听
-    let pdfReaderToken = 0;             // 快速关闭/重开时作废旧文档、页面与文字层回调
-    let pdfReaderSetup = false;
-    let pdfAnnotTool = null;            // null=只读 / 'pen' / 'hl'(荧光笔) / 'box'(盒子) / 'eraser' / 'thl'(划词高光) / 'note'(便签)
-    let pdfAnnotColor = '#e8482f';
-    // 每页批注项数组：笔画(无 kind)= {tool:'pen'|'hl',color,w,pts}；划词高光 = {kind:'thl',color,rects:[[x,y,w,h]]}；
-    // 盒子 = {kind:'box',x,y,w,h,color}；便签 = {kind:'note',x,y,w,h,text,color}。坐标一律按"页宽"归一化。
-    let pdfAnnot = { version: 1, pages: {} };
-    let pdfAnnotSaveTimer = null;
-    let pdfAnnotDirty = false;
-    let pdfHistory = [];                // 批注撤销栈（深克隆 pages 快照）
-    let pdfRedo = [];
-    const pdfReaderPageState = new Map();        // 页号 -> { wrap, svg, textLayer, noteLayer, VH, ratio }
-    const PDF_ANNOT_VW = 1000;                   // 每页批注虚拟坐标宽度（高=VW*ratio）
-    const PDF_NOTE_COLORS = ['#ffe9a3', '#cde7c6', '#cfe3f7', '#f7cfd6', '#e7dcc3'];   // 便签纸色（带透明度）
-    // 批注调色板（9 色，追平 Zotero）。蓝是「批注内容色」非 UI 强调色，符合禁蓝铁律的例外。
-    const PDF_ANNOT_COLORS = [
-      ['#f4b740', '黄'], ['#e8482f', '红'], ['#3aa66e', '绿'], ['#4a8fe0', '蓝'], ['#9b6dd6', '紫'],
-      ['#e15fd0', '洋红'], ['#ef8a3c', '橙'], ['#9aa0a6', '灰'], ['#1a1a1a', '墨'],
-    ];
-    // 笔/荧光笔粗细：滑条值 1..5（默认 2 = 现有基准宽度）；存 localStorage。划词高光/下划线/便签不受其影响。
-    let pdfDrawSizeVal = (function () {
-      try { const v = parseFloat(localStorage.getItem('canvas:pdfAnnotSize')); return (v >= 1 && v <= 5) ? v : 2; } catch (e) { return 2; }
-    })();
-    let pdfSelAnnot = null;            // 只读模式下点选中的标注 { pageNo, item }（笔画/划词高光/下划线）
-    let pdfAnnotPop = null;            // 点选标注后的改色/删除浮层（setupPdfReader 时建一次）
     let formulaDrag = null;            // 从 fx 面板拖符号到画布生成文字框
     let suppressNextFormulaClick = false;
     // 阶段 4：小地图
@@ -5060,7 +4991,7 @@
     function showIndexHoverPreview(nodeEl, menuTree) {
       const node = findNode(nodeEl.dataset.id);
       if (!node || !isIndexNode(node)) return;
-      if (textReaderOpen || pdfReaderOpen || drag || editingNodeId) { hideIndexHoverPreview(); return; }
+      if (textReaderOpen || canvasReader?.active || drag || editingNodeId) { hideIndexHoverPreview(); return; }
       const info = menuTree || buildIndexTree(node);
       const THRESHOLD = 16;                // 目录条目不太多才展示，避免遮挡画布（超过则用 F 看完整目录）
       if (!info.count || info.count > THRESHOLD) { hideIndexHoverPreview(); return; }
@@ -5951,7 +5882,6 @@
     function jumpToWikiTarget(name) {
       const node = resolveWikiTarget(name);
       if (!node) { showCanvasToast('未找到《' + name + '》'); return; }
-      if (pdfReaderOpen) closePdfReader();
       if (textReaderOpen) closeTextReader();
       selectNodes([node.id], false);
       centerOnNode(node.id);
@@ -6438,7 +6368,6 @@
     // marks 的 start/end = "排版后、剔除公式" 的正文字符偏移。
     // 注意：「外部打开」功能让 .md 正文可被外部编辑器改动，偏移不再永久稳定 → 用内容指纹 srcFp
     //       兜底：标注存盘时记下当时正文指纹，加载时正文若已变（指纹不符）就整批丢弃失效标注。
-    const mdAnnotStore = new Map();
     // 正文内容指纹：长度 + 轻量 32 位哈希。同内容必同指纹，改一个字就变 → 用来判断标注是否失效。
     function mdContentFp(text) {
       const s = String(text == null ? '' : text);
@@ -6507,7 +6436,6 @@
         if (attachmentObserver && runtime.el) attachmentObserver.unobserve(runtime.el);
         attachmentRuntime.delete(id);
       }
-      disposeMdAnnot(id);   // MD 附件：清掉高光批注的内存状态与待存定时器
       disposePdfAttachment(id);
     }
 
@@ -6551,9 +6479,7 @@
     }
 
     function isAttachmentForced(id) {
-      return selectedNodeIds.has(id)
-        || (mdReaderOpen && mdReaderNodeId === id)
-        || (pdfReaderOpen && pdfReaderNodeId === id);
+      return selectedNodeIds.has(id);
     }
 
     function isCanvasImageForced(id) {
@@ -6575,8 +6501,6 @@
     function releaseAttachmentBody(runtime, generation) {
       if (!runtime || runtime.generation !== generation || runtime.active) return;
       if (runtime.kind === 'pdf') disposePdfAttachment(runtime.id);
-      const st = runtime.kind === 'md' ? mdAnnotStore.get(runtime.id) : null;
-      if (st) st.base = null; // 净 HTML 快照和正文 DOM 一起释放；marks/strokes/boxes 继续常驻
       if (runtime.body && runtime.body.isConnected) {
         runtime.body.className = 'attach-body';
         runtime.body.innerHTML = attachmentLoadingHtml(runtime.kind);
@@ -6587,21 +6511,13 @@
       const runtime = attachmentRuntime.get(id);
       if (!runtime || !runtime.active || runtime.near || isAttachmentForced(id)) return;
       runtime.active = false;
-      runtime.generation += 1; // 先让所有旧异步回调失效，再等待批注写入
+      runtime.generation += 1;
       const generation = runtime.generation;
       if (runtime.deactivateTimer) {
         clearTimeout(runtime.deactivateTimer);
         runtime.deactivateTimer = null;
       }
-      if (runtime.kind === 'pdf') {
-        releaseAttachmentBody(runtime, generation);
-        return;
-      }
-      const st = mdAnnotStore.get(id);
-      const pending = st && st.saveTimer ? flushMdAnnotSave(id) : Promise.resolve();
-      Promise.resolve(pending).finally(function () {
-        releaseAttachmentBody(runtime, generation);
-      });
+      releaseAttachmentBody(runtime, generation);
     }
 
     function scheduleAttachmentDeactivate(id) {
@@ -6830,281 +6746,17 @@
     function renderMdInto(body, node, src, generation) {
       body.classList.add('attach-md');
       body.innerHTML = attachmentLoadingHtml('md');
-      fetchMarkdownAttachment(src).then((text) => {
-        // 快照重建/资源更换可能让旧 fetch 比新 fetch 更晚返回。旧 body 已脱离当前节点时
-        // 立即丢弃结果，不让它回写 mdAnnotStore 或继续排队 MathJax/Mermaid。
+      fetchMarkdownAttachment(src).then(text => {
         if (!isCurrentAttachmentBody(node.id, body, src, generation)) return;
-        const fp = mdContentFp(text);            // 当前正文指纹，用于校验/失效旧标注
-        const previous = mdAnnotStore.get(node.id);
-        if (previous && previous.loaded && previous.srcFp && previous.srcFp !== fp && previous.marks.length) {
-          previous.marks = [];
-          previous.staleCleared = true;
-        }
-        if (previous && previous.loaded) previous.srcFp = fp;
-        const md = global.MarkdownMini;
-        const rendered = md && typeof md.renderResult === 'function' ? md.renderResult(text) : null;
-        const html = rendered ? rendered.html : (md ? md.render(text)
-          : ('<pre>' + text.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c])) + '</pre>'));
-        body.innerHTML = '<div class="attach-md-body node-text">' + html + '</div>';
-        const mathBody = body.querySelector('.attach-md-body');
-        if (mathBody && (rendered ? rendered.features.math : hasMathSource(text))) {
-          mathBody.dataset.hasMath = '1';
-        }
-        // Mermaid 与公式都完成后再捕获净快照；否则无公式附件会先保存
-        // loading/source 占位，后续套批注时把已经画好的 SVG 洗回占位。
-        const mermaidDone = !rendered || rendered.features.mermaid
-          ? renderMermaidDiagrams(mathBody) : Promise.resolve();
-        whenMathReady(() => {
-          if (!isCurrentAttachmentBody(node.id, body, src, generation)) return;
-          Promise.all([
-            Promise.resolve(typesetMath(mathBody)),
-            mermaidDone || Promise.resolve(),
-          ]).then(() => {
-            if (!isCurrentAttachmentBody(node.id, body, src, generation)) return;
-            const inner = body.querySelector('.attach-md-body');
-            if (!inner) return;
-            mdAnnotBase(node.id, inner.innerHTML);   // 净快照（无批注）→ 改批注时还原再重套，避免嵌套脏化
-            loadMdAnnot(node, fp, function () {
-              return isCurrentAttachmentBody(node.id, body, src, generation);
-            }).then(() => {
-              if (!isCurrentAttachmentBody(node.id, body, src, generation)) return;
-              const st = mdAnnotState(node.id);
-              if (st.staleCleared) { st.staleCleared = false; flushMdAnnotSave(node.id); }  // 正文已变 → 写回空标注
-              renderMdMarks(node.id);
-            });
-          });
-        }, mathBody);
-      }).catch((err) => {
+        const inner = document.createElement('div');
+        inner.className = 'attach-md-body node-text';
+        body.replaceChildren(inner);
+        renderNodeText(inner, text);
+      }).catch(error => {
         if (!isCurrentAttachmentBody(node.id, body, src, generation)) return;
         body.innerHTML = '<div class="attach-status attach-error">Markdown 载入失败</div>';
-        console.warn('[画布] Markdown 载入失败', err);
+        console.warn('[画布] Markdown 载入失败', error);
       });
-    }
-
-    // ── MD 高光批注：偏移工具 / 存取 / 渲染 / 工具栏 ──────────────────────
-    function mdAnnotState(id) {
-      let st = mdAnnotStore.get(id);
-      if (!st) { st = { marks: [], strokes: [], boxes: [], loaded: false, base: null, saveTimer: null, srcFp: null, staleCleared: false }; mdAnnotStore.set(id, st); }
-      if (!Array.isArray(st.strokes)) st.strokes = [];   // 旧状态向后兼容
-      if (!Array.isArray(st.boxes)) st.boxes = [];
-      return st;
-    }
-    function mdAnnotBase(id, html) { mdAnnotState(id).base = html; }
-    function disposeMdAnnot(id) {
-      const st = mdAnnotStore.get(id);
-      if (st && st.saveTimer) clearTimeout(st.saveTimer);
-      mdAnnotStore.delete(id);
-    }
-    // 正文内可计入偏移的文本节点（排除公式和 Mermaid 图表子树，保证偏移与渲染一致）。
-    function mdTextNodes(root) {
-      const out = [];
-      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-        acceptNode(n) {
-          if (!n.nodeValue) return NodeFilter.FILTER_REJECT;
-          let p = n.parentNode;
-          while (p && p !== root) {
-            const tag = p.nodeName && p.nodeName.toLowerCase();
-            if (tag === 'mjx-container') return NodeFilter.FILTER_REJECT;
-            if (p.classList && p.classList.contains('mermaid-diagram')) return NodeFilter.FILTER_REJECT;
-            p = p.parentNode;
-          }
-          return NodeFilter.FILTER_ACCEPT;
-        },
-      });
-      let n; while ((n = walker.nextNode())) out.push(n);
-      return out;
-    }
-    // 选区端点 → 排除公式后的字符偏移（克隆边界前内容、剔除公式、数文本长度）。
-    function mdCharOffset(root, container, offset) {
-      const r = document.createRange();
-      r.setStart(root, 0);
-      r.setEnd(container, offset);
-      const frag = r.cloneContents();
-      if (frag.querySelectorAll) frag.querySelectorAll('mjx-container, .mermaid-diagram').forEach((el) => el.remove());
-      return (frag.textContent || '').length;
-    }
-    function mdSelOffsets(root) {
-      const sel = window.getSelection();
-      if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return null;
-      const range = sel.getRangeAt(0);
-      if (!root.contains(range.startContainer) || !root.contains(range.endContainer)) return null;
-      const start = mdCharOffset(root, range.startContainer, range.startOffset);
-      const end = mdCharOffset(root, range.endContainer, range.endOffset);
-      if (end <= start) return null;
-      return { start, end };
-    }
-    function setMdSelection(root, start, end) {
-      const nodes = mdTextNodes(root);
-      const r = document.createRange();
-      let base = 0, okS = false, okE = false;
-      for (let i = 0; i < nodes.length; i++) {
-        const len = nodes[i].nodeValue.length;
-        if (!okS && start >= base && start <= base + len) { r.setStart(nodes[i], start - base); okS = true; }
-        if (okS && end >= base && end <= base + len) { r.setEnd(nodes[i], end - base); okE = true; break; }
-        base += len;
-      }
-      if (okS && okE) { const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(r); }
-    }
-    // 当前选区落在哪个 MD 附件正文里（用于工具栏路由）。
-    function currentMdAnnotContext() {
-      if (readOnlyCanvas) return null;
-      const sel = window.getSelection();
-      if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return null;
-      const range = sel.getRangeAt(0);
-      let el = range.commonAncestorContainer;
-      if (el.nodeType === 3) el = el.parentNode;
-      const body = el && el.closest ? el.closest('.attach-md-body') : null;
-      if (!body) return null;
-      const host = body.closest('.decor-object');
-      // 小框：从 .decor-object 取 nodeId；放大浮层：浮层正文不在 .decor-object 里，归到当前阅读的附件。
-      const nodeId = host && host.dataset ? host.dataset.id
-        : (mdReaderOpen && mdReader && mdReader.contains(body) ? mdReaderNodeId : null);
-      if (!nodeId) return null;
-      return { nodeId, body };
-    }
-    // currentFp：当前正文的内容指纹。加载到的标注若是针对旧版正文做的（存的指纹与当前不符），
-    // 说明正文已被外部编辑器改过 → 偏移已失效 → 整批丢弃，并打 staleCleared 让上层把空标注写回。
-    function loadMdAnnot(node, currentFp, isCurrent) {
-      const st = mdAnnotState(node.id);
-      if (typeof currentFp === 'string') st.srcFp = currentFp;   // 记下当前指纹，保存时写回伴生文件
-      if (st.loaded) return Promise.resolve();
-      return fetch('/api/canvas-annotation?path=' + encodeURIComponent(filePath)
-        + '&asset=' + encodeURIComponent(node.assetPath || ''))
-        .then((r) => r.json()).then((res) => {
-          if (isCurrent && !isCurrent()) return;
-          const ann = res && res.annotation;
-          let marks = (ann && Array.isArray(ann.marks)) ? ann.marks.filter((m) => m && m.end > m.start) : [];
-          // 手绘笔迹按内容框归一化坐标存，与正文字符偏移无关 → 不随正文改动失效。
-          const strokes = (ann && Array.isArray(ann.strokes)) ? ann.strokes.filter((s) => s && Array.isArray(s.pts) && s.pts.length) : [];
-          const boxes = (ann && Array.isArray(ann.boxes)) ? ann.boxes.filter((b) => b && b.w > 0 && b.h > 0) : [];
-          const savedFp = ann && ann.src;
-          if (savedFp != null && typeof currentFp === 'string' && savedFp !== currentFp && marks.length) {
-            marks = [];                 // 正文已变，旧（依赖字符偏移的）文字标注全部失效
-            st.staleCleared = true;     // 通知上层：把空标注写回，清掉失效伴生数据
-          }
-          st.marks = marks;
-          st.strokes = strokes;
-          st.boxes = boxes;
-          st.loaded = true;
-        }).catch(() => {
-          if (!isCurrent || isCurrent()) st.loaded = true;
-        });
-    }
-    function scheduleMdAnnotSave(nodeId) {
-      if (readOnlyCanvas) return;
-      const st = mdAnnotState(nodeId);
-      if (st.saveTimer) clearTimeout(st.saveTimer);
-      st.saveTimer = setTimeout(() => flushMdAnnotSave(nodeId), 600);
-    }
-    function flushMdAnnotSave(nodeId) {
-      const st = mdAnnotStore.get(nodeId);
-      if (st && st.saveTimer) { clearTimeout(st.saveTimer); st.saveTimer = null; }
-      const node = findNode(nodeId);
-      if (!node || !st) return Promise.resolve();
-      return fetch('/api/save-canvas-annotation', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path: filePath, asset: node.assetPath, data: { version: 1, src: st.srcFp || null, marks: st.marks, strokes: st.strokes || [], boxes: st.boxes || [] } }),
-      }).then((r) => r.json()).then((res) => {
-        if (!res || !res.ok) console.warn('[画布] MD 批注保存失败', res && res.error);
-      }).catch((err) => { console.warn('[画布] MD 批注保存失败', err); });
-    }
-    function mdStyleAt(marks, pos) {
-      for (let i = 0; i < marks.length; i++) {
-        const m = marks[i];
-        if (pos >= m.start && pos < m.end) return { hl: m.hl || null, color: m.color || null, size: m.size || null };
-      }
-      return { hl: null, color: null, size: null };
-    }
-    // 给 [s,e] 设/清某个样式字段，保持 marks 非重叠（按断点重切 + 合并相邻同样式）。
-    function applyMdField(marks, s, e, field, value) {
-      if (e <= s) return marks;
-      const pts = new Set([s, e]);
-      marks.forEach((m) => { pts.add(m.start); pts.add(m.end); });
-      const sorted = [...pts].sort((a, b) => a - b);
-      const segs = [];
-      for (let i = 0; i < sorted.length - 1; i++) {
-        const a = sorted[i], b = sorted[i + 1];
-        if (b <= a) continue;
-        const sty = mdStyleAt(marks, a);
-        if (a >= s && b <= e) sty[field] = value;
-        if (sty.hl || sty.color || sty.size) segs.push({ start: a, end: b, hl: sty.hl, color: sty.color, size: sty.size });
-      }
-      const merged = [];
-      segs.forEach((sg) => {
-        const last = merged[merged.length - 1];
-        if (last && last.end === sg.start && last.hl === sg.hl && last.color === sg.color && last.size === sg.size) last.end = sg.end;
-        else merged.push(sg);
-      });
-      return merged;
-    }
-    // 字母色码 → CSS 用的全名（与 markdown.js 渲染保持完全一致）。
-    const MD_HL_NAME = { y: 'yellow', b: 'blue', g: 'green', r: 'red', p: 'purple' };
-    const MD_TC_NAME = { r: 'red', b: 'blue', g: 'green', o: 'orange', p: 'purple' };
-    function buildMdStyledSpan(text, m) {
-      let cur = document.createTextNode(text);
-      if (m.size) { const sp = document.createElement('span'); sp.className = 'md-size'; sp.dataset.fs = m.size; sp.appendChild(cur); cur = sp; }
-      if (m.color) { const sp = document.createElement('span'); sp.className = 'md-color'; sp.dataset.tc = MD_TC_NAME[m.color] || 'red'; sp.appendChild(cur); cur = sp; }
-      if (m.hl) { const mk = document.createElement('mark'); mk.dataset.hl = MD_HL_NAME[m.hl] || 'yellow'; mk.appendChild(cur); cur = mk; }
-      const holder = document.createElement('span');
-      holder.className = 'md-annot-span';
-      holder.appendChild(cur);
-      return holder;
-    }
-    // 还原净快照 → 把所有 marks 套回正文（先量好所有 node 偏移，再统一改写，避免改一处错乱后续偏移）。
-    // 抽成「对任意正文容器渲染」：小框与放大浮层共用——marks 按内容字符偏移存，容器无关。
-    function applyMarksToBody(inner, baseHtml, marks) {
-      if (!inner) return;
-      if (baseHtml != null) inner.innerHTML = baseHtml;   // 回到无批注的净 DOM
-      if (!marks || !marks.length) return;
-      const nodes = mdTextNodes(inner);
-      let base = 0;
-      const plan = nodes.map((n) => { const r = { node: n, start: base, end: base + n.nodeValue.length }; base += n.nodeValue.length; return r; });
-      plan.forEach((p) => {
-        const overlaps = marks.filter((m) => m.start < p.end && m.end > p.start);
-        if (!overlaps.length) return;
-        const full = p.node.nodeValue;
-        const frag = document.createDocumentFragment();
-        let cursor = 0;
-        overlaps.map((m) => ({ from: Math.max(0, m.start - p.start), to: Math.min(full.length, m.end - p.start), m }))
-          .sort((a, b) => a.from - b.from)
-          .forEach((lm) => {
-            if (lm.from > cursor) frag.appendChild(document.createTextNode(full.slice(cursor, lm.from)));
-            frag.appendChild(buildMdStyledSpan(full.slice(lm.from, lm.to), lm.m));
-            cursor = lm.to;
-          });
-        if (cursor < full.length) frag.appendChild(document.createTextNode(full.slice(cursor)));
-        if (p.node.parentNode) p.node.parentNode.replaceChild(frag, p.node);
-      });
-    }
-    // 渲染小框正文里的高光（基准 = 小框净快照 st.base）。
-    function renderMdMarks(nodeId) {
-      const el = nodeMap.get(nodeId);
-      const st = mdAnnotStore.get(nodeId);
-      if (!el || !st) return;
-      applyMarksToBody(el.querySelector('.attach-md-body'), st.base, st.marks);
-    }
-    // 渲染放大浮层正文里的高光（基准 = 浮层自己的净快照 mdReaderBase）。
-    function renderMdReaderMarks() {
-      if (!mdReaderOpen || !mdReader) return;
-      const st = mdAnnotStore.get(mdReaderNodeId);
-      if (!st) return;
-      const content = mdReader.querySelector('[data-role="md-reader-content"]');
-      applyMarksToBody(mdReader.querySelector('.attach-md-body'), mdReaderBase, st.marks);
-      buildReaderToc(mdReader.querySelector('[data-role="md-reader-toc"]'), content,
-        mdReader.querySelector('[data-role="md-reader-scroll"]'), true);
-    }
-    // 工具栏点击 → 给当前 MD 选区设/清一个样式字段，落标 + 渲染 + 防抖保存 + 恢复选区。
-    function applyMdAnnot(ctx, field, value) {
-      const off = mdSelOffsets(ctx.body);
-      if (!off) return;
-      if (mdReaderOpen && mdReaderNodeId === ctx.nodeId) pushMdHistory();   // 浮层内：可 Ctrl+Z 撤销选区高光
-      const st = mdAnnotState(ctx.nodeId);
-      st.marks = applyMdField(st.marks, off.start, off.end, field, value);
-      renderMdMarks(ctx.nodeId);                       // 同步小框（浮层背后那张）
-      if (mdReaderOpen && mdReaderNodeId === ctx.nodeId) renderMdReaderMarks();   // 再刷浮层
-      scheduleMdAnnotSave(ctx.nodeId);
-      setMdSelection(ctx.body, off.start, off.end);   // 保住选区，可连续叠样式（在 ctx.body 重渲后的新 DOM 上）
-      scheduleSelToolbar();
     }
 
     function renderPdfInto(body, node, src, generation) {
@@ -11443,10 +11095,10 @@
         refreshEditPanel();
       });
     }
-    function applyTextNodeBody(node, value, marks, syncLegacyPanel = true) {
+    function applyTextNodeBody(node, value, marks, syncLegacyPanel = true, preserveSource = false) {
       if (!node || !isBodyNode(node)) return;
       const before = Changes ? { ...node } : null;
-      if (!isCodeNode(node) && marks != null) {
+      if (!isCodeNode(node) && marks != null && !preserveSource) {
         const draft = canonicalRichDraft({ text: value, marks: marks });
         value = draft.text;
         marks = draft.marks;
@@ -14580,7 +14232,7 @@
       ));
       if (inEditable || editingNodeId !== null || editingEdgeId !== null || textReaderOpen) return;
       // 阅读/图谱等浮层盖着画布时不粘贴——否则节点会"隐身"落在浮层底下
-      if (pdfReaderOpen || mdReaderOpen || externalOverlayOpen || isSettingsOpen?.()) return;
+      if (canvasReader?.active || externalOverlayOpen || isSettingsOpen?.()) return;
       const data = e.clipboardData;
       if (!data) return;
       let file = [...(data.files || [])].find((item) => /^image\//.test(item.type || ''));
@@ -15225,6 +14877,7 @@
     }
 
     function onWindowFileDrop(e) {
+      if (canvasReader?.active) return;
       if (readOnlyCanvas) return;
       if (!hasFileDrag(e.dataTransfer)) return;
       // 防止浏览器把拖入的本地文件打开成新标签页；画布内 drop 会继续冒泡给 onViewportDrop 处理。
@@ -20553,15 +20206,6 @@
         .filter(function (id) { return !!id && !!findNode(id) && !isTaskbookManagedNodeId(id); }));
       if (nodesToRemove.size === 0) return { ok: true, removedNodes: 0, removedEdges: 0 };
 
-      function pruneLoadedAnnotations() {
-        if (!nodeAnnotData || !nodeAnnotData.nodes || typeof nodeAnnotData.nodes !== 'object') return;
-        nodesToRemove.forEach(function (id) { delete nodeAnnotData.nodes[id]; });
-      }
-      if (nodeAnnotLoaded) pruneLoadedAnnotations();
-      else if (nodeAnnotLoadPromise) {
-        nodeAnnotLoadPromise.then(pruneLoadedAnnotations).catch(function () {});
-      }
-
       if (editingNodeId !== null && nodesToRemove.has(editingNodeId)) commitNodeEdit();
       if (editingEdgeId !== null) commitEdgeEdit();
 
@@ -20995,268 +20639,6 @@
 
     // ── 文本节点：F 键专注阅读浮层 ─────────────
     // 正文 body 不铺在画布上，只在这个只读窗口渲染；标题继续沿用普通节点的 text。
-    function nodeAnnotFp(node) {
-      return mdContentFp(String((node && node.body) || ''));
-    }
-    function loadNodeAnnotations() {
-      if (nodeAnnotLoaded) return Promise.resolve(nodeAnnotData);
-      if (nodeAnnotLoadPromise) return nodeAnnotLoadPromise;
-      nodeAnnotLoadPromise = fetch('/api/node-annotations?path=' + encodeURIComponent(filePath))
-        .then((r) => r.json()).then((res) => {
-          const raw = res && res.annotations;
-          nodeAnnotData = raw && raw.nodes && typeof raw.nodes === 'object' ? raw : { version: 1, nodes: {} };
-          if (!nodeAnnotData.nodes || typeof nodeAnnotData.nodes !== 'object') nodeAnnotData.nodes = {};
-          nodeAnnotLoaded = true;
-          return nodeAnnotData;
-        }).catch((err) => {
-          console.warn('[画布] 节点批注读取失败', err);
-          nodeAnnotData = { version: 1, nodes: {} };
-          nodeAnnotLoaded = true;
-          return nodeAnnotData;
-        });
-      return nodeAnnotLoadPromise;
-    }
-    function flushNodeAnnotations() {
-      if (nodeAnnotSaveTimer) { clearTimeout(nodeAnnotSaveTimer); nodeAnnotSaveTimer = null; }
-      if (!nodeAnnotDirty) return;
-      nodeAnnotDirty = false;
-      fetch('/api/save-node-annotations', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path: filePath, data: nodeAnnotData }),
-      }).then((r) => r.json()).then((res) => {
-        if (!res || !res.ok) {
-          nodeAnnotDirty = true;
-          console.warn('[画布] 节点批注保存失败', res && res.error);
-        }
-      }).catch((err) => {
-        nodeAnnotDirty = true;
-        console.warn('[画布] 节点批注保存失败', err);
-      });
-    }
-    function scheduleNodeAnnotationsSave() {
-      if (nodeAnnotSaveTimer) clearTimeout(nodeAnnotSaveTimer);
-      nodeAnnotDirty = true;
-      nodeAnnotSaveTimer = setTimeout(flushNodeAnnotations, 600);
-    }
-    function nodeAnnotState(node, create) {
-      if (!node) return null;
-      let st = nodeAnnotData.nodes[node.id];
-      if (!st && create !== false) {
-        st = { src: nodeAnnotFp(node), strokes: [], boxes: [] };
-        nodeAnnotData.nodes[node.id] = st;
-      }
-      if (!st) return null;
-      if (!Array.isArray(st.strokes)) st.strokes = [];
-      if (!Array.isArray(st.boxes)) st.boxes = [];
-      const fp = nodeAnnotFp(node);
-      if (st.src !== fp) {
-        st.src = fp;
-        st.strokes = [];
-        st.boxes = [];
-        scheduleNodeAnnotationsSave();
-      }
-      return st;
-    }
-    function clearNodeSpatialAnnotations(node, reason) {
-      const st = nodeAnnotState(node, false);
-      if (!st || (!st.strokes.length && !st.boxes.length)) return;
-      st.strokes = [];
-      st.boxes = [];
-      scheduleNodeAnnotationsSave();
-      if (reason) console.warn('[画布] 已清除节点空间批注：' + reason);
-    }
-    // 批注笔画抽稀（Ramer–Douglas–Peucker）：去掉对形状几乎无贡献的过采样点，保留首末点与各点压力。
-    // 批注落笔时把每个指针采样点都存了（不像主画布 ink 有距离门控），一笔常上百点；这里在"提交入库前"
-    // 按亚像素容差简化——三类批注虚拟坐标 VW 均=1000（1 单位约对应渲染页宽/1000，半像素上下），eps=0.4 即亚像素，
-    // 肉眼无差，却显著缩小存盘体积与撤销快照的深拷贝成本。只删近共线点，绝不改动手写观感。
-    function simplifyAnnotPts(pts, eps) {
-      if (!pts || pts.length <= 2) return pts || [];
-      const eps2 = eps * eps;
-      const keep = new Array(pts.length).fill(false);
-      keep[0] = keep[pts.length - 1] = true;
-      const stack = [[0, pts.length - 1]];
-      while (stack.length) {
-        const seg = stack.pop();
-        const a = seg[0], b = seg[1];
-        if (b - a < 2) continue;
-        const ax = pts[a].x, ay = pts[a].y;
-        const dx = pts[b].x - ax, dy = pts[b].y - ay;
-        const len2 = dx * dx + dy * dy;
-        let maxD2 = -1, idx = -1;
-        for (let i = a + 1; i < b; i++) {
-          const px = pts[i].x - ax, py = pts[i].y - ay;
-          // 点到直线 a-b 的垂距平方（len2=0 退化为到端点距离）
-          const cross = px * dy - py * dx;
-          const d2 = len2 > 0 ? (cross * cross) / len2 : (px * px + py * py);
-          if (d2 > maxD2) { maxD2 = d2; idx = i; }
-        }
-        if (maxD2 > eps2) {
-          keep[idx] = true;
-          stack.push([a, idx]); stack.push([idx, b]);
-        }
-      }
-      const out = [];
-      for (let i = 0; i < pts.length; i++) if (keep[i]) out.push(pts[i]);
-      return out;
-    }
-    function snapshotNodeAnnot() {
-      const node = findNode(readingNodeId);
-      const st = nodeAnnotState(node);
-      return st ? { strokes: JSON.parse(JSON.stringify(st.strokes)), boxes: JSON.parse(JSON.stringify(st.boxes)) } : null;
-    }
-    function pushNodeAnnotHistory() {
-      const snap = snapshotNodeAnnot();
-      if (!snap) return;
-      nodeAnnotHistory.push(snap);
-      if (nodeAnnotHistory.length > 60) nodeAnnotHistory.shift();
-      nodeAnnotRedo.length = 0;
-    }
-    function applyNodeAnnotSnapshot(snap) {
-      const node = findNode(readingNodeId);
-      const st = nodeAnnotState(node);
-      if (!st || !snap) return;
-      st.strokes = JSON.parse(JSON.stringify(snap.strokes || []));
-      st.boxes = JSON.parse(JSON.stringify(snap.boxes || []));
-      redrawNodeAnnotations();
-      scheduleNodeAnnotationsSave();
-    }
-    function nodeAnnotUndo() {
-      if (!nodeAnnotHistory.length) return;
-      nodeAnnotRedo.push(snapshotNodeAnnot());
-      applyNodeAnnotSnapshot(nodeAnnotHistory.pop());
-    }
-    function nodeAnnotRedoAction() {
-      if (!nodeAnnotRedo.length) return;
-      nodeAnnotHistory.push(snapshotNodeAnnot());
-      applyNodeAnnotSnapshot(nodeAnnotRedo.pop());
-    }
-    function nodeAnnotPathEl(s) {
-      const pts = (s.pts || []).map((a) => ({ x: a[0] * NODE_ANNOT_VW, y: a[1] * NODE_ANNOT_VW, p: a[2] == null ? 0.5 : a[2] }));
-      const path = document.createElementNS(SVG_NS, 'path');
-      path.setAttribute('class', 'node-annot-stroke');
-      path.setAttribute('d', pressureStrokeD(pts, (s.w || 0.0045) * NODE_ANNOT_VW));
-      path.setAttribute('fill', s.color || '#1a1a1a');
-      return path;
-    }
-    function redrawNodeAnnotations() {
-      if (!nodeAnnotSvg) return;
-      nodeAnnotSvg.innerHTML = '';
-      const st = nodeAnnotState(findNode(readingNodeId), false);
-      if (!st) return;
-      st.boxes.forEach((b) => {
-        const rect = document.createElementNS(SVG_NS, 'rect');
-        rect.setAttribute('class', 'node-annot-box');
-        rect.setAttribute('x', b.x * NODE_ANNOT_VW);
-        rect.setAttribute('y', b.y * NODE_ANNOT_VW);
-        rect.setAttribute('width', b.w * NODE_ANNOT_VW);
-        rect.setAttribute('height', b.h * NODE_ANNOT_VW);
-        rect.setAttribute('stroke', b.color || '#f4b740');
-        nodeAnnotSvg.appendChild(rect);
-      });
-      st.strokes.forEach((s) => nodeAnnotSvg.appendChild(nodeAnnotPathEl(s)));
-    }
-    function syncNodeAnnotSvg() {
-      if (!textReaderOpen || textReaderEditing || !textReader) return;
-      const node = findNode(readingNodeId);
-      const content = textReader.querySelector('[data-role="text-reader-content"]');
-      if (!node || !content || content.hidden) return;
-      if (isCodeNode(node)) {
-        if (nodeAnnotSvg) nodeAnnotSvg.remove();
-        nodeAnnotSvg = null;
-        return;
-      }
-      const W = content.clientWidth, H = content.scrollHeight;
-      if (!Number.isFinite(W) || !Number.isFinite(H) || W < 40 || H < 20 || H / W > 300) {
-        clearNodeSpatialAnnotations(node, '阅读版心尺寸异常');
-        if (nodeAnnotSvg) nodeAnnotSvg.remove();
-        nodeAnnotSvg = null;
-        return;
-      }
-      if (!nodeAnnotSvg || !content.contains(nodeAnnotSvg)) {
-        nodeAnnotSvg = document.createElementNS(SVG_NS, 'svg');
-        nodeAnnotSvg.setAttribute('class', 'node-annot-svg');
-        nodeAnnotSvg.setAttribute('preserveAspectRatio', 'none');
-        nodeAnnotSvg.addEventListener('pointerdown', onNodeAnnotPointerDown);
-        content.appendChild(nodeAnnotSvg);
-      }
-      nodeAnnotSvg.setAttribute('viewBox', '0 0 ' + NODE_ANNOT_VW + ' ' + Math.round(NODE_ANNOT_VW * H / W));
-      refreshNodeAnnotTools();
-      redrawNodeAnnotations();
-    }
-    function refreshNodeAnnotTools() {
-      if (!textReader) return;
-      textReader.classList.toggle('node-annot-draw', !!nodeAnnotTool);
-      if (nodeAnnotSvg) {
-        nodeAnnotSvg.classList.toggle('armed', !!nodeAnnotTool);
-        nodeAnnotSvg.classList.toggle('erasing', nodeAnnotTool === 'eraser');
-      }
-      const map = { pen: 'node-annot-pen', box: 'node-annot-box', eraser: 'node-annot-eraser' };
-      Object.keys(map).forEach((tool) => {
-        const btn = textReader.querySelector('[data-role="' + map[tool] + '"]');
-        if (btn) btn.classList.toggle('active', nodeAnnotTool === tool);
-      });
-      textReader.querySelectorAll('[data-node-annot-color]').forEach((b) => {
-        b.classList.toggle('active', (b.dataset.nodeAnnotColor || '').toLowerCase() === nodeAnnotColor.toLowerCase());
-      });
-    }
-    function setNodeAnnotTool(tool) {
-      nodeAnnotTool = nodeAnnotTool === tool ? null : tool;
-      refreshNodeAnnotTools();
-    }
-    function nodeAnnotStrokeHit(s, v) {
-      const pts = (s.pts || []).map((a) => ({ x: a[0] * NODE_ANNOT_VW, y: a[1] * NODE_ANNOT_VW }));
-      const t = 14 + ((s.w || 0.0045) * NODE_ANNOT_VW) / 2;
-      if (pts.length === 1) return Math.hypot(pts[0].x - v.x, pts[0].y - v.y) <= t;
-      for (let i = 0; i < pts.length - 1; i++) if (distToSeg(v.x, v.y, pts[i], pts[i + 1]) <= t) return true;
-      return false;
-    }
-    function onNodeAnnotPointerDown(e) {
-      if (!nodeAnnotTool || !nodeAnnotSvg) return;
-      if (e.pointerType === 'mouse' && e.button !== 0) return;
-      e.preventDefault();
-      e.stopPropagation();
-      const svg = nodeAnnotSvg;
-      const vb = (svg.getAttribute('viewBox') || '').split(/\s+/).map(Number);
-      const VH = vb[3] || NODE_ANNOT_VW;
-      const toV = (cx, cy) => { const r = svg.getBoundingClientRect(); return { x: (cx - r.left) / r.width * NODE_ANNOT_VW, y: (cy - r.top) / r.height * VH }; };
-      try { svg.setPointerCapture(e.pointerId); } catch (_) {}
-      const st = nodeAnnotState(findNode(readingNodeId));
-      if (nodeAnnotTool === 'eraser') {
-        let changed = false;
-        const erase = (ev) => {
-          const v = toV(ev.clientX, ev.clientY);
-          const boxes = st.boxes.filter((b) => !(v.x >= b.x * NODE_ANNOT_VW && v.x <= (b.x + b.w) * NODE_ANNOT_VW && v.y >= b.y * NODE_ANNOT_VW && v.y <= (b.y + b.h) * NODE_ANNOT_VW));
-          const strokes = st.strokes.filter((s) => !nodeAnnotStrokeHit(s, v));
-          if (boxes.length !== st.boxes.length || strokes.length !== st.strokes.length) {
-            if (!changed) pushNodeAnnotHistory();
-            st.boxes = boxes; st.strokes = strokes; changed = true; redrawNodeAnnotations();
-          }
-        };
-        erase(e);
-        const move = (ev) => erase(ev);
-        const up = (ev) => { svg.removeEventListener('pointermove', move); svg.removeEventListener('pointerup', up); svg.removeEventListener('pointercancel', up); try { svg.releasePointerCapture(ev.pointerId); } catch (_) {} if (changed) scheduleNodeAnnotationsSave(); };
-        svg.addEventListener('pointermove', move); svg.addEventListener('pointerup', up); svg.addEventListener('pointercancel', up);
-        return;
-      }
-      const start = toV(e.clientX, e.clientY);
-      if (nodeAnnotTool === 'box') {
-        const live = document.createElementNS(SVG_NS, 'rect');
-        live.setAttribute('class', 'node-annot-box node-annot-box-live'); live.setAttribute('stroke', nodeAnnotColor); svg.appendChild(live);
-        const draw = (v) => { live.setAttribute('x', Math.min(start.x, v.x)); live.setAttribute('y', Math.min(start.y, v.y)); live.setAttribute('width', Math.abs(v.x - start.x)); live.setAttribute('height', Math.abs(v.y - start.y)); };
-        const move = (ev) => draw(toV(ev.clientX, ev.clientY));
-        const up = (ev) => { svg.removeEventListener('pointermove', move); svg.removeEventListener('pointerup', up); svg.removeEventListener('pointercancel', up); try { svg.releasePointerCapture(ev.pointerId); } catch (_) {} const end = toV(ev.clientX, ev.clientY); live.remove(); if (Math.abs(end.x - start.x) < 8 || Math.abs(end.y - start.y) < 8) return; const r4 = (n) => Math.round(n * 1e4) / 1e4; pushNodeAnnotHistory(); st.boxes.push({ x: r4(Math.min(start.x, end.x) / NODE_ANNOT_VW), y: r4(Math.min(start.y, end.y) / NODE_ANNOT_VW), w: r4(Math.abs(end.x - start.x) / NODE_ANNOT_VW), h: r4(Math.abs(end.y - start.y) / NODE_ANNOT_VW), color: nodeAnnotColor }); redrawNodeAnnotations(); scheduleNodeAnnotationsSave(); };
-        draw(start); svg.addEventListener('pointermove', move); svg.addEventListener('pointerup', up); svg.addEventListener('pointercancel', up);
-        return;
-      }
-      const usePressure = penPressureOn(), maxW = 0.0045 * NODE_ANNOT_VW, pts = [];
-      const add = (ev) => { const v = toV(ev.clientX, ev.clientY); v.p = usePressure ? pointerPressure(ev) : 0.5; pts.push(v); };
-      add(e);
-      const live = document.createElementNS(SVG_NS, 'path'); live.setAttribute('class', 'node-annot-stroke'); live.setAttribute('fill', nodeAnnotColor); svg.appendChild(live);
-      const draw = () => live.setAttribute('d', pressureStrokeD(pts, maxW)); draw();
-      const move = (ev) => { const evs = ev.getCoalescedEvents && ev.getCoalescedEvents().length ? ev.getCoalescedEvents() : [ev]; evs.forEach(add); draw(); };
-      const up = (ev) => { svg.removeEventListener('pointermove', move); svg.removeEventListener('pointerup', up); svg.removeEventListener('pointercancel', up); try { svg.releasePointerCapture(ev.pointerId); } catch (_) {} live.remove(); if (!pts.length) return; const r4 = (n) => Math.round(n * 1e4) / 1e4; const r3 = (n) => Math.round(n * 1e3) / 1e3; pushNodeAnnotHistory(); const sp = simplifyAnnotPts(pts, 0.4); st.strokes.push({ color: nodeAnnotColor, w: r4(maxW / NODE_ANNOT_VW), pts: sp.map((p) => [r4(p.x / NODE_ANNOT_VW), r4(p.y / NODE_ANNOT_VW), r3(p.p)]) }); redrawNodeAnnotations(); scheduleNodeAnnotationsSave(); };
-      svg.addEventListener('pointermove', move); svg.addEventListener('pointerup', up); svg.addEventListener('pointercancel', up);
-    }
     // 阅读浮层展示的正文：仅当“正文第一行”就是与标题重复的标题行时，去掉它（纯前缀删除，
     // 便于把预览里的偏移精确换算回完整 body）。返回展示文字、偏移和对应的结构化格式。
     function readerDisplayBody(node) {
@@ -21273,67 +20655,6 @@
         return { text: display, offset: offset, marks: richSlice(node, 'body', offset, full.length) };
       }
       return { text: full, offset: 0, marks: fullMarks };
-    }
-    function refreshReaderTocActive(toc, content, scroll) {
-      if (!toc || toc.hidden || !content || !scroll) return;
-      const headings = Array.from(content.querySelectorAll('[data-reader-section]'));
-      if (!headings.length) return;
-      const scrollTop = scroll.getBoundingClientRect().top;
-      let active = headings[0];
-      headings.forEach(function (heading) {
-        if (heading.getBoundingClientRect().top <= scrollTop + 34) active = heading;
-      });
-      toc.querySelectorAll('.text-reader-toc-link').forEach(function (btn) {
-        btn.classList.toggle('active', btn.dataset.readerSection === active.dataset.readerSection);
-      });
-    }
-    function buildReaderToc(toc, content, scroll, enabled) {
-      if (!toc) return;
-      toc.innerHTML = '';
-      toc.hidden = true;
-      if (!enabled || !content || !scroll) return;
-      const headings = Array.from(content.querySelectorAll('h1, h2, h3, h4, h5, h6')).filter(function (heading) {
-        return !!heading.textContent.trim();
-      });
-      if (!headings.length) return;
-      const label = document.createElement('div');
-      label.className = 'text-reader-toc-label';
-      label.textContent = '目录';
-      toc.appendChild(label);
-      headings.forEach(function (heading, idx) {
-        const key = String(idx);
-        heading.dataset.readerSection = key;
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'text-reader-toc-link level-' + heading.tagName.toLowerCase();
-        btn.dataset.readerSection = key;
-        btn.textContent = heading.textContent.trim();
-        btn.addEventListener('click', function () {
-          const current = content.querySelector('[data-reader-section="' + key + '"]');
-          if (!current) return;
-          const top = current.getBoundingClientRect().top - scroll.getBoundingClientRect().top + scroll.scrollTop - 18;
-          scroll.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
-        });
-        toc.appendChild(btn);
-      });
-      toc.hidden = false;
-      toc.__readerContent = content;
-      if (!scroll.__readerTocSetup) {
-        scroll.__readerTocSetup = true;
-        scroll.addEventListener('scroll', function () {
-          const liveToc = scroll.__readerToc;
-          refreshReaderTocActive(liveToc, liveToc && liveToc.__readerContent, scroll);
-        }, { passive: true });
-        if (global.ResizeObserver) {
-          scroll.__readerTocResize = new ResizeObserver(function () {
-            const liveToc = scroll.__readerToc;
-            refreshReaderTocActive(liveToc, liveToc && liveToc.__readerContent, scroll);
-          });
-          scroll.__readerTocResize.observe(scroll);
-        }
-      }
-      scroll.__readerToc = toc;
-      refreshReaderTocActive(toc, content, scroll);
     }
     // ── 索引节点阅读：左目录栏 + 右只读阅读区（Obsidian 式）──────────────────
     // 左栏（renderIndexReaderNav）：沿连线自动生成的目录树，点一项在右栏阅读、双击跳到画布节点。
@@ -21414,414 +20735,48 @@
       appendItems(info.children, [], [node.id]);
     }
     function renderIndexReaderPane(indexNode) {
-      if (!textReader) return;
-      const content = textReader.querySelector('[data-role="text-reader-content"]');
+      const content = textReader?.querySelector('[data-role="text-reader-content"]');
+      if (!content || !indexNode) return;
       const paneHead = textReader.querySelector('[data-role="index-pane-head"]');
       const empty = textReader.querySelector('[data-role="text-reader-empty"]');
-      const mdHost = textReader.querySelector('[data-role="index-pane-md-host"]');
-      if (!content) return;
-      const target = indexReaderTargetId ? findNode(indexReaderTargetId) : null;
-      const keepMd = !!(target && isMdNode(target) && indexPaneMdNodeId === target.id);   // 同一篇 MD 仅层级重渲 → 不重载
-      // 切走内嵌 PDF（换别的项 / 同一篇也算除非下面命中保留）→ 释放那份 PDF.js 文档与懒渲染监听
-      if (indexPanePdfNodeId && (!target || target.id !== indexPanePdfNodeId)) {
-        disposeIndexPanePdf();
-        indexPanePdfNodeId = null;
-      }
-      // 离开当前 MD 项 → 收起并清空 MD 宿主（含覆盖层引用）
-      if (mdHost && !keepMd) { mdHost.hidden = true; mdHost.innerHTML = ''; indexPaneMdSvg = null; }
-      if (!(target && isMdNode(target))) indexPaneMdNodeId = null;
-      // 切项前清掉上一项遗留：MathJax DOM、渲染幂等判据、附加类
-      if (content.dataset.hasMath === '1') { try { clearMath(content); } catch (e) {} }
-      delete content.dataset.hasMath;
-      delete content.dataset.source;
-      delete content.dataset.codeLanguage;
-      delete content.dataset.indexReader;
-      if (!keepMd) indexPaneMdToken += 1;   // 切换条目才作废在途的 MD 加载。
-      // 未选 / 目标已删 → 看索引节点自身正文当“总览”，再没有就提示
-      if (!target) {
-        if (paneHead) paneHead.hidden = true;
-        const disp = readerDisplayBody(indexNode);
-        if (disp.text.trim()) {
-          content.hidden = false;
-          renderNodeText(content, disp.text, disp.marks);
-          if (empty) empty.hidden = true;
-        } else {
-          content.hidden = true;
-          content.innerHTML = '';
-          if (empty) {
-            empty.hidden = false;
-            const et = empty.querySelector('[data-role="text-reader-empty-text"]');
-            if (et) et.textContent = '从左侧目录选择一项，在这里阅读它的内容。';
-          }
-        }
-        return;
-      }
-      if (empty) empty.hidden = true;
+      const preview = textReader.querySelector('[data-role="index-pane-md-host"]');
+      const entry = findNode(indexReaderTargetId);
+      const node = entry || indexNode;
       if (paneHead) {
-        paneHead.hidden = false;
-        const k = paneHead.querySelector('[data-role="index-pane-kicker"]');
-        const t = paneHead.querySelector('[data-role="index-pane-title"]');
-        if (k) k.textContent = indexNodeSummary(target);
-        if (t) renderInlineMarkdown(t, indexNodeTitle(target), richMarks(target, 'text'));
+        paneHead.hidden = !entry;
+        if (entry) {
+          paneHead.querySelector('[data-role="index-pane-kicker"]').textContent = indexNodeSummary(node);
+          renderInlineMarkdown(paneHead.querySelector('[data-role="index-pane-title"]'), indexNodeTitle(node), richMarks(node, 'text'));
+        }
       }
-      if (isMdNode(target)) {
-        // MD 渲染到 .text-reader-content 之外的专用宿主（浮层同款样式 → 笔迹/盒子贴合）
-        content.hidden = true;
-        if (mdHost) {
-          mdHost.hidden = false;
-          if (!keepMd) renderIndexPaneMd(mdHost, target);
-        }
-      } else if (isPdfNode(target)) {
-        content.hidden = false;
-        // 内嵌只读 PDF（独立文档懒渲染）。同一篇仅因层级变化重渲时保留现有页面，不重载。
-        if (indexPanePdfNodeId === target.id && indexPanePdfDoc) {
-          // 已在显示这篇，无需动作
-        } else {
-          indexPanePdfNodeId = target.id;
-          renderIndexPanePdf(content, target);
-        }
-      } else if (isCodeNode(target)) {
-        content.hidden = false;
-        // 代码节点：非代码阅读模式下 pre.md-code 自带围栏代码块样式，无需额外类
-        renderCodeNodeText(content, readerDisplayBody(target).text, target.language);
-      } else {
-        content.hidden = false;
-        const targetDisplay = readerDisplayBody(target);
-        renderNodeText(content, targetDisplay.text, targetDisplay.marks);
+      const hasDocument = !!entry || !!String(node.body || '').trim();
+      empty.hidden = hasDocument;
+      if (!hasDocument) empty.querySelector('[data-role="text-reader-empty-text"]').textContent = '从左侧目录选择一项，在这里阅读它的内容。';
+      content.hidden = !hasDocument || !isCodeNode(node);
+      preview.hidden = !hasDocument || isCodeNode(node);
+      if (isCodeNode(node)) renderCodeNodeText(content, node.body || '', node.language);
+      const key = !preview.hidden ? node : null;
+      if (key === indexPreviewKey) return;
+      indexPreviewKey = key;
+      disposeIndexPreview?.(); disposeIndexPreview = null;
+      preview.replaceChildren();
+      if (!key) return;
+      const host = document.createElement('div');
+      host.className = 'canvas-index-preview';
+      if (entry && !isPdfNode(node)) {
+        const expand = document.createElement('button');
+        expand.type = 'button'; expand.className = 'canvas-index-expand'; expand.textContent = '放大阅读';
+        expand.onclick = () => void openCanvasReader(node);
+        preview.append(expand);
       }
-    }
-    // 右栏渲染 MD 附件正文（只读）：正文 + 已有批注（文字高光/字色/字号 + 钢笔笔迹 + 盒子）的只读复刻。
-    // 关键：MD 笔迹/盒子按「内容框宽度」归一化存盘，必须与 MD 专用浮层**逐行排版一致**才贴合。
-    // 故右栏按「MD 专用浮层在当前窗口对这篇的真实正文宽」渲染正文（用浮层 DOM 实测，自带目录/媒体查询/滚动条，
-    // 比纯公式可靠），再把整块（正文+批注层）等比缩放塞进较窄的右栏宽度——文字与笔迹一起缩放，永远对齐。增改批注仍在专用浮层。
-    // 量出 MD 专用浮层渲染这篇时的真实正文宽：往隐藏的浮层 DOM 里塞个等宽探针测 offsetWidth。
-    // 复刻目录显隐（有标题才显示，窄屏再被媒体查询藏掉）与竖向滚动条占位，得到与浮层逐像素一致的版心宽。
-    function measureMdReaderBodyWidth(hasHeadings) {
-      if (!mdReader) return 760;
-      const content = mdReader.querySelector('[data-role="md-reader-content"]');
-      if (!content) return 760;
-      const toc = mdReader.querySelector('[data-role="md-reader-toc"]');
-      const wasHidden = mdReader.hidden;
-      const prevVis = mdReader.style.visibility;
-      const prevToc = toc ? toc.hidden : null;
-      mdReader.style.visibility = 'hidden';   // 保持布局、不绘制，避免闪一下
-      mdReader.hidden = false;
-      if (toc) toc.hidden = !hasHeadings;      // 有标题→显示目录（与 buildReaderToc 同口径；<900px 媒体查询会再藏）
-      const probe = document.createElement('div');
-      probe.className = 'attach-md-body';
-      probe.style.height = '3000px';           // 撑出竖向滚动条，让测得宽度计入滚动条占位（与真实渲染一致）
-      probe.style.visibility = 'hidden';
-      content.appendChild(probe);
-      const w = probe.offsetWidth || 760;
-      content.removeChild(probe);
-      mdReader.hidden = wasHidden;
-      mdReader.style.visibility = prevVis;
-      if (toc && prevToc !== null) toc.hidden = prevToc;
-      return w;
-    }
-    // host = .index-pane-md-host（在 .text-reader-content 之外）。结构复刻 MD 专用浮层：
-    // .index-pane-md-fit > .index-pane-md-scale > .md-reader-content > .attach-md-body.node-text。
-    // 这样 Markdown 元素只吃 .node-text / .md-reader-content 样式（与浮层逐行一致），不被 .text-reader-content 的大标题样式干扰。
-    function renderIndexPaneMd(host, node) {
-      indexPaneMdBase = null;
-      indexPaneMdSvg = null;
-      indexPaneMdNodeId = node.id;
-      host.innerHTML = '<div class="attach-status">正在载入…</div>';
-      const src = decorationAssetUrl(node);
-      const token = indexPaneMdToken;   // 进入时的票据；回来时若已变说明切了别的项，丢弃结果
-      fetch(src).then(function (r) { return r.ok ? r.text() : Promise.reject(new Error('读取失败')); }).then(function (text) {
-        if (token !== indexPaneMdToken || indexReaderTargetId !== node.id) return;
-        const fp = mdContentFp(text);
-        const md = global.MarkdownMini;
-        const rendered = md && typeof md.renderResult === 'function' ? md.renderResult(text) : null;
-        const html = rendered ? rendered.html : (md ? md.render(text)
-          : ('<pre>' + text.replace(/[&<>]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]; }) + '</pre>'));
-        host.innerHTML = '';
-        const fit = document.createElement('div');     // 裁剪 + 占据缩放后高度的外框
-        fit.className = 'index-pane-md-fit';
-        const scaleEl = document.createElement('div'); // 固定「浮层版心宽」、整体 transform 缩放的内层
-        scaleEl.className = 'index-pane-md-scale';
-        const mdc = document.createElement('div');     // 复用浮层正文容器样式（字号/版心/内边距）
-        mdc.className = 'md-reader-content';
-        const body = document.createElement('div');
-        body.className = 'attach-md-body node-text';   // 复用浮层正文样式（紧凑标题/段距，与笔迹归一化一致）
-        body.innerHTML = html;
-        mdc.appendChild(body);
-        scaleEl.appendChild(mdc);
-        fit.appendChild(scaleEl);
-        host.appendChild(fit);
-        if (rendered ? rendered.features.math : hasMathSource(text)) body.dataset.hasMath = '1';
-        // Mermaid 图表渲染（异步）。与 MD 专用浮层同口径：必须等所有图表都画完，再捕净快照 + 测高对齐，
-        // 否则 ① indexPaneMdBase 里缺 SVG，下面 applyMarksToBody 会把已渲染的图洗回占位；
-        //      ② syncIndexPaneMdAnnot 在图表撑高前测 body 高度，fit 外框(overflow:hidden)被设过矮 → 底部内容被裁、滚不到底。
-        var mermaidDone = !rendered || rendered.features.mermaid
-          ? renderMermaidDiagrams(body) : Promise.resolve();
-        // 右栏正文宽 = 浮层渲染这篇时的真实正文宽（笔迹按该宽归一化）；换行逐行一致才贴合
-        const hasHeadings = body.querySelectorAll('h1,h2,h3,h4,h5,h6').length > 0;
-        indexPaneMdRefW = measureMdReaderBodyWidth(hasHeadings);
-        scaleEl.style.width = indexPaneMdRefW + 'px';   // body 由 .md-reader-content .attach-md-body 的 max-width + 容器宽自然撑满
-        whenMathReady(function () {
-          Promise.all([
-            Promise.resolve(typesetMath(body)),
-            mermaidDone || Promise.resolve()
-          ]).then(function () {
-            if (token !== indexPaneMdToken || indexReaderTargetId !== node.id) return;
-            indexPaneMdBase = body.innerHTML;                 // 净快照（含已排版公式 + Mermaid SVG，无批注）
-            loadMdAnnot(node, fp).then(function () {
-              if (token !== indexPaneMdToken || indexReaderTargetId !== node.id) return;
-              const st = mdAnnotState(node.id);
-              applyMarksToBody(body, indexPaneMdBase, st.marks);   // 文字高光/字色/字号（按字符偏移，任何宽度都准）
-              syncIndexPaneMdAnnot();                              // 钢笔笔迹 + 盒子覆盖层 + 等比缩放
-            });
-          });
-        }, body);
-      }).catch(function (err) {
-        if (token !== indexPaneMdToken) return;
-        host.innerHTML = '<div class="attach-status attach-error">Markdown 载入失败</div>';
-        console.warn('[画布] 索引右栏 Markdown 载入失败', err);
-      });
-    }
-    // 给右栏 MD 算等比缩放（固定浮层版心 → 缩进右栏宽）并在该坐标系下绘制只读笔迹/盒子。
-    function syncIndexPaneMdAnnot() {
-      if (!textReader || !indexPaneMdNodeId) return;
-      const host = textReader.querySelector('[data-role="index-pane-md-host"]');
-      const fit = host && host.querySelector('.index-pane-md-fit');
-      const scaleEl = fit && fit.querySelector('.index-pane-md-scale');
-      const mdc = scaleEl && scaleEl.querySelector('.md-reader-content');
-      const body = mdc && mdc.querySelector('.attach-md-body');
-      if (!host || !fit || !scaleEl || !mdc || !body) return;
-      const W = body.offsetWidth || indexPaneMdRefW || 760;    // = 浮层版心宽
-      const H = body.offsetHeight || body.scrollHeight || W;
-      const fitW = fit.clientWidth || W;
-      const scale = Math.min(1, fitW / W);                     // 右栏窄于版心就等比缩小
-      scaleEl.style.transform = scale < 1 ? ('scale(' + scale + ')') : 'none';
-      fit.style.height = Math.ceil(H * scale) + 'px';          // 外框占据缩放后的高度，保证滚动正确
-      const st = mdAnnotStore.get(indexPaneMdNodeId);
-      const strokes = (st && st.strokes) ? st.strokes : [];
-      const boxes = (st && st.boxes) ? st.boxes : [];
-      if (!strokes.length && !boxes.length) {
-        if (indexPaneMdSvg) { indexPaneMdSvg.remove(); indexPaneMdSvg = null; }
-        return;
-      }
-      let svg = indexPaneMdSvg;
-      if (!svg || !svg.isConnected) {
-        svg = document.createElementNS(SVG_NS, 'svg');
-        svg.setAttribute('class', 'md-annot-svg');   // 复用样式：position:absolute + pointer-events:none（无 .armed = 只读）
-        svg.setAttribute('preserveAspectRatio', 'none');
-        mdc.appendChild(svg);                        // 挂到 .md-reader-content（body 的定位父级），随缩放层一起等比缩放
-        indexPaneMdSvg = svg;
-      }
-      svg.style.left = body.offsetLeft + 'px';
-      svg.style.top = body.offsetTop + 'px';
-      svg.style.width = W + 'px';
-      svg.style.height = H + 'px';
-      svg.setAttribute('viewBox', '0 0 ' + MD_ANNOT_VW + ' ' + Math.round(MD_ANNOT_VW * H / W));
-      svg.innerHTML = '';
-      boxes.forEach(function (b) {
-        const rect = document.createElementNS(SVG_NS, 'rect');
-        rect.setAttribute('class', 'md-annot-box');
-        rect.setAttribute('x', b.x * MD_ANNOT_VW);
-        rect.setAttribute('y', b.y * MD_ANNOT_VW);
-        rect.setAttribute('width', b.w * MD_ANNOT_VW);
-        rect.setAttribute('height', b.h * MD_ANNOT_VW);
-        rect.setAttribute('stroke', b.color || '#f4b740');
-        svg.appendChild(rect);
-      });
-      strokes.forEach(function (s) { svg.appendChild(mdStrokePathEl(s)); });
-    }
-    // 右栏内嵌 PDF（只读，无批注）：独立文档 + 懒渲染，借鉴专用浮层但精简成纯 canvas 页。
-    // 与画布卡片共用同一文件但各自一份 PDF.js 文档（专用浮层亦如此），互不干扰生命周期。
-    function disposeIndexPanePdf() {
-      indexPanePdfToken += 1;   // 作废任何在途加载
-      if (indexPanePdfObserver) { try { indexPanePdfObserver.disconnect(); } catch (e) {} indexPanePdfObserver = null; }
-      destroyPdfLoadingTask(indexPanePdfLoadingTask);
-      indexPanePdfLoadingTask = null;
-      if (textReader) textReader.querySelectorAll('.index-pane-pdf-page').forEach(function (pageEl) {
-        cancelPdfRenderTask(pageEl);
-        pageEl.querySelectorAll('canvas').forEach(function (canvas) { canvas.width = 0; canvas.height = 0; });
-      });
-      destroyPdfDocument(indexPanePdfDoc);
-      indexPanePdfDoc = null;
-    }
-    function renderIndexPanePdf(content, node) {
-      disposeIndexPanePdf();                 // 先拆掉上一篇右栏 PDF
-      indexPanePdfAnnot = {};
-      const token = indexPanePdfToken;       // disposeIndexPanePdf 刚自增过，这是本次票据
-      content.innerHTML = '<div class="attach-status">正在载入 PDF…</div>';
-      const scroll = textReader && textReader.querySelector('[data-role="text-reader-scroll"]');
-      let loadingTask = null;
-      let loadCancelled = false;
-      Promise.all([
-        loadPdfjs().then(function (openPdf) {
-          if (loadCancelled || token !== indexPanePdfToken || indexReaderTargetId !== node.id) {
-            throw new Error('PDF load superseded');
-          }
-          loadingTask = openPdf(decorationAssetUrl(node));
-          indexPanePdfLoadingTask = loadingTask;
-          return loadingTask.promise;
-        }),
-        loadIndexPanePdfAnnot(node),          // 同时拉批注（独立 fetch，不碰全局 pdfAnnot）
-      ]).then(function (results) {
-        const doc = results[0];
-        if (indexPanePdfLoadingTask === loadingTask) indexPanePdfLoadingTask = null;
-        if (token !== indexPanePdfToken || indexReaderTargetId !== node.id) {
-          destroyPdfDocument(doc);
-          return;
+      preview.append(host);
+      void getCanvasReader().then(reader => {
+        if (indexPreviewKey === key && host.isConnected) {
+          disposeIndexPreview = reader.mountPreview(host, canvasReaderTarget(node), target => void openCanvasReader(node, target));
         }
-        indexPanePdfDoc = doc;
-        indexPanePdfAnnot = results[1] || {};
-        return doc.getPage(1).then(function (page) {
-          const vp = page.getViewport({ scale: 1 });
-          indexPanePdfRatio = vp.height / vp.width;
-          buildIndexPanePdfPages(content, scroll, doc.numPages, token);
-        });
-      }).catch(function (err) {
-        loadCancelled = true;
-        if (indexPanePdfLoadingTask === loadingTask) {
-          indexPanePdfLoadingTask = null;
-          destroyPdfLoadingTask(loadingTask);
-        }
-        if (token !== indexPanePdfToken) return;
-        destroyPdfDocument(indexPanePdfDoc);
-        indexPanePdfDoc = null;
-        content.innerHTML = '<div class="attach-status attach-error">PDF 载入失败</div>';
-        console.warn('[画布] 索引右栏 PDF 载入失败', err);
-      });
+      }).catch(error => { if (host.isConnected) host.textContent = error.message; });
     }
-    function buildIndexPanePdfPages(content, scroll, numPages, token) {
-      if (token !== indexPanePdfToken) return;
-      content.innerHTML = '';
-      const wrap = document.createElement('div');
-      wrap.className = 'index-pane-pdf';
-      content.appendChild(wrap);
-      const observer = new IntersectionObserver(function (items) {
-        items.forEach(function (it) {
-          it.target.dataset.pdfVisible = it.isIntersecting ? '1' : '0';
-          if (it.isIntersecting) renderIndexPanePdfPage(it.target, token);
-          else unloadIndexPanePdfPage(it.target);
-        });
-      }, { root: scroll || null, rootMargin: '600px 0px' });
-      indexPanePdfObserver = observer;
-      const guessW = Math.max(40, (scroll ? scroll.clientWidth : 700) - 8);
-      const guessH = Math.round(Math.min(900, guessW) * (indexPanePdfRatio || 1.414));
-      for (let p = 1; p <= numPages; p++) {
-        const pageEl = document.createElement('div');
-        pageEl.className = 'index-pane-pdf-page';
-        pageEl.dataset.page = String(p);
-        pageEl.style.minHeight = guessH + 'px';
-        wrap.appendChild(pageEl);
-        observer.observe(pageEl);
-      }
-      // 首屏兜底：浮层刚出时 observer 初次回调偶发不触发，主动渲染前两页（renderIndexPanePdfPage 自带防重）
-      const kick = function () {
-        if (token !== indexPanePdfToken || !indexPanePdfDoc) return;
-        const a = wrap.querySelector('.index-pane-pdf-page[data-page="1"]');
-        if (a) renderIndexPanePdfPage(a, token);
-        const b = wrap.querySelector('.index-pane-pdf-page[data-page="2"]');
-        if (b) renderIndexPanePdfPage(b, token);
-      };
-      requestAnimationFrame(kick);
-      setTimeout(kick, 120);
-    }
-    function renderIndexPanePdfPage(pageEl, token) {
-      if (token !== indexPanePdfToken || !indexPanePdfDoc) return;
-      if (pageEl.dataset.rendered === '1' || pageEl.dataset.rendering === '1') return;
-      const p = parseInt(pageEl.dataset.page, 10);
-      pageEl.dataset.rendering = '1';
-      indexPanePdfDoc.getPage(p).then(function (page) {
-        if (token !== indexPanePdfToken || !pageEl.isConnected || pageEl.dataset.pdfVisible === '0') {
-          pageEl.dataset.rendering = '';
-          return;
-        }
-        const cssW = pageEl.clientWidth || 700;
-        const base = page.getViewport({ scale: 1 });
-        const dpr = Math.min(2, global.devicePixelRatio || 1);
-        const vp = page.getViewport({ scale: (cssW / base.width) * dpr });
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.round(vp.width);
-        canvas.height = Math.round(vp.height);
-        const ctx = canvas.getContext('2d');
-        const renderTask = page.render({ canvasContext: ctx, viewport: vp });
-        pageEl.__pdfRenderTask = renderTask;
-        return renderTask.promise.then(function () {
-          if (token !== indexPanePdfToken || !pageEl.isConnected || pageEl.dataset.pdfVisible === '0') {
-            canvas.width = 0; canvas.height = 0;
-            pageEl.dataset.rendering = '';
-            return;
-          }
-          pageEl.style.minHeight = '';
-          pageEl.innerHTML = '';
-          pageEl.appendChild(canvas);
-          drawIndexPanePdfAnnot(pageEl, p);   // 盖上该页只读批注（高光/下划线/钢笔/荧光笔/盒子/便签）
-          pageEl.dataset.rendered = '1';
-          pageEl.dataset.rendering = '';
-        }).finally(function () {
-          if (pageEl.__pdfRenderTask === renderTask) pageEl.__pdfRenderTask = null;
-        });
-      }).catch(function (err) {
-        pageEl.dataset.rendering = '';
-        if (!isPdfRenderCancelled(err) && token === indexPanePdfToken && pageEl.isConnected) {
-          console.warn('[画布] 索引右栏 PDF 页渲染失败', err);
-        }
-      });
-    }
-    function unloadIndexPanePdfPage(pageEl) {
-      if (!pageEl) return;
-      cancelPdfRenderTask(pageEl);
-      if (pageEl.dataset.rendered !== '1') {
-        pageEl.dataset.rendering = '';
-        return;
-      }
-      const h = pageEl.clientHeight;
-      if (h > 0) pageEl.style.minHeight = h + 'px';
-      pageEl.querySelectorAll('canvas').forEach(function (canvas) {
-        canvas.width = 0; canvas.height = 0;
-      });
-      pageEl.innerHTML = '';
-      pageEl.dataset.rendered = '';
-      pageEl.dataset.rendering = '';
-    }
-    function loadIndexPanePdfAnnot(node) {
-      return fetch('/api/canvas-annotation?path=' + encodeURIComponent(filePath)
-        + '&asset=' + encodeURIComponent(node.assetPath || ''))
-        .then(function (r) { return r.json(); }).then(function (res) {
-          const ann = res && res.annotation;
-          return (ann && ann.pages && typeof ann.pages === 'object') ? ann.pages : {};
-        }).catch(function () { return {}; });
-    }
-    // 在右栏某页 canvas 上盖只读批注层。PDF 坐标页内归一化 → 精确对齐，与显示缩放无关。
-    // 复用浮层的纯元素构造器（pdfThlRectEl/pdfTulEl/pdfBoxEl/pdfAnnotPathEl），不加指针交互 = 只读。
-    function drawIndexPanePdfAnnot(pageEl, pageNo) {
-      const items = indexPanePdfAnnot[pageNo];
-      if (!items || !items.length) return;
-      const ratio = indexPanePdfRatio || 1.414;
-      const svg = document.createElementNS(SVG_NS, 'svg');
-      svg.setAttribute('class', 'pdf-annot-svg');   // 复用样式：absolute inset:0 + pointer-events:none（无 .armed = 只读）
-      svg.setAttribute('viewBox', '0 0 ' + PDF_ANNOT_VW + ' ' + Math.round(PDF_ANNOT_VW * ratio));
-      svg.setAttribute('preserveAspectRatio', 'none');
-      let notes = null;
-      items.forEach(function (it) {
-        if (it.kind === 'thl') (it.rects || []).forEach(function (rc) { svg.appendChild(pdfThlRectEl(it, rc)); });
-        else if (it.kind === 'tul') (it.rects || []).forEach(function (rc) { svg.appendChild(pdfTulEl(it, rc)); });
-        else if (it.kind === 'box') svg.appendChild(pdfBoxEl(it));
-        else if (it.kind === 'note') {
-          if (!notes) { notes = document.createElement('div'); notes.className = 'index-pane-pdf-notes'; }
-          const n = document.createElement('div');
-          n.className = 'index-pane-pdf-note';
-          n.style.left = (it.x * 100) + '%';
-          n.style.top = (it.y / ratio * 100) + '%';
-          n.style.width = (it.w * 100) + '%';
-          n.style.height = (it.h / ratio * 100) + '%';
-          n.style.setProperty('--note-bg', it.color || '#ffe9a3');
-          n.textContent = it.text || '';
-          notes.appendChild(n);
-        } else if (!it.kind) {
-          svg.appendChild(pdfAnnotPathEl(it));   // 钢笔 / 荧光笔笔画
-        }
-      });
-      pageEl.appendChild(svg);
-      if (notes) pageEl.appendChild(notes);
-    }
+
     function jumpToIndexNode(id) {
       const target = findNode(id);
       if (!target) return;
@@ -21855,69 +20810,44 @@
       });
     }
     function renderTextReader(node, menuTree) {
-      if (!textReader || !node || !isReadableNode(node)) return;
-      const title = textReader.querySelector('[data-role="text-reader-title"]');
-      const kicker = textReader.querySelector('[data-role="text-reader-kicker"]');
-      const content = textReader.querySelector('[data-role="text-reader-content"]');
-      const empty = textReader.querySelector('[data-role="text-reader-empty"]');
-      const editor = textReader.querySelector('[data-role="text-reader-editor"]');
-      const richEditor = textReader.querySelector('[data-role="text-reader-rich-editor"]');
-      const scroll = textReader.querySelector('[data-role="text-reader-scroll"]');
-      const toc = textReader.querySelector('[data-role="text-reader-toc"]');
-      const nav = textReader.querySelector('[data-role="index-reader-nav"]');
-      const paneHead = textReader.querySelector('[data-role="index-pane-head"]');
-      const foot = textReader.querySelector('[data-role="text-reader-foot"]');
-      const emptyText = textReader.querySelector('[data-role="text-reader-empty-text"]');
-      const disp = readerDisplayBody(node);
+      if (!textReader || !node || (!isIndexNode(node) && !isCodeNode(node))) return;
       const indexNode = isIndexNode(node);
-      const codeNode = isCodeNode(node);
-      textReader.classList.toggle('code-reader-mode', codeNode);
+      const get = role => textReader.querySelector('[data-role="' + role + '"]');
+      const title = get('text-reader-title'), kicker = get('text-reader-kicker'), content = get('text-reader-content');
+      const empty = get('text-reader-empty'), editor = get('text-reader-editor'), nav = get('index-reader-nav');
+      textReader.classList.toggle('code-reader-mode', !indexNode);
       textReader.classList.toggle('index-reader-mode', indexNode);
-      if (indexNode) syncIndexDepthSwitch(node);
-      if (kicker) kicker.textContent = indexNode ? '索引节点 · 目录阅读' : codeNode ? ('代码节点 · ' + codeLanguageLabel(node.language)) : isStickyNode(node) ? '便签节点' : isCardNode(node) ? '卡片节点' : isPreviewNode(node) ? '预览节点' : '正文节点';
+      if (kicker) kicker.textContent = indexNode ? '索引节点 · 目录阅读' : '代码节点 · ' + codeLanguageLabel(node.language);
       if (title) renderInlineMarkdown(title, node.text || '未命名索引', richMarks(node, 'text'));
-      // 索引右栏的空态文案由 renderIndexReaderPane 自己设；这里只管正文/代码节点
-      if (emptyText && !indexNode) emptyText.textContent = codeNode ? '这张代码节点还是空的。点击这里开始写代码。' : '这张正文节点还没有正文。点击这里开始录入内容。';
+      const foot = get('text-reader-foot');
       if (foot) foot.innerHTML = indexNode
-        ? '点目录项在右栏阅读 · 双击目录项跳到画布节点 · 悬停高亮路径 · <kbd>F</kbd> / <kbd>Esc</kbd> 返回画布'
-        : codeNode
-        ? '点击代码编辑 · <kbd>Tab</kbd> 缩进 · <kbd>Shift</kbd>+<kbd>Tab</kbd> 减少缩进 · <kbd>F</kbd> / <kbd>Esc</kbd> 返回画布'
-        : '点击正文编辑 · <kbd>1</kbd>钢笔 <kbd>2</kbd>盒子 <kbd>3</kbd>橡皮 · 再按一次取消工具 · <kbd>Ctrl</kbd>+<kbd>Z</kbd>/<kbd>Y</kbd> 撤销重做 · 正文变化时空间批注自动清除 · <kbd>F</kbd> / <kbd>Esc</kbd> 返回画布';
+        ? '双击目录项定位 · <kbd>F</kbd> / <kbd>Esc</kbd> 返回画布'
+        : '点击代码编辑 · <kbd>Tab</kbd> 缩进 · <kbd>F</kbd> / <kbd>Esc</kbd> 返回画布';
+      if (editor) editor.hidden = indexNode || !textReaderEditing;
+      if (nav) nav.hidden = !indexNode;
       if (indexNode) {
-        // 双栏：左栏目录树 + 右栏只读阅读区（右栏内容、空态、小标题都交给 pane 管）
-        if (nav) nav.hidden = false;
+        syncIndexDepthSwitch(node);
         renderIndexReaderNav(nav, node, menuTree);
         renderIndexReaderPane(node);
-        buildReaderToc(toc, content, scroll, false);
-      } else {
-        indexReaderItems = null;
-        clearIndexReaderTarget();
-        if (nav) { nav.hidden = true; nav.innerHTML = ''; }
-        if (paneHead) paneHead.hidden = true;
-        if (content) {
-          content.hidden = textReaderEditing || !disp.text.trim();
-          delete content.dataset.indexReader;
-          content.dataset.bodyOffset = String(disp.offset);   // 展示源码偏移 → 完整 body 偏移的换算量
-          delete content.dataset.source;
-          if (codeNode) renderCodeNodeText(content, disp.text, node.language);
-          else renderNodeText(content, disp.text, disp.marks);
-          if (!codeNode) {
-            requestAnimationFrame(syncNodeAnnotSvg);
-            setTimeout(syncNodeAnnotSvg, 180);
-          }
-        }
-        buildReaderToc(toc, content, scroll, !codeNode && !textReaderEditing && !!disp.text.trim());
-        if (empty) empty.hidden = textReaderEditing || !!disp.text.trim();
+        return;
       }
-      if (editor) {
-        editor.hidden = indexNode || !textReaderEditing || !codeNode;
-        editor.classList.toggle('code-source-editor', codeNode);
-        editor.placeholder = '直接输入代码。Tab 缩进，Shift+Tab 减少缩进。';
+      indexReaderItems = null;
+      clearIndexReaderTarget();
+      if (nav) nav.replaceChildren();
+      const pane = get('index-pane-head'), preview = get('index-pane-md-host');
+      if (pane) pane.hidden = true;
+      if (preview) preview.hidden = true;
+      const value = String(node.body || '');
+      if (content) {
+        content.hidden = textReaderEditing || !value.trim();
+        renderCodeNodeText(content, value, node.language);
       }
-      if (richEditor) {
-        richEditor.hidden = indexNode || !textReaderEditing || codeNode;
+      if (empty) {
+        empty.hidden = textReaderEditing || !!value.trim();
+        get('text-reader-empty-text').textContent = '点击这里输入代码。';
       }
     }
+
     // 量出 textarea 中第 pos 个字符所在行的顶端像素（用同字体/同宽镜像 div 测量）
     function textareaCaretTop(ta, pos) {
       const cs = getComputedStyle(ta);
@@ -21958,48 +20888,6 @@
       ta.style.height = ta.scrollHeight + 'px';
       if (scroll) scroll.scrollTop = keep;
     }
-    // 把点击的渲染文字精确反查回完整 body 的字符偏移（“指哪打哪”）。
-    // 关键：先用块上的 data-ln 锁定源码行，再只在“这一行”里定位列，绝不全局 indexOf。查不到返回 -1。
-    function sourceOffsetFromClick(displayBody, bodyOffset, content, e) {
-      if (!content) return -1;
-      let node = null, domOff = 0;
-      if (document.caretRangeFromPoint) {
-        const r = document.caretRangeFromPoint(e.clientX, e.clientY);
-        if (r && content.contains(r.startContainer)) { node = r.startContainer; domOff = r.startOffset; }
-      } else if (document.caretPositionFromPoint) {
-        const p = document.caretPositionFromPoint(e.clientX, e.clientY);
-        if (p && content.contains(p.offsetNode)) { node = p.offsetNode; domOff = p.offset; }
-      }
-      if (!node) return -1;
-      // 上溯到带 data-ln 的块级元素
-      let block = node.nodeType === 3 ? node.parentNode : node;
-      while (block && block !== content && !(block.dataset && block.dataset.ln !== undefined)) block = block.parentNode;
-      if (!block || block === content || !block.dataset || block.dataset.ln === undefined) return -1;
-      // 数点击点之前有几个 <br>（段落内每个 <br> = 下一源码行）
-      let subLine = 0;
-      let topChild = node;
-      while (topChild && topChild.parentNode && topChild.parentNode !== block) topChild = topChild.parentNode;
-      if (topChild && topChild.parentNode === block) {   // 确认 topChild 确实是 block 的直接子节点
-        for (let c = block.firstChild; c && c !== topChild; c = c.nextSibling) {
-          if (c.nodeName === 'BR') subLine++;
-        }
-      }
-      const lines = displayBody.split('\n');
-      const lineIndex = (+block.dataset.ln) + subLine;
-      if (lineIndex < 0 || lineIndex >= lines.length) return -1;
-      const sourceLine = lines[lineIndex];
-      let col = 0;
-      if (node.nodeType === 3) {
-        const probe = (node.textContent || '').slice(domOff, domOff + 10);
-        if (probe.length) {
-          let idx = sourceLine.indexOf(probe);
-          if (idx < 0 && probe.length > 3) idx = sourceLine.indexOf(probe.slice(0, 3));
-          if (idx >= 0) col = idx;
-        }
-      }
-      return bodyOffset + lineStartOffset(lines, lineIndex) + col;
-    }
-    // 退出编辑回到预览时：把“光标所在源码行”对应的块滚到原来的屏幕高度，避免跳动
     function placeReaderAtLine(scroll, content, node, fullLine, screenY) {
       if (!scroll || !content) return;
       const disp = readerDisplayBody(node);
@@ -22018,146 +20906,51 @@
       const max = scroll.scrollHeight - scroll.clientHeight;
       scroll.scrollTop = Math.max(0, Math.min(max, blockTopWithin - (screenY - scrollRect.top)));
     }
-    function beginTextReaderEdit(clickEvent) {
-      if (readOnlyCanvas) return;
+    function beginTextReaderEdit(event) {
       const node = findNode(readingNodeId);
-      if (!textReaderOpen || !node || !isBodyNode(node) || !textReader) return;
+      if (readOnlyCanvas || !textReaderOpen || !isCodeNode(node)) return;
       const editor = textReader.querySelector('[data-role="text-reader-editor"]');
-      const richEditor = textReader.querySelector('[data-role="text-reader-rich-editor"]');
-      const codeNode = isCodeNode(node);
-      const activeEditor = codeNode ? editor : richEditor;
-      if (!activeEditor) return;
-      nodeAnnotTool = null;
-      refreshNodeAnnotTools();
-      const content = textReader.querySelector('[data-role="text-reader-content"]');
-      // 先在预览仍可见时取点击映射（caretRangeFromPoint 需要元素在视口里）
-      let caret = -1;
-      if (clickEvent && content && !content.hidden) {
-        const disp = readerDisplayBody(node);
-        const off = parseInt(content.dataset.bodyOffset || '0', 10) || 0;
-        caret = sourceOffsetFromClick(disp.text, off, content, clickEvent);
+      if (!editor) return;
+      const content = textReader.querySelector('[data-role="text-reader-content"] pre code');
+      const point = event && document.caretRangeFromPoint?.(event.clientX, event.clientY);
+      let caret = String(node.body || '').length;
+      if (point && content?.contains(point.startContainer)) {
+        const range = document.createRange();
+        range.selectNodeContents(content);
+        range.setEnd(point.startContainer, point.startOffset);
+        caret = range.toString().length;
       }
       textReaderEditing = true;
       textReaderOriginalBody = node.body || '';
-      textReaderOriginalMarks = richMarks(node, 'body');
-      if (codeNode) editor.value = node.body || '';
-      else setRichEditable(richEditor, node.body || '', textReaderOriginalMarks);
+      editor.value = textReaderOriginalBody;
       renderTextReader(node);
-      activeEditor.focus({ preventScroll: true });
-      if (caret < 0) caret = codeNode ? editor.value.length : 0;
-      const textLength = codeNode ? editor.value.length : (richEditor.textContent || '').length;
-      caret = Math.max(0, Math.min(textLength, caret));
-      if (codeNode) {
-        editor.setSelectionRange(caret, caret);
-        autoGrowEditor(editor);                      // 代码文本框长高到正文高度，滚动交给外层容器
-      } else {
-        setNodeSelection(richEditor, caret, caret);
-      }
-      const scrollEl = textReader.querySelector('[data-role="text-reader-scroll"]');
-      if (clickEvent && scrollEl && codeNode) {
-        // 让光标所在行停在点击时的屏幕高度 → 切到编辑框画面几乎不动
-        const scrollRect = scrollEl.getBoundingClientRect();
-        const editorRect = editor.getBoundingClientRect();
-        const caretWithin = (editorRect.top - scrollRect.top + scrollEl.scrollTop) + textareaCaretTop(editor, caret);
-        const max = scrollEl.scrollHeight - scrollEl.clientHeight;
-        scrollEl.scrollTop = Math.max(0, Math.min(max, caretWithin - (clickEvent.clientY - scrollRect.top)));
-      }
+      editor.focus({ preventScroll: true });
+      editor.setSelectionRange(caret, caret);
+      autoGrowEditor(editor);
+      const scroll = editor.closest('.text-reader-scroll');
+      if (event && scroll) scroll.scrollTop += editor.getBoundingClientRect().top + textareaCaretTop(editor, caret) - event.clientY;
     }
+
     function finishTextReaderEdit() {
       if (!textReaderEditing) return;
       const node = findNode(readingNodeId);
-      const editor = textReader && textReader.querySelector('[data-role="text-reader-editor"]');
-      const richEditor = textReader && textReader.querySelector('[data-role="text-reader-rich-editor"]');
-      const codeNode = isCodeNode(node);
-      const activeEditor = codeNode ? editor : richEditor;
-      const scroll = textReader && textReader.querySelector('[data-role="text-reader-scroll"]');
-      const content = textReader && textReader.querySelector('[data-role="text-reader-content"]');
-      const richDraft = codeNode ? null : readRichEditable(richEditor);
-      // 退出前记住光标行此刻的屏幕高度，回到预览后让对应块停在同一高度
-      let anchorLine = -1, screenY = 0;
-      if (activeEditor) {
-        const caret = codeNode ? (editor.selectionStart || 0) : contentEditableCaretOffset(richEditor);
-        const editorText = codeNode ? editor.value : richDraft.text;
-        anchorLine = editorText.slice(0, caret).split('\n').length - 1;
-        if (codeNode) {
-          const top = textareaCaretTop(editor, caret);
-          screenY = editor.getBoundingClientRect().top + top - editor.scrollTop;
-        } else {
-          const sel = window.getSelection();
-          const rect = sel && sel.rangeCount ? sel.getRangeAt(0).getBoundingClientRect() : null;
-          screenY = rect && rect.top ? rect.top : richEditor.getBoundingClientRect().top;
-        }
-      }
-      const draft = codeNode
-        ? { text: editor ? editor.value : (node && node.body) || '', marks: [] }
-        : canonicalRichDraft(richDraft);
+      const editor = textReader.querySelector('[data-role="text-reader-editor"]');
+      const content = textReader.querySelector('[data-role="text-reader-content"]');
+      const scroll = editor?.closest('.text-reader-scroll');
+      const line = editor ? editor.value.slice(0, editor.selectionStart).split('\n').length - 1 : 0;
+      const y = editor ? editor.getBoundingClientRect().top + textareaCaretTop(editor, editor.selectionStart) : 0;
       textReaderEditing = false;
-      hideSelToolbar();
-      if (node && isBodyNode(node)) {
-        const marksChanged = !codeNode && JSON.stringify(draft.marks) !== JSON.stringify(textReaderOriginalMarks);
-        if (draft.text !== textReaderOriginalBody || marksChanged) pushHistory();
-        applyTextNodeBody(node, draft.text, codeNode ? null : draft.marks);   // 退出编辑时一次性同步卡片正文/尺寸
-        renderTextReader(node);
+      if (!isCodeNode(node) || !editor) return;
+      if (editor.value !== textReaderOriginalBody) {
+        applyTextNodeBody(node, editor.value);
+        pushHistory();
+        notify();
       }
       textReaderOriginalBody = '';
-      textReaderOriginalMarks = [];
-      if (scroll && content && anchorLine >= 0 && node) {
-        const place = function () { placeReaderAtLine(scroll, content, node, anchorLine, screenY); };
-        place();
-        requestAnimationFrame(place);
-        if (!isCodeNode(node) && content.dataset.hasMath === '1') {
-          typesetMath(content).then(place).catch(function () {});
-        }
-      }
+      renderTextReader(node);
+      if (scroll && content) placeReaderAtLine(scroll, content, node, line, y);
     }
-    // Ctrl+Shift+K：在正文阅读浮层的 textarea 光标处插入一个 Markdown 代码块（围栏各自独立成行）。
-    // 走 execCommand('insertText')：进浏览器原生撤销栈，并触发 input → 自动同步 node.body 与增高。
-    function insertReaderCodeBlock(ta) {
-      if (!ta) return;
-      const value = ta.value;
-      const start = ta.selectionStart;
-      const end = ta.selectionEnd;
-      const selected = value.slice(start, end);
-      const lead = (start > 0 && value[start - 1] !== '\n') ? '\n' : '';   // 围栏要顶在行首
-      const open = lead + '```\n';
-      const insert = open + selected + '\n```\n';
-      ta.focus();
-      if (!document.execCommand('insertText', false, insert)) {
-        ta.value = value.slice(0, start) + insert + value.slice(end);      // 兜底：直接赋值（这次不进撤销栈）
-        ta.dispatchEvent(new Event('input', { bubbles: true }));
-      }
-      const caret = start + open.length;
-      ta.setSelectionRange(caret, caret + selected.length);   // 选中原选区 / 停在空围栏内
-    }
-    // 富文本正文也保留原有的代码块快捷键。围栏本身不继承选区格式，
-    // 选区前后的格式区间则通过 slice + concat 原样平移，避免重新暴露或拼接旧渲染语法。
-    function insertReaderRichCodeBlock(root) {
-      if (!root) return;
-      const selection = window.getSelection();
-      if (!selection || selection.rangeCount === 0) return;
-      const range = selection.getRangeAt(0);
-      if (!root.contains(range.startContainer) || !root.contains(range.endContainer)) return;
-      const current = readRichEditable(root);
-      const start = ceCharOffset(root, range.startContainer, range.startOffset);
-      const end = ceCharOffset(root, range.endContainer, range.endOffset);
-      const selected = current.text.slice(start, end);
-      const lead = (start > 0 && current.text[start - 1] !== '\n') ? '\n' : '';
-      const open = lead + '```\n';
-      const insert = open + selected + '\n```\n';
-      const bundle = RichText ? RichText.concat([
-        { text: current.text.slice(0, start), marks: RichText.slice(current.text, current.marks, 0, start) },
-        { text: insert, marks: [] },
-        { text: current.text.slice(end), marks: RichText.slice(current.text, current.marks, end, current.text.length) },
-      ]) : { text: current.text.slice(0, start) + insert + current.text.slice(end), marks: [] };
-      setRichEditable(root, bundle.text, bundle.marks);
-      root.dispatchEvent(new Event('input', { bubbles: true }));
-      const caret = start + open.length;
-      setNodeSelection(root, caret, caret + selected.length);
-    }
-    // B1：阅读浮层进场期只挂 blur(0)（纯 transform 动画最轻），进场动画（reader-card-in）结束后
-    // 加 .reader-ready，让毛玻璃 transition 到满值，避免「重模糊 + 位移」同帧硬碰。
-    // reduced-motion 下动画被禁用、animationend 不触发 → CSS 在 media 里直接给满 blur；
-    // setTimeout 仅作「动画被打断 / 未触发」时的兜底（幂等，加类即可）。
+
     function armReaderBlurReveal(overlay, cardSelector) {
       if (!overlay) return;
       const card = overlay.querySelector(cardSelector);
@@ -22176,8 +20969,122 @@
       card.__blurRevealTimer = setTimeout(reveal, 420);
     }
 
+    let canvasReader, canvasReaderLoading, openingCanvasReader = false;
+    let disposeIndexPreview, indexPreviewKey;
+
+    function canvasReaderTarget(node) {
+      return { id: node.id, kind: isPdfNode(node) ? 'pdf' : isMdNode(node) ? 'md' : 'node',
+        asset: isAttachmentNode(node) ? node.assetPath : '', title: indexNodeTitle(node) };
+    }
+
+    function canvasReaderSource(node) {
+      return String(node?.body || '').replace(/\r\n?/g, '\n');
+    }
+
+    function relativeReaderAsset(target, source) {
+      let value;
+      try { value = decodeURIComponent(String(source)); } catch (_) { return ''; }
+      if (!value || /^(?:[a-z][a-z\d+.-]*:|[\\/])|[\\\x00]/i.test(value)) return '';
+      const parts = target.asset ? target.asset.split('/').slice(0, -1) : [];
+      for (const part of value.split('#')[0].split('/')) {
+        if (part === '..') {
+          if (!parts.length) return '';
+          parts.pop();
+        } else if (part && part !== '.') parts.push(part);
+      }
+      return parts.join('/');
+    }
+
+    async function canvasReaderOpenExternal(target) {
+      const response = await fetch('/api/open-attachment', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: filePath, asset: target.asset }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error);
+      if (target.kind === 'md') mdExternalPending.add(target.id);
+    }
+
+    function getCanvasReader() {
+      if (canvasReader) return Promise.resolve(canvasReader);
+      canvasReaderLoading ??= global.RelatumEditorLazy.loadCanvasReader().then(module => {
+        canvasReader = module.create({ getPath: () => filePath, viewport, readOnly: readOnlyCanvas,
+          readNode(target) {
+            const node = findNode(target.id);
+            const content = canvasReaderSource(node);
+            const saved = node?.bodyAnnotations;
+            return { content, formatting: content === node?.body ? richMarks(node, 'body') : [],
+              annotations: saved?.version === 1 && saved.source === mdContentFp(content) && Array.isArray(saved.records) ? saved.records : [] };
+          },
+          writeNode(target, previous, next) {
+            const node = findNode(target.id);
+            if (!node || canvasReaderSource(node) !== previous.content) throw new Error('节点正文已变化，阅读器草稿已保留。');
+            node.bodyFormat = 'markdown';
+            if (next.annotations.length) node.bodyAnnotations = { version: 1, source: mdContentFp(next.content), records: next.annotations };
+            else delete node.bodyAnnotations;
+            if (next.content !== previous.content) {
+              applyTextNodeBody(node, next.content, next.formatting, true, true);
+            }
+            pushHistory({ nodes: new Set([node.id]) });
+            notify();
+          },
+          onDirty(dirty, save) {
+            document.dispatchEvent(new CustomEvent('canvas:reader-dirty', { detail: dirty }));
+            if (save) void global.EditorShell?.saveNow();
+          },
+          onAttachmentSaved(target) {
+            data.nodes.forEach(node => {
+              if (isMdNode(node) && node.assetPath === target.asset && attachmentRuntime.get(node.id)?.active) reloadAttachment(node.id);
+            });
+          },
+          onOpen() {
+            cancelDrawingGesture(); cancelDecorResize(); hideSelToolbar(); hideIndexHoverPreview();
+            disposeIndexPreview?.(); disposeIndexPreview = null;
+          },
+          onClose() {
+            if (textReaderOpen && isIndexNode(findNode(readingNodeId))) {
+              indexPreviewKey = null;
+              renderIndexReaderPane(findNode(readingNodeId));
+            }
+          },
+          imageUrl(target, source) {
+            const asset = relativeReaderAsset(target, source);
+            return /\.(?:png|jpe?g|gif|bmp|webp|avif|svg)$/i.test(asset) ? decorationAssetUrl({ assetPath: asset }) : '';
+          },
+          openLink(target, source, wiki) {
+            if (/^https?:\/\//i.test(source)) { openExternalLink(source, 'url'); return; }
+            const asset = relativeReaderAsset(target, source);
+            const linked = wiki ? resolveWikiTarget(source) : data.nodes.find(node => isAttachmentNode(node) && node.assetPath === asset);
+            if (linked && !isCodeNode(linked)) { void openCanvasReader(linked); return; }
+            if (/\.(?:md|pdf)$/i.test(asset)) {
+              void canvasReaderOpenExternal({ asset }).catch(error => showCanvasToast(error.message));
+            }
+          },
+          openExternal: canvasReaderOpenExternal,
+        });
+        return canvasReader;
+      }).finally(() => { canvasReaderLoading = null; });
+      return canvasReaderLoading;
+    }
+
+    async function openCanvasReader(node, target = canvasReaderTarget(node)) {
+      if (openingCanvasReader || !findNode(node.id)) return;
+      if (editingNodeId !== null) commitNodeEdit();
+      if (editingEdgeId !== null) commitEdgeEdit();
+      if (searchOpen) closeSearch();
+      openingCanvasReader = true;
+      try {
+        const reader = await getCanvasReader();
+        openingCanvasReader = false;
+        await reader.open(target);
+      }
+      catch (error) { showCanvasToast(error.message || '无法打开阅读器'); }
+      finally { openingCanvasReader = false; }
+    }
+
     function openTextReader(node) {
       if (!textReader || !isReadableNode(node)) return;
+      if (!isIndexNode(node) && !isCodeNode(node)) { void openCanvasReader(node); return; }
       if (editingNodeId !== null) commitNodeEdit();
       if (editingEdgeId !== null) commitEdgeEdit();
       if (searchOpen) closeSearch();
@@ -22188,14 +21095,6 @@
       textReaderOriginalBody = '';
       indexReaderTargetId = null;   // 每次打开索引节点都从“总览”起读，不串上次选中项
       indexReaderItems = null;
-      disposeIndexPanePdf();        // 防御：清掉上次遗留的右栏内嵌 PDF 文档/监听
-      indexPanePdfNodeId = null;
-      indexPaneMdNodeId = null; indexPaneMdBase = null;
-      if (indexPaneMdSvg) { indexPaneMdSvg.remove(); indexPaneMdSvg = null; }
-      nodeAnnotTool = null;
-      nodeAnnotSvg = null;
-      nodeAnnotHistory = [];
-      nodeAnnotRedo = [];
       renderTextReader(node);
       textReader.hidden = false;
       armReaderBlurReveal(textReader, '.text-reader-card');
@@ -22204,28 +21103,15 @@
         scroll.scrollTop = 0;
         scroll.focus({ preventScroll: true });
       }
-      if (!isCodeNode(node)) {
-        loadNodeAnnotations().then(function () {
-          nodeAnnotState(node);
-          syncNodeAnnotSvg();
-        });
-      }
     }
     function closeTextReader() {
       if (!textReaderOpen) return;
+      disposeIndexPreview?.(); disposeIndexPreview = null; indexPreviewKey = null;
       finishTextReaderEdit();
-      flushNodeAnnotations();
       textReaderOpen = false;
       readingNodeId = null;
       indexReaderTargetId = null;
       indexReaderItems = null;
-      indexPaneMdToken += 1;
-      disposeIndexPanePdf();        // 关闭浮层即销毁右栏内嵌 PDF 文档与懒渲染监听，防内存堆积
-      indexPanePdfNodeId = null;
-      indexPaneMdNodeId = null; indexPaneMdBase = null;
-      if (indexPaneMdSvg) { indexPaneMdSvg.remove(); indexPaneMdSvg = null; }
-      nodeAnnotTool = null;
-      nodeAnnotSvg = null;
       clearIndexReaderTarget();
       if (textReader) {
         dismissReaderOverlay(textReader, '.text-reader-card',
@@ -22234,1439 +21120,17 @@
       hideSelToolbar();
     }
 
-    // ── MD 附件阅读浮层（只读选字高光 + 钢笔手绘批注 + 通用橡皮）──────────
-    // 双击 MD 附件 / 单选按 F → 大版面舒适阅读。正文从 .md 文件实时拉取并 MarkdownMini 渲染。
-    // 标注两类、同存伴生文件、互不干扰：
-    //   ① 文字标注 marks（高光/字色/字号，按内容字符偏移，与小框共用一份）；
-    //   ② 手绘笔迹 strokes（钢笔，坐标按内容框「宽度」归一化，固定版心下永不漂移）。
-    // 只读态可选字加高光；钢笔/橡皮态接管覆盖层指针。橡皮是「通用橡皮」：笔迹与文字标注一起擦。
-    // 全程不编辑正文、不碰 .canvas、不触发未保存。
-    function setupMdReader() {
-      if (!mdReader || mdReader.__mdSetup) return;
-      mdReader.__mdSetup = true;
-      const closeBtn = mdReader.querySelector('[data-role="md-reader-close"]');
-      if (closeBtn) closeBtn.addEventListener('click', closeMdReader);
-      mdReader.addEventListener('mousedown', (e) => { if (e.target === mdReader) closeMdReader(); });  // 点遮罩空白关闭
-      const extBtn = mdReader.querySelector('[data-role="md-open-external"]');
-      if (extBtn) extBtn.addEventListener('click', () => { const n = findNode(mdReaderNodeId); if (n) openMdExternal(n); });
-      const penBtn = mdReader.querySelector('[data-role="md-pen"]');
-      if (penBtn) penBtn.addEventListener('click', () => mdSetTool('pen'));
-      const boxBtn = mdReader.querySelector('[data-role="md-box"]');
-      if (boxBtn) boxBtn.addEventListener('click', () => mdSetTool('box'));
-      const eraserBtn = mdReader.querySelector('[data-role="md-eraser"]');
-      if (eraserBtn) eraserBtn.addEventListener('click', () => mdSetTool('eraser'));
-      mdReader.querySelectorAll('[data-md-color]').forEach((b) => {
-        b.addEventListener('click', () => {
-          mdAnnotColor = b.dataset.mdColor;
-          if (mdSelBox) {
-            pushMdHistory();
-            mdSelBox.color = mdAnnotColor;
-            redrawMdStrokes();
-            scheduleMdAnnotSave(mdReaderNodeId);
-            refreshMdToolButtons();
-            return;
-          }
-          if (!mdAnnotTool || mdAnnotTool === 'eraser') mdSetTool('pen');
-          refreshMdToolButtons();
-        });
-      });
-      // 窗口缩放：版心宽度可能变（窄屏 < 版心上限）→ 重新对齐覆盖层，笔迹随列宽等比缩放。
-      global.addEventListener('resize', () => { if (mdReaderOpen) syncMdAnnotSvg(); });
-      // MD 正文里的 [[双链]] 与 [外链](url)：只读态可点跳转；注解态交给工具处理。
-      const mdContent = mdReader.querySelector('[data-role="md-reader-content"]');
-      if (mdContent) mdContent.addEventListener('click', function (e) {
-        if (mdAnnotTool || (e.target.closest && e.target.closest('.md-annot-svg'))) return;
-        const wiki = e.target.closest ? e.target.closest('.node-wikilink') : null;
-        if (wiki && mdContent.contains(wiki)) {
-          e.preventDefault();
-          jumpToWikiTarget(wiki.dataset.wikilink);
-          return;
-        }
-        const link = e.target.closest ? e.target.closest('.node-link') : null;
-        if (link && mdContent.contains(link)) {
-          e.preventDefault();
-          openExternalLink(link.dataset.href, link.dataset.kind);
-          return;
-        }
-      });
-    }
-    // 工具切换：再点同一个回只读。进钢笔/橡皮时收起选区工具栏、清残留选区。
-    function mdSetTool(tool) {
-      if (readOnlyCanvas) return;
-      mdAnnotTool = (mdAnnotTool === tool) ? null : tool;
-      mdSelBox = null;
-      if (mdAnnotTool) {
-        hideSelToolbar();
-        const sel = global.getSelection && global.getSelection();
-        if (sel && sel.removeAllRanges && sel.rangeCount) sel.removeAllRanges();
-      }
-      refreshMdToolButtons();
-      armMdAnnotSvg();
-    }
-    function refreshMdToolButtons() {
-      if (!mdReader) return;
-      const penBtn = mdReader.querySelector('[data-role="md-pen"]');
-      const boxBtn = mdReader.querySelector('[data-role="md-box"]');
-      const eraserBtn = mdReader.querySelector('[data-role="md-eraser"]');
-      if (penBtn) penBtn.classList.toggle('active', mdAnnotTool === 'pen');
-      if (boxBtn) boxBtn.classList.toggle('active', mdAnnotTool === 'box');
-      if (eraserBtn) eraserBtn.classList.toggle('active', mdAnnotTool === 'eraser');
-      mdReader.querySelectorAll('[data-md-color]').forEach((b) => {
-        b.classList.toggle('active', (mdAnnotTool === 'pen' || mdAnnotTool === 'box')
-          && (b.dataset.mdColor || '').toLowerCase() === mdAnnotColor.toLowerCase());
-      });
-    }
-    // 覆盖层指针：钢笔/橡皮态才接管（armed），只读态放行 → 选字高光照常工作。
-    function armMdAnnotSvg() {
-      const draw = (mdAnnotTool === 'pen' || mdAnnotTool === 'box' || mdAnnotTool === 'eraser');
-      if (mdReader) mdReader.classList.toggle('md-annot-draw', draw);
-      if (mdReaderSvg) {
-        mdReaderSvg.classList.toggle('armed', draw);
-        mdReaderSvg.classList.toggle('pen', mdAnnotTool === 'pen');
-        mdReaderSvg.classList.toggle('boxing', mdAnnotTool === 'box');
-        mdReaderSvg.classList.toggle('erasing', mdAnnotTool === 'eraser');
-      }
-    }
-    // 单条笔迹 → SVG path（钢笔走压感填充，复用墨迹的 pressureStrokeD）。
-    function mdStrokePathEl(s) {
-      const pts = (s.pts || []).map((a) => ({ x: a[0] * MD_ANNOT_VW, y: a[1] * MD_ANNOT_VW, p: a[2] == null ? 0.5 : a[2] }));
-      const maxW = (s.w || 0.0045) * MD_ANNOT_VW;
-      const path = document.createElementNS(SVG_NS, 'path');
-      path.setAttribute('class', 'md-annot-stroke');
-      path.setAttribute('d', pressureStrokeD(pts, maxW));
-      path.setAttribute('fill', s.color || '#1a1a1a');
-      path.__mdStroke = s;
-      return path;
-    }
-    // 确保浮层里有批注 SVG 覆盖层（建一次，挂在 .md-reader-content 上，随正文滚动）。
-    function ensureMdReaderSvg(content) {
-      let svg = content.querySelector('.md-annot-svg');
-      if (!svg) {
-        svg = document.createElementNS(SVG_NS, 'svg');
-        svg.setAttribute('class', 'md-annot-svg');
-        svg.setAttribute('preserveAspectRatio', 'none');
-        svg.addEventListener('pointerdown', onMdSvgPointerDown);
-        content.appendChild(svg);
-      }
-      mdReaderSvg = svg;
-      return svg;
-    }
-    // 覆盖层对齐正文框：用正文相对 content 的几何定位（宽=固定版心），高随正文。
-    // 坐标系按内容框「宽度」归一化（宽=VW、高=VW*高宽比）→ 固定版心下笔迹永不漂移；
-    // 窄屏版心收窄时整层等比缩放，笔迹仍贴着同一行文字。
-    function syncMdAnnotSvg() {
-      if (!mdReaderOpen || !mdReaderSvg) return;
-      const content = mdReader.querySelector('[data-role="md-reader-content"]');
-      const inner = content && content.querySelector('.attach-md-body');
-      if (!content || !inner) return;
-      const W = inner.offsetWidth || 1;
-      const H = inner.offsetHeight || inner.scrollHeight || W;
-      mdReaderSvg.style.left = inner.offsetLeft + 'px';
-      mdReaderSvg.style.top = inner.offsetTop + 'px';
-      mdReaderSvg.style.width = W + 'px';
-      mdReaderSvg.style.height = H + 'px';
-      const VH = Math.round(MD_ANNOT_VW * H / W);
-      mdReaderSvg.setAttribute('viewBox', '0 0 ' + MD_ANNOT_VW + ' ' + VH);
-      redrawMdStrokes();
-    }
-    function redrawMdStrokes() {
-      if (!mdReaderSvg) return;
-      mdReaderSvg.innerHTML = '';
-      const st = mdAnnotStore.get(mdReaderNodeId);
-      if (!st) return;
-      (st.boxes || []).forEach((b) => {
-        const rect = document.createElementNS(SVG_NS, 'rect');
-        rect.setAttribute('class', 'md-annot-box' + (mdSelBox === b ? ' md-annot-box-selected' : ''));
-        rect.setAttribute('x', b.x * MD_ANNOT_VW);
-        rect.setAttribute('y', b.y * MD_ANNOT_VW);
-        rect.setAttribute('width', b.w * MD_ANNOT_VW);
-        rect.setAttribute('height', b.h * MD_ANNOT_VW);
-        rect.setAttribute('stroke', b.color || '#f4b740');
-        rect.addEventListener('pointerdown', (e) => {
-          if (mdAnnotTool) return;
-          e.preventDefault();
-          e.stopPropagation();
-          mdSelBox = b;
-          redrawMdStrokes();
-        });
-        mdReaderSvg.appendChild(rect);
-      });
-      if (!st.strokes) return;
-      st.strokes.forEach((s) => mdReaderSvg.appendChild(mdStrokePathEl(s)));
-    }
-    // ── MD 批注撤销 / 重做 ──────────────────────────────────────────
-    // 快照同时含 marks（文字标注）与 strokes（手绘笔迹），一次 Ctrl+Z 连贯回退最后一步
-    // （不论是钢笔、橡皮还是选区高光）。仅在浮层内生效，开浮层时清栈、关浮层时丢弃。
-    function snapshotMdAnnot() {
-      const st = mdAnnotStore.get(mdReaderNodeId);
-      if (!st) return null;
-      return { marks: JSON.parse(JSON.stringify(st.marks || [])), strokes: JSON.parse(JSON.stringify(st.strokes || [])), boxes: JSON.parse(JSON.stringify(st.boxes || [])) };
-    }
-    function pushMdHistory() {
-      const snap = snapshotMdAnnot();
-      if (!snap) return;
-      mdHistory.push(snap);
-      if (mdHistory.length > 60) mdHistory.shift();
-      mdRedo.length = 0;
-    }
-    // 把一份快照套回当前节点 + 全量重渲（小框 / 浮层文字 / 浮层笔迹）。
-    function applyMdSnapshot(snap) {
-      const st = mdAnnotState(mdReaderNodeId);
-      mdSelBox = null;
-      st.marks = JSON.parse(JSON.stringify(snap.marks || []));
-      st.strokes = JSON.parse(JSON.stringify(snap.strokes || []));
-      st.boxes = JSON.parse(JSON.stringify(snap.boxes || []));
-      renderMdMarks(mdReaderNodeId);
-      renderMdReaderMarks();
-      redrawMdStrokes();
-      scheduleMdAnnotSave(mdReaderNodeId);
-    }
-    function mdUndo() {
-      if (!mdHistory.length) return;
-      mdRedo.push(snapshotMdAnnot());
-      applyMdSnapshot(mdHistory.pop());
-    }
-    function mdRedoAction() {
-      if (!mdRedo.length) return;
-      mdHistory.push(snapshotMdAnnot());
-      applyMdSnapshot(mdRedo.pop());
-    }
-    function deleteSelectedMdBox() {
-      if (!mdSelBox) return false;
-      const st = mdAnnotState(mdReaderNodeId);
-      const idx = st.boxes.indexOf(mdSelBox);
-      if (idx < 0) { mdSelBox = null; return false; }
-      pushMdHistory();
-      st.boxes.splice(idx, 1);
-      mdSelBox = null;
-      redrawMdStrokes();
-      scheduleMdAnnotSave(mdReaderNodeId);
-      return true;
-    }
-    // 橡皮整笔命中：点到虚拟坐标 v 的距离 ≤ 阈值+半笔宽。
-    function mdStrokeHitVirtual(s, v, threshold) {
-      const pts = (s.pts || []).map((a) => ({ x: a[0] * MD_ANNOT_VW, y: a[1] * MD_ANNOT_VW }));
-      const t = threshold + ((s.w || 0.0045) * MD_ANNOT_VW) / 2;
-      if (pts.length === 1) return Math.hypot(pts[0].x - v.x, pts[0].y - v.y) <= t;
-      for (let i = 0; i < pts.length - 1; i++) {
-        if (distToSeg(v.x, v.y, pts[i], pts[i + 1]) <= t) return true;
-      }
-      return false;
-    }
-    // 通用橡皮：先擦命中的笔迹；没擦到笔迹再尝试擦点中的文字标注（高光/字色/字号整段移除）。
-    // 返回是否真的擦掉了东西（用于决定是否落历史/保存）。
-    function mdEraseAt(clientX, clientY, vGetter, beforeChange) {
-      let changed = false;
-      const st = mdAnnotStore.get(mdReaderNodeId);
-      if (!st) return false;
-      // ① 盒子
-      const v = vGetter(clientX, clientY);
-      if (st.boxes && st.boxes.length) {
-        const kept = st.boxes.filter((b) => !(v.x >= b.x * MD_ANNOT_VW && v.x <= (b.x + b.w) * MD_ANNOT_VW
-          && v.y >= b.y * MD_ANNOT_VW && v.y <= (b.y + b.h) * MD_ANNOT_VW));
-        if (kept.length !== st.boxes.length) { if (beforeChange) beforeChange(); st.boxes = kept; redrawMdStrokes(); changed = true; }
-      }
-      // ② 笔迹
-      if (st.strokes && st.strokes.length) {
-        const kept = st.strokes.filter((s) => !mdStrokeHitVirtual(s, v, 14));
-        if (kept.length !== st.strokes.length) { if (beforeChange) beforeChange(); st.strokes = kept; redrawMdStrokes(); changed = true; }
-      }
-      // ③ 文字标注（只在没擦到其它标注时，避免一次手势同时误擦多类）
-      if (!changed) changed = eraseMdMarkAt(clientX, clientY, beforeChange) || changed;
-      return changed;
-    }
-    // 点擦文字标注：把点中的那条标注（含相邻连续的整段）从 marks 里整体移除。返回是否命中。
-    function eraseMdMarkAt(clientX, clientY, beforeChange) {
-      const inner = mdReader && mdReader.querySelector('.attach-md-body');
-      if (!inner) return false;
-      let container = null, domOff = 0;
-      if (document.caretRangeFromPoint) {
-        const r = document.caretRangeFromPoint(clientX, clientY);
-        if (r && inner.contains(r.startContainer)) { container = r.startContainer; domOff = r.startOffset; }
-      } else if (document.caretPositionFromPoint) {
-        const p = document.caretPositionFromPoint(clientX, clientY);
-        if (p && inner.contains(p.offsetNode)) { container = p.offsetNode; domOff = p.offset; }
-      }
-      if (!container) return false;
-      const pos = mdCharOffset(inner, container, domOff);   // 与 marks 同一套"排除公式"的字符偏移
-      const st = mdAnnotStore.get(mdReaderNodeId);
-      if (!st || !st.marks || !st.marks.length) return false;
-      const sorted = st.marks.slice().sort((a, b) => a.start - b.start);
-      let hit = sorted.findIndex((m) => pos >= m.start && pos < m.end);
-      if (hit < 0) return false;                             // 没点在标注上：无操作
-      let lo = hit, hi = hit;                                // 扩展到相邻紧挨的整段（视觉上连续的一条）
-      while (lo > 0 && sorted[lo - 1].end === sorted[lo].start) lo--;
-      while (hi < sorted.length - 1 && sorted[hi + 1].start === sorted[hi].end) hi++;
-      const runStart = sorted[lo].start, runEnd = sorted[hi].end;
-      if (beforeChange) beforeChange();
-      st.marks = st.marks.filter((m) => m.end <= runStart || m.start >= runEnd);
-      renderMdMarks(mdReaderNodeId);                         // 同步小框
-      renderMdReaderMarks();                                 // 刷浮层（重套 marks 不动覆盖层 SVG）
-      return true;
-    }
-    // 覆盖层指针按下：钢笔采集笔迹、橡皮整笔擦（笔迹+文字标注）。
-    function onMdSvgPointerDown(e) {
-      if (!mdAnnotTool || !mdReaderSvg) return;
-      if (e.pointerType === 'mouse' && e.button !== 0) return;
-      e.preventDefault();
-      e.stopPropagation();
-      const svg = mdReaderSvg;
-      const vb = (svg.getAttribute('viewBox') || ('0 0 ' + MD_ANNOT_VW + ' ' + MD_ANNOT_VW)).split(/\s+/).map(Number);
-      const VH = vb[3] || MD_ANNOT_VW;
-      const toV = (cx, cy) => {
-        const r = svg.getBoundingClientRect();
-        return { x: (cx - r.left) / r.width * MD_ANNOT_VW, y: (cy - r.top) / r.height * VH };
-      };
-      try { svg.setPointerCapture(e.pointerId); } catch (_) {}
+    const mdExternalPending = new Set();
 
-      if (mdAnnotTool === 'eraser') {
-        let erased = false;
-        const beforeChange = () => { if (!erased) pushMdHistory(); };   // 本次擦除手势首次命中前留一个撤销点
-        const eraseAt = (cx, cy) => { if (mdEraseAt(cx, cy, toV, beforeChange)) erased = true; };
-        eraseAt(e.clientX, e.clientY);
-        const move = (ev) => eraseAt(ev.clientX, ev.clientY);
-        const up = (ev) => {
-          svg.removeEventListener('pointermove', move);
-          svg.removeEventListener('pointerup', up);
-          svg.removeEventListener('pointercancel', up);
-          try { svg.releasePointerCapture(ev.pointerId); } catch (_) {}
-          if (erased) scheduleMdAnnotSave(mdReaderNodeId);
-        };
-        svg.addEventListener('pointermove', move);
-        svg.addEventListener('pointerup', up);
-        svg.addEventListener('pointercancel', up);
-        return;
-      }
-
-      if (mdAnnotTool === 'box') {
-        const start = toV(e.clientX, e.clientY);
-        const live = document.createElementNS(SVG_NS, 'rect');
-        live.setAttribute('class', 'md-annot-box md-annot-box-live');
-        live.setAttribute('stroke', mdAnnotColor);
-        svg.appendChild(live);
-        const redrawLive = (v) => {
-          live.setAttribute('x', Math.min(start.x, v.x));
-          live.setAttribute('y', Math.min(start.y, v.y));
-          live.setAttribute('width', Math.abs(v.x - start.x));
-          live.setAttribute('height', Math.abs(v.y - start.y));
-        };
-        redrawLive(start);
-        const move = (ev) => redrawLive(toV(ev.clientX, ev.clientY));
-        const up = (ev) => {
-          svg.removeEventListener('pointermove', move);
-          svg.removeEventListener('pointerup', up);
-          svg.removeEventListener('pointercancel', up);
-          try { svg.releasePointerCapture(ev.pointerId); } catch (_) {}
-          const end = toV(ev.clientX, ev.clientY);
-          live.remove();
-          if (Math.abs(end.x - start.x) < 8 || Math.abs(end.y - start.y) < 8) return;
-          const r4 = (n) => Math.round(n * 1e4) / 1e4;
-          pushMdHistory();
-          mdAnnotState(mdReaderNodeId).boxes.push({
-            x: r4(Math.min(start.x, end.x) / MD_ANNOT_VW), y: r4(Math.min(start.y, end.y) / MD_ANNOT_VW),
-            w: r4(Math.abs(end.x - start.x) / MD_ANNOT_VW), h: r4(Math.abs(end.y - start.y) / MD_ANNOT_VW),
-            color: mdAnnotColor,
-          });
-          redrawMdStrokes();
-          scheduleMdAnnotSave(mdReaderNodeId);
-        };
-        svg.addEventListener('pointermove', move);
-        svg.addEventListener('pointerup', up);
-        svg.addEventListener('pointercancel', up);
-        return;
-      }
-
-      // 钢笔（压感填充）
-      const usePressure = penPressureOn();
-      const maxW = 0.0045 * MD_ANNOT_VW;
-      const vpts = [];
-      const push = (cx, cy, pr) => { const v = toV(cx, cy); v.p = usePressure ? pr : 0.5; vpts.push(v); };
-      push(e.clientX, e.clientY, pointerPressure(e));
-      const live = document.createElementNS(SVG_NS, 'path');
-      live.setAttribute('class', 'md-annot-stroke');
-      live.setAttribute('fill', mdAnnotColor);
-      svg.appendChild(live);
-      const redrawLive = () => live.setAttribute('d', pressureStrokeD(vpts, maxW));
-      redrawLive();
-      const move = (ev) => {
-        const evs = (ev.getCoalescedEvents && ev.getCoalescedEvents().length) ? ev.getCoalescedEvents() : [ev];
-        evs.forEach((p) => push(p.clientX, p.clientY, pointerPressure(p)));
-        redrawLive();
-      };
-      const up = (ev) => {
-        svg.removeEventListener('pointermove', move);
-        svg.removeEventListener('pointerup', up);
-        svg.removeEventListener('pointercancel', up);
-        try { svg.releasePointerCapture(ev.pointerId); } catch (_) {}
-        live.remove();
-        if (!vpts.length) return;
-        const r4 = (n) => Math.round(n * 1e4) / 1e4;
-        const r3 = (n) => Math.round(n * 1e3) / 1e3;
-        const sv = simplifyAnnotPts(vpts, 0.4);
-        const stroke = {
-          color: mdAnnotColor,
-          w: r4(maxW / MD_ANNOT_VW),
-          pts: sv.map((v) => [r4(v.x / MD_ANNOT_VW), r4(v.y / MD_ANNOT_VW), usePressure ? r3(v.p) : 0.5]),
-        };
-        pushMdHistory();                  // 落一个撤销点（push 新笔迹前）
-        const st = mdAnnotState(mdReaderNodeId);
-        st.strokes.push(stroke);
-        redrawMdStrokes();
-        scheduleMdAnnotSave(mdReaderNodeId);
-      };
-      svg.addEventListener('pointermove', move);
-      svg.addEventListener('pointerup', up);
-      svg.addEventListener('pointercancel', up);
-    }
     function openMdReader(node) {
-      if (!mdReader || !isMdNode(node)) return;
-      activateAttachment(node.id);
-      setupMdReader();
-      if (editingNodeId !== null) commitNodeEdit();
-      if (editingEdgeId !== null) commitEdgeEdit();
-      if (searchOpen) closeSearch();
-      if (textReaderOpen) closeTextReader();
-      mdReaderOpen = true;
-      mdReaderNodeId = node.id;
-      mdReaderBase = null;
-      mdReaderSvg = null;
-      mdHistory = [];                      // 撤销/重做仅在本次浮层会话内有效
-      mdRedo = [];
-      mdAnnotTool = null;                  // 每次开浮层默认只读态
-      mdSelBox = null;
-      refreshMdToolButtons();
-      const title = mdReader.querySelector('[data-role="md-reader-title"]');
-      if (title) title.textContent = node.name || 'Markdown 文档';
-      const content = mdReader.querySelector('[data-role="md-reader-content"]');
-      const src = decorationAssetUrl(node);
-      if (content) {
-        content.innerHTML = '<div class="attach-status">正在载入…</div>';
-        buildReaderToc(mdReader.querySelector('[data-role="md-reader-toc"]'), content,
-          mdReader.querySelector('[data-role="md-reader-scroll"]'), false);
-        fetchMarkdownAttachment(src).then((text) => {
-          if (!mdReaderOpen || mdReaderNodeId !== node.id) return;   // 期间已关/已切，丢弃
-          const fp = mdContentFp(text);
-          const md = global.MarkdownMini;
-          const rendered = md && typeof md.renderResult === 'function' ? md.renderResult(text) : null;
-          const html = rendered ? rendered.html : (md ? md.render(text)
-            : ('<pre>' + text.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c])) + '</pre>'));
-          content.innerHTML = '<div class="attach-md-body node-text">' + html + '</div>';
-          const mathContent = content.querySelector('.attach-md-body');
-          if (mathContent && (rendered ? rendered.features.math : hasMathSource(text))) {
-            mathContent.dataset.hasMath = '1';
-          }
-          // Mermaid 图表渲染（异步；等所有图表都完成后再捕获净快照，
-          // 否则 mdReaderBase 里没有 SVG，后续 applyMarksToBody 会把已渲染的图洗掉）
-          var mermaidDone = !rendered || rendered.features.mermaid
-            ? renderMermaidDiagrams(mathContent) : Promise.resolve();
-          whenMathReady(() => {
-            Promise.all([
-              Promise.resolve(typesetMath(mathContent)),
-              mermaidDone || Promise.resolve()
-            ]).then(() => {
-              if (!mdReaderOpen || mdReaderNodeId !== node.id) return;
-              const inner = content.querySelector('.attach-md-body');
-              if (!inner) return;
-              mdReaderBase = inner.innerHTML;                     // 浮层自己的净快照
-              loadMdAnnot(node, fp).then(() => {
-                if (!mdReaderOpen || mdReaderNodeId !== node.id) return;
-                const st = mdAnnotState(node.id);
-                if (st.staleCleared) { st.staleCleared = false; flushMdAnnotSave(node.id); }
-                renderMdMarks(node.id);                          // 同步小框（指纹失效后也要刷掉旧高光）
-                renderMdReaderMarks();
-                ensureMdReaderSvg(content);                       // 建/取批注覆盖层
-                syncMdAnnotSvg();                                // 对齐版心 + 重画笔迹
-                armMdAnnotSvg();
-              });
-            });
-          }, mathContent);
-        }).catch((err) => {
-          if (content) content.innerHTML = '<div class="attach-status attach-error">Markdown 载入失败</div>';
-          console.warn('[画布] Markdown 载入失败', err);
-        });
-      }
-      mdReader.hidden = false;
-      const scroll = mdReader.querySelector('[data-role="md-reader-scroll"]');
-      if (scroll) { scroll.scrollTop = 0; scroll.focus({ preventScroll: true }); }
-    }
-    function closeMdReader() {
-      if (!mdReaderOpen) return;
-      const closingNodeId = mdReaderNodeId;
-      mdAnnotTool = null;
-      mdSelBox = null;
-      armMdAnnotSvg();
-      mdReaderOpen = false;
-      mdReaderNodeId = null;
-      mdReaderBase = null;
-      mdReaderSvg = null;
-      if (mdReader) {
-        mdReader.classList.remove('md-annot-draw');
-        dismissReaderOverlay(mdReader, '.text-reader-card',
-          function () { if (!mdReaderOpen) mdReader.hidden = true; });
-      }
-      scheduleAttachmentDeactivate(closingNodeId);
-      hideSelToolbar();
-    }
-    // ── 在外部编辑器打开 MD 附件 + 改完回来自动刷新 ───────────────────
-    // 附件是画布里的副本（非 Obsidian 原文）；在外部改了正文后，旧高光的字符偏移会失效，
-    // 由内容指纹（srcFp）在重渲时自动判废。打开外部程序前先弹确认框（铁律 §2.9）。
-    const mdExternalPending = new Set();   // 已外部打开、等回到画布时强制重渲校验的节点 id
-    function openMdExternal(node) {
-      if (!node || !isMdNode(node)) return;
-      showConfirm({
-        title: '用外部编辑器打开这份 Markdown 附件？',
-        detail: (node.name || 'Markdown 文档')
-          + '\n\n它是画布里的副本，不是你的 Obsidian 原文；改动会留在画布里。'
-          + '\n若你改了正文，已加的高光 / 字色 / 字号标注会自动失效（偏移对不上）。',
-        okLabel: '打开',
-        destructive: false,
-      }, function () {
-        fetch('/api/open-attachment', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ path: filePath, asset: node.assetPath }),
-        }).then((r) => r.json().then((j) => ({ ok: r.ok, j: j }))).then((res) => {
-          if (!res.ok) { window.alert((res.j && res.j.error) || '打开失败'); return; }
-          mdExternalPending.add(node.id);   // 回到画布（window focus）时强制重渲、按指纹判废标注
-        }).catch((err) => { console.warn('[画布] 打开附件失败', err); window.alert('打开失败：服务未响应'); });
-      });
-    }
-    // 强制重新拉取并重渲一篇 MD 附件（清幂等标记 + 重置加载态 → 重新校验内容指纹）。
-    function forceReloadMdNode(id) {
-      const node = findNode(id);
-      if (!node || !isMdNode(node)) return;
-      const st = mdAnnotStore.get(id);
-      if (st) { st.loaded = false; st.srcFp = null; }   // 让 loadMdAnnot 重新拉标注并按新指纹判废
-      const el = nodeMap.get(id);
-      if (el) reloadAttachment(id);
-      if (mdReaderOpen && mdReaderNodeId === id) openMdReader(node);   // 浮层开着就连同浮层一起重载
-    }
-
-    // ── PDF 阅读 + 批注浮层 ──────────────────────────────────────
-    // 大版面读论文 + 钢笔/荧光笔/橡皮批注。批注是矢量笔画（可橡皮整笔擦、可重渲），
-    // 坐标按页归一化（虚拟空间 PDF_ANNOT_VW 宽、高=VW*页比例），存进 PDF 旁的伴生
-    // 文件 <pdf>.annot.json（自动保存，不进 .canvas）。复用墨迹的 strokePath/pressureStrokeD。
-    function setPdfReaderStatus(msg) {
-      const el = pdfReader && pdfReader.querySelector('[data-role="pdf-reader-status"]');
-      if (el) el.textContent = msg || '';
-    }
-    function refreshPdfToolButtons() {
-      if (!pdfReader) return;
-      pdfReader.querySelectorAll('[data-pdf-tool]').forEach((b) => {
-        b.classList.toggle('active', b.dataset.pdfTool === pdfAnnotTool);
-      });
-      pdfReader.querySelectorAll('[data-pdf-color]').forEach((b) => {
-        b.classList.toggle('active', (b.dataset.pdfColor || '').toLowerCase() === pdfAnnotColor.toLowerCase());
-      });
-      const dot = pdfReader.querySelector('[data-role="pdf-color-dot"]');
-      if (dot) dot.style.background = pdfAnnotColor;
-      const range = pdfReader.querySelector('[data-role="pdf-size"]');
-      if (range) range.value = String(pdfDrawSizeVal);
-      const sizeVal = pdfReader.querySelector('[data-role="pdf-size-val"]');
-      if (sizeVal) sizeVal.textContent = pdfDrawSizeVal.toFixed(1);
-    }
-    // 当前指针模式：draw(笔/荧光/盒子/橡皮在 SVG 上写) / thl(可选字加高光) / note(空白处建便签) / read(只读+可选字复制)
-    function pdfMode() {
-      if (pdfAnnotTool === 'pen' || pdfAnnotTool === 'hl' || pdfAnnotTool === 'box' || pdfAnnotTool === 'eraser') return 'draw';
-      if (pdfAnnotTool === 'thl' || pdfAnnotTool === 'tul') return 'thl';
-      if (pdfAnnotTool === 'note') return 'note';
-      return 'read';
-    }
-    function armPdfPages() {
-      const mode = pdfMode();
-      const pagesEl = pdfReader && pdfReader.querySelector('[data-role="pdf-reader-pages"]');
-      if (pagesEl) pagesEl.dataset.pdfMode = mode;   // 驱动 CSS 切换各层 pointer-events
-      pdfReaderPageState.forEach((st) => {
-        if (!st.svg) return;
-        st.svg.classList.toggle('armed', mode === 'draw');
-        st.svg.classList.toggle('erasing', pdfAnnotTool === 'eraser');
-      });
-    }
-    function setPdfAnnotTool(tool) {
-      if (readOnlyCanvas) return;
-      pdfAnnotTool = (pdfAnnotTool === tool) ? null : tool;   // 再点同一个 = 回只读
-      clearPdfAnnotSelection();
-      refreshPdfToolButtons();
-      armPdfPages();
-    }
-    // 粗细：滑条值 1..5 → 宽度系数（2=基准 1.0）。笔/荧光笔即时生效，已落地的笔画保持各自存的宽。
-    function pdfDrawWidth(isPen) { return (isPen ? 0.005 : 0.024) * (pdfDrawSizeVal / 2); }
-    function setPdfDrawSize(v) {
-      pdfDrawSizeVal = Math.max(1, Math.min(5, v));
-      try { localStorage.setItem('canvas:pdfAnnotSize', String(pdfDrawSizeVal)); } catch (e) {}
-      const sizeVal = pdfReader && pdfReader.querySelector('[data-role="pdf-size-val"]');
-      if (sizeVal) sizeVal.textContent = pdfDrawSizeVal.toFixed(1);
-    }
-    // ── 批注撤销 / 重做（快照整页结构，深 60）──
-    function snapshotPdfPages() { return JSON.parse(JSON.stringify(pdfAnnot.pages || {})); }
-    function pushPdfHistory() {
-      pdfHistory.push(snapshotPdfPages());
-      if (pdfHistory.length > 60) pdfHistory.shift();
-      pdfRedo.length = 0;
-    }
-    function redrawAllPdfPages() {
-      pdfReaderPageState.forEach((st, no) => { if (st.rendered) redrawPdfPageStrokes(no); });
-    }
-    function pdfUndo() {
-      if (!pdfHistory.length) return;
-      pdfRedo.push(snapshotPdfPages());
-      pdfAnnot.pages = pdfHistory.pop();
-      redrawAllPdfPages();
-      schedulePdfAnnotSave();
-      setPdfReaderStatus('已撤销');
-    }
-    function pdfRedoAction() {
-      if (!pdfRedo.length) return;
-      pdfHistory.push(snapshotPdfPages());
-      pdfAnnot.pages = pdfRedo.pop();
-      redrawAllPdfPages();
-      schedulePdfAnnotSave();
-      setPdfReaderStatus('已重做');
-    }
-    function isEditingPdfNote() {
-      const a = document.activeElement;
-      return !!(a && a.classList && a.classList.contains('pdf-note-text'));
-    }
-    // ── 只读模式点选已有标注（笔画/划词高光/下划线）→ 改色或删除 ──
-    function markPdfSelection() {
-      pdfReaderPageState.forEach((st) => {
-        if (!st.svg) return;
-        st.svg.querySelectorAll('.pdf-annot-selected').forEach((el) => el.classList.remove('pdf-annot-selected'));
-      });
-      if (!pdfSelAnnot) return;
-      const st = pdfReaderPageState.get(pdfSelAnnot.pageNo);
-      if (st && st.svg) Array.prototype.forEach.call(st.svg.childNodes, (el) => {
-        if (el.__annotItem === pdfSelAnnot.item && el.classList) el.classList.add('pdf-annot-selected');
-      });
-    }
-    function clearPdfAnnotSelection() {
-      pdfSelAnnot = null;
-      if (pdfAnnotPop) pdfAnnotPop.hidden = true;
-      markPdfSelection();
-    }
-    function showPdfAnnotPop(clientX, clientY) {
-      if (!pdfAnnotPop) return;
-      // 高亮当前标注色
-      pdfAnnotPop.querySelectorAll('[data-pop-color]').forEach((b) => {
-        b.classList.toggle('active', (b.dataset.popColor || '').toLowerCase() === ((pdfSelAnnot && pdfSelAnnot.item.color) || '').toLowerCase());
-      });
-      pdfAnnotPop.hidden = false;
-      // 浮层 fixed 定位（覆盖层铺满视口，client 坐标即屏幕坐标），夹在视口内
-      const r = pdfAnnotPop.getBoundingClientRect();
-      let x = clientX - r.width / 2, y = clientY + 12;
-      x = Math.max(8, Math.min(global.innerWidth - r.width - 8, x));
-      if (y + r.height > global.innerHeight - 8) y = clientY - r.height - 12;
-      pdfAnnotPop.style.left = x + 'px';
-      pdfAnnotPop.style.top = Math.max(8, y) + 'px';
-    }
-    function selectPdfAnnot(pageNo, item, clientX, clientY) {
-      pdfSelAnnot = { pageNo: pageNo, item: item };
-      markPdfSelection();
-      showPdfAnnotPop(clientX, clientY);
-    }
-    function recolorSelectedPdfAnnot(color) {
-      if (readOnlyCanvas) return;
-      if (!pdfSelAnnot) return;
-      pushPdfHistory();
-      pdfSelAnnot.item.color = color;
-      redrawPdfPageStrokes(pdfSelAnnot.pageNo);
-      markPdfSelection();
-      schedulePdfAnnotSave();
-      pdfAnnotPop.querySelectorAll('[data-pop-color]').forEach((b) => {
-        b.classList.toggle('active', (b.dataset.popColor || '').toLowerCase() === color.toLowerCase());
-      });
-    }
-    function deleteSelectedPdfAnnot() {
-      if (readOnlyCanvas) return;
-      if (!pdfSelAnnot) return;
-      const pageNo = pdfSelAnnot.pageNo, item = pdfSelAnnot.item;
-      pushPdfHistory();
-      const list = pdfAnnot.pages[pageNo] || [];
-      const idx = list.indexOf(item);
-      if (idx >= 0) list.splice(idx, 1);
-      if (!list.length) delete pdfAnnot.pages[pageNo];
-      clearPdfAnnotSelection();
-      redrawPdfPageStrokes(pageNo);
-      schedulePdfAnnotSave();
-    }
-    // 给一个标注 SVG 元素绑定「点选」（只读模式）。多段（划词高光/下划线）共享同一 item。
-    function tagPdfAnnotEl(el, pageNo, item) {
-      el.__annotItem = item;
-      if (pdfSelAnnot && pdfSelAnnot.item === item) el.classList.add('pdf-annot-selected');
-      el.addEventListener('pointerdown', (ev) => {
-        if (pdfAnnotTool) return;                 // 只读模式才点选（有工具时让位绘制/选字）
-        ev.stopPropagation();
-        ev.preventDefault();
-        selectPdfAnnot(pageNo, item, ev.clientX, ev.clientY);
-      });
-    }
-    function pickPdfColor(color) {
-      if (readOnlyCanvas) return;
-      pdfAnnotColor = color;
-      if (!pdfAnnotTool || pdfAnnotTool === 'eraser') pdfAnnotTool = 'pen';
-      refreshPdfToolButtons();
-      armPdfPages();
-    }
-    function setupPdfReader() {
-      if (pdfReaderSetup || !pdfReader) return;
-      pdfReaderSetup = true;
-      pdfReader.querySelectorAll('[data-pdf-tool]').forEach((b) => {
-        b.addEventListener('click', () => setPdfAnnotTool(b.dataset.pdfTool));
-      });
-      // 颜色面板：9 色格（动态生成），点选即设色
-      const colorGrid = pdfReader.querySelector('[data-role="pdf-colors"]');
-      if (colorGrid) {
-        PDF_ANNOT_COLORS.forEach(([hex, name]) => {
-          const b = document.createElement('button');
-          b.type = 'button';
-          b.className = 'pdf-swatch';
-          b.dataset.pdfColor = hex;
-          b.title = name;
-          b.style.background = hex;
-          b.addEventListener('click', () => { pickPdfColor(hex); closeColorPop(); });
-          colorGrid.appendChild(b);
-        });
-      }
-      // 颜色下拉：trigger 开合，点外部收起
-      const colorPop = pdfReader.querySelector('[data-role="pdf-color-pop"]');
-      const colorTrigger = pdfReader.querySelector('[data-role="pdf-color-trigger"]');
-      function closeColorPop() { if (colorPop) colorPop.hidden = true; }
-      if (colorTrigger && colorPop) {
-        colorTrigger.addEventListener('click', (e) => {
-          e.stopPropagation();
-          colorPop.hidden = !colorPop.hidden;
-        });
-        colorPop.addEventListener('click', (e) => e.stopPropagation());
-        document.addEventListener('pointerdown', (e) => {
-          if (!colorPop.hidden && !colorPop.contains(e.target) && e.target !== colorTrigger && !colorTrigger.contains(e.target)) closeColorPop();
-        });
-      }
-      // 粗细滑条
-      const range = pdfReader.querySelector('[data-role="pdf-size"]');
-      if (range) range.addEventListener('input', () => setPdfDrawSize(parseFloat(range.value)));
-      const closeBtn = pdfReader.querySelector('[data-role="pdf-reader-close"]');
-      if (closeBtn) closeBtn.addEventListener('click', closePdfReader);
-      const clearBtn = pdfReader.querySelector('[data-role="pdf-clear-page"]');
-      if (clearBtn) clearBtn.addEventListener('click', clearVisiblePdfPage);
-      const undoBtn = pdfReader.querySelector('[data-role="pdf-undo"]');
-      if (undoBtn) undoBtn.addEventListener('click', pdfUndo);
-      const redoBtn = pdfReader.querySelector('[data-role="pdf-redo"]');
-      if (redoBtn) redoBtn.addEventListener('click', pdfRedoAction);
-      // 划词高光 / 下划线：松开鼠标/笔时若有选区就落标注（仅这两个工具激活时）
-      const scroll = pdfReader.querySelector('[data-role="pdf-reader-scroll"]');
-      if (scroll) {
-        scroll.addEventListener('mouseup', () => setTimeout(commitPdfTextHighlight, 0));
-        scroll.addEventListener('scroll', clearPdfAnnotSelection);          // 滚动时收起改色浮层
-      }
-      // 改色浮层是「瞬态」的：点标注才弹出，点其它任何地方都立即收起。
-      // 标注元素与浮层内按钮均已 stopPropagation，故不会误收；这里覆盖顶栏/底栏/留白等所有区域。
-      document.addEventListener('pointerdown', (e) => {
-        if (pdfSelAnnot && pdfAnnotPop && !pdfAnnotPop.contains(e.target)) clearPdfAnnotSelection();
-      });
-      // 点选标注后的改色 / 删除浮层（建一次，复用 9 色）
-      pdfAnnotPop = document.createElement('div');
-      pdfAnnotPop.className = 'pdf-annot-pop';
-      pdfAnnotPop.hidden = true;
-      PDF_ANNOT_COLORS.forEach(([hex, name]) => {
-        const b = document.createElement('button');
-        b.type = 'button';
-        b.className = 'pdf-swatch';
-        b.dataset.popColor = hex;
-        b.title = name;
-        b.style.background = hex;
-        b.addEventListener('pointerdown', (e) => e.stopPropagation());
-        b.addEventListener('click', () => recolorSelectedPdfAnnot(hex));
-        pdfAnnotPop.appendChild(b);
-      });
-      const sep = document.createElement('span');
-      sep.className = 'pdf-tool-sep';
-      pdfAnnotPop.appendChild(sep);
-      const delBtn = document.createElement('button');
-      delBtn.type = 'button';
-      delBtn.className = 'pdf-annot-pop-del';
-      delBtn.textContent = '删除';
-      delBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
-      delBtn.addEventListener('click', deleteSelectedPdfAnnot);
-      pdfAnnotPop.appendChild(delBtn);
-      pdfReader.appendChild(pdfAnnotPop);
-    }
-
-    function loadPdfAnnot(node) {
-      return fetch('/api/canvas-annotation?path=' + encodeURIComponent(filePath)
-        + '&asset=' + encodeURIComponent(node.assetPath || ''))
-        .then((r) => r.json()).then((res) => {
-          if (res && res.annotation && res.annotation.pages && typeof res.annotation.pages === 'object') {
-            return { version: 1, pages: res.annotation.pages };
-          }
-          return { version: 1, pages: {} };
-        }).catch(() => ({ version: 1, pages: {} }));
-    }
-    function schedulePdfAnnotSave() {
-      if (readOnlyCanvas) return;
-      pdfAnnotDirty = true;
-      setPdfReaderStatus('编辑中…');
-      if (pdfAnnotSaveTimer) clearTimeout(pdfAnnotSaveTimer);
-      pdfAnnotSaveTimer = setTimeout(flushPdfAnnotSave, 600);
-    }
-    function flushPdfAnnotSave() {
-      if (pdfAnnotSaveTimer) { clearTimeout(pdfAnnotSaveTimer); pdfAnnotSaveTimer = null; }
-      if (!pdfAnnotDirty) return;
-      const node = pdfReaderNodeId ? findNode(pdfReaderNodeId) : null;
-      if (!node) { pdfAnnotDirty = false; return; }
-      pdfAnnotDirty = false;
-      fetch('/api/save-canvas-annotation', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path: filePath, asset: node.assetPath, data: { version: 1, pages: pdfAnnot.pages } }),
-      }).then((r) => r.json()).then((res) => {
-        setPdfReaderStatus(res && res.ok ? '已保存' : ('保存失败：' + ((res && res.error) || '')));
-      }).catch((err) => {
-        pdfAnnotDirty = true; setPdfReaderStatus('保存失败'); console.warn('[画布] 批注保存失败', err);
-      });
-    }
-
-    // 单条笔画（归一化）→ SVG path 元素（钢笔=压感填充轮廓；荧光笔=半透明粗描边正片叠底）
-    function pdfAnnotPathEl(s) {
-      const pts = (s.pts || []).map((a) => ({ x: a[0] * PDF_ANNOT_VW, y: a[1] * PDF_ANNOT_VW, p: a[2] == null ? 0.5 : a[2] }));
-      const maxW = (s.w || 0.005) * PDF_ANNOT_VW;
-      const path = document.createElementNS(SVG_NS, 'path');
-      if (s.tool === 'hl') {
-        path.setAttribute('class', 'pdf-annot-stroke pdf-annot-hl');
-        path.setAttribute('d', strokePath(pts));
-        path.setAttribute('fill', 'none');
-        path.setAttribute('stroke', s.color || '#f4b740');
-        path.setAttribute('stroke-width', maxW);
-        path.setAttribute('stroke-linecap', 'round');
-        path.setAttribute('stroke-linejoin', 'round');
-      } else {
-        path.setAttribute('class', 'pdf-annot-stroke pdf-annot-pen');
-        path.setAttribute('d', pressureStrokeD(pts, maxW));
-        path.setAttribute('fill', s.color || '#1a1a1a');
-      }
-      return path;
-    }
-    // 划词高光：归一化矩形（按页宽）→ SVG rect（半透明正片叠底，盖字仍可读）
-    function pdfThlRectEl(item, rc) {
-      const rect = document.createElementNS(SVG_NS, 'rect');
-      rect.setAttribute('class', 'pdf-annot-thl');
-      rect.setAttribute('x', rc[0] * PDF_ANNOT_VW);
-      rect.setAttribute('y', rc[1] * PDF_ANNOT_VW);
-      rect.setAttribute('width', rc[2] * PDF_ANNOT_VW);
-      rect.setAttribute('height', rc[3] * PDF_ANNOT_VW);
-      rect.setAttribute('fill', item.color || '#f4b740');
-      return rect;
-    }
-    // 划词下划线：每行底部一条线（按页宽归一化矩形 → 取底边）
-    function pdfTulEl(item, rc) {
-      const line = document.createElementNS(SVG_NS, 'line');
-      line.setAttribute('class', 'pdf-annot-tul');
-      const y = (rc[1] + rc[3]) * PDF_ANNOT_VW - 1.5;
-      line.setAttribute('x1', rc[0] * PDF_ANNOT_VW);
-      line.setAttribute('x2', (rc[0] + rc[2]) * PDF_ANNOT_VW);
-      line.setAttribute('y1', y);
-      line.setAttribute('y2', y);
-      line.setAttribute('stroke', item.color || '#e8482f');
-      line.setAttribute('stroke-width', 3);
-      line.setAttribute('stroke-linecap', 'round');
-      return line;
-    }
-    function pdfBoxEl(item) {
-      const rect = document.createElementNS(SVG_NS, 'rect');
-      rect.setAttribute('class', 'pdf-annot-box');
-      rect.setAttribute('x', item.x * PDF_ANNOT_VW);
-      rect.setAttribute('y', item.y * PDF_ANNOT_VW);
-      rect.setAttribute('width', item.w * PDF_ANNOT_VW);
-      rect.setAttribute('height', item.h * PDF_ANNOT_VW);
-      rect.setAttribute('stroke', item.color || '#f4b740');
-      return rect;
-    }
-    function redrawPdfPageStrokes(pageNo) {
-      const st = pdfReaderPageState.get(pageNo);
-      if (!st || !st.svg) return;
-      st.svg.innerHTML = '';
-      (pdfAnnot.pages[pageNo] || []).forEach((it) => {
-        if (it.kind === 'thl') (it.rects || []).forEach((rc) => { const el = pdfThlRectEl(it, rc); tagPdfAnnotEl(el, pageNo, it); st.svg.appendChild(el); });
-        else if (it.kind === 'tul') (it.rects || []).forEach((rc) => { const el = pdfTulEl(it, rc); tagPdfAnnotEl(el, pageNo, it); st.svg.appendChild(el); });
-        else if (it.kind === 'box') { const el = pdfBoxEl(it); tagPdfAnnotEl(el, pageNo, it); st.svg.appendChild(el); }
-        else if (!it.kind) { const el = pdfAnnotPathEl(it); tagPdfAnnotEl(el, pageNo, it); st.svg.appendChild(el); }   // 笔画
-      });
-      renderPdfNotes(pageNo);
-    }
-    function pdfStrokeHitVirtual(s, v, threshold) {
-      const pts = (s.pts || []).map((a) => ({ x: a[0] * PDF_ANNOT_VW, y: a[1] * PDF_ANNOT_VW }));
-      const t = threshold + ((s.w || 0.005) * PDF_ANNOT_VW) / 2;
-      if (pts.length === 1) return Math.hypot(pts[0].x - v.x, pts[0].y - v.y) <= t;
-      for (let i = 0; i < pts.length - 1; i++) {
-        if (distToSeg(v.x, v.y, pts[i], pts[i + 1]) <= t) return true;
-      }
-      return false;
-    }
-
-    // ── 划词高光：选中 PDF 原文文字 → 存归一化矩形（按页宽）到当前页 ──
-    function commitPdfTextHighlight() {
-      if (readOnlyCanvas) return;
-      if (pdfAnnotTool !== 'thl' && pdfAnnotTool !== 'tul') return;
-      const sel = window.getSelection();
-      if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return;
-      const range = sel.getRangeAt(0);
-      let node = range.commonAncestorContainer;
-      if (node.nodeType === 3) node = node.parentNode;
-      const wrap = node && node.closest ? node.closest('.pdf-reader-page') : null;
-      if (!wrap) return;
-      const pageNo = parseInt(wrap.dataset.page, 10);
-      const wrapRect = wrap.getBoundingClientRect();
-      const W = wrapRect.width;
-      if (!W) return;
-      const r4 = (n) => Math.round(n * 1e4) / 1e4;
-      const rects = [];
-      const clientRects = range.getClientRects();
-      for (let i = 0; i < clientRects.length; i++) {
-        const rc = clientRects[i];
-        if (rc.width < 1 || rc.height < 1) continue;
-        rects.push([r4((rc.left - wrapRect.left) / W), r4((rc.top - wrapRect.top) / W), r4(rc.width / W), r4(rc.height / W)]);
-      }
-      if (!rects.length) return;
-      pushPdfHistory();
-      if (!pdfAnnot.pages[pageNo]) pdfAnnot.pages[pageNo] = [];
-      pdfAnnot.pages[pageNo].push({ kind: pdfAnnotTool === 'tul' ? 'tul' : 'thl', color: pdfAnnotColor, rects: rects });
-      sel.removeAllRanges();
-      redrawPdfPageStrokes(pageNo);
-      schedulePdfAnnotSave();
-    }
-
-    // ── 便签：像节点一样随手建、可拖可改可删，半透明便签外观，存进当页批注数组 ──
-    function createPdfNote(pageNo, clientX, clientY) {
-      if (readOnlyCanvas) return;
-      const st = pdfReaderPageState.get(pageNo);
-      if (!st || !st.wrap) return;
-      const r = st.wrap.getBoundingClientRect();
-      const W = r.width || 1;
-      const w = 0.26, h = 0.13;   // 归一化（按页宽）：约页宽 26%，高约页宽 13%
-      const r4 = (n) => Math.round(n * 1e4) / 1e4;
-      let x = (clientX - r.left) / W;
-      let y = (clientY - r.top) / W;
-      x = Math.max(0, Math.min(1 - w, x));                       // 落点为左上角，夹在页内
-      y = Math.max(0, Math.min((st.ratio || 1.414) - h, y));
-      const note = { kind: 'note', x: r4(x), y: r4(y), w: w, h: h, text: '', color: PDF_NOTE_COLORS[0] };
-      pushPdfHistory();
-      if (!pdfAnnot.pages[pageNo]) pdfAnnot.pages[pageNo] = [];
-      pdfAnnot.pages[pageNo].push(note);
-      redrawPdfPageStrokes(pageNo);
-      schedulePdfAnnotSave();
-      // 新建即聚焦输入
-      const st2 = pdfReaderPageState.get(pageNo);
-      if (st2 && st2.noteLayer) {
-        const els = st2.noteLayer.querySelectorAll('.pdf-note');
-        const last = els[els.length - 1];
-        const txt = last && last.querySelector('.pdf-note-text');
-        if (txt) txt.focus();
-      }
-    }
-    function renderPdfNotes(pageNo) {
-      const st = pdfReaderPageState.get(pageNo);
-      if (!st || !st.noteLayer) return;
-      const layer = st.noteLayer;
-      layer.innerHTML = '';
-      const ratio = st.ratio || 1.414;
-      (pdfAnnot.pages[pageNo] || []).forEach((note) => {
-        if (note.kind !== 'note') return;
-        layer.appendChild(buildPdfNoteEl(pageNo, note, ratio));
-      });
-    }
-    function buildPdfNoteEl(pageNo, note, ratio) {
-      const el = document.createElement('div');
-      el.className = 'pdf-note';
-      el.style.left = (note.x * 100) + '%';
-      el.style.top = (note.y / ratio * 100) + '%';
-      el.style.width = (note.w * 100) + '%';
-      el.style.height = (note.h / ratio * 100) + '%';
-      el.style.setProperty('--note-bg', note.color || PDF_NOTE_COLORS[0]);
-      const head = document.createElement('div');
-      head.className = 'pdf-note-head';
-      const del = document.createElement('button');
-      del.type = 'button';
-      del.className = 'pdf-note-del';
-      del.textContent = '×';
-      del.title = '删除便签';
-      head.appendChild(del);
-      const text = document.createElement('div');
-      text.className = 'pdf-note-text';
-      text.contentEditable = 'plaintext-only';
-      text.spellcheck = false;
-      text.textContent = note.text || '';
-      el.appendChild(head);
-      el.appendChild(text);
-
-      // 删除
-      del.addEventListener('pointerdown', (e) => { e.stopPropagation(); });
-      del.addEventListener('click', (e) => {
-        e.stopPropagation();
-        pushPdfHistory();
-        const list = pdfAnnot.pages[pageNo] || [];
-        const idx = list.indexOf(note);
-        if (idx >= 0) list.splice(idx, 1);
-        if (!list.length) delete pdfAnnot.pages[pageNo];
-        redrawPdfPageStrokes(pageNo);
-        schedulePdfAnnotSave();
-      });
-      // 编辑文字：聚焦时先留撤销点，输入防抖保存
-      let editedSnapshotTaken = false;
-      text.addEventListener('focus', () => { editedSnapshotTaken = false; });
-      text.addEventListener('input', () => {
-        if (!editedSnapshotTaken) { pushPdfHistory(); editedSnapshotTaken = true; }
-        note.text = text.innerText;
-        schedulePdfAnnotSave();
-      });
-      // 拖动：拖标题栏移动整张便签
-      head.addEventListener('pointerdown', (e) => {
-        if (e.target === del) return;
-        if (e.button !== 0 && e.pointerType === 'mouse') return;
-        e.preventDefault();
-        e.stopPropagation();
-        const st = pdfReaderPageState.get(pageNo);
-        const W = st && st.wrap ? st.wrap.getBoundingClientRect().width : 1;
-        const startX = e.clientX, startY = e.clientY;
-        const ox = note.x, oy = note.y;
-        let moved = false;
-        try { head.setPointerCapture(e.pointerId); } catch (_) {}
-        const move = (ev) => {
-          const dx = (ev.clientX - startX) / W;
-          const dy = (ev.clientY - startY) / W;
-          if (!moved && Math.hypot(ev.clientX - startX, ev.clientY - startY) > 3) { moved = true; pushPdfHistory(); }
-          if (!moved) return;
-          note.x = Math.max(0, Math.min(1 - note.w, ox + dx));
-          note.y = Math.max(0, Math.min((st.ratio || 1.414) - note.h, oy + dy));
-          el.style.left = (note.x * 100) + '%';
-          el.style.top = (note.y / (st.ratio || 1.414) * 100) + '%';
-        };
-        const up = (ev) => {
-          head.removeEventListener('pointermove', move);
-          head.removeEventListener('pointerup', up);
-          head.removeEventListener('pointercancel', up);
-          try { head.releasePointerCapture(ev.pointerId); } catch (_) {}
-          if (moved) schedulePdfAnnotSave();
-        };
-        head.addEventListener('pointermove', move);
-        head.addEventListener('pointerup', up);
-        head.addEventListener('pointercancel', up);
-      });
-      return el;
-    }
-
-    function onPdfPagePointerDown(pageNo, svg, VH, e) {
-      if (readOnlyCanvas) return;
-      if (!pdfAnnotTool) return;
-      if (e.pointerType === 'mouse' && e.button !== 0) return;
-      e.preventDefault();
-      e.stopPropagation();
-      const toV = (cx, cy) => {
-        const r = svg.getBoundingClientRect();
-        return { x: (cx - r.left) / r.width * PDF_ANNOT_VW, y: (cy - r.top) / r.height * VH };
-      };
-      try { svg.setPointerCapture(e.pointerId); } catch (_) {}
-
-      if (pdfAnnotTool === 'eraser') {
-        let erased = false;
-        // 整笔擦除：笔画按距离命中；划词高光按"点落在任一矩形内"命中；便签不被橡皮擦（用便签自带 ×）。
-        const itemHit = (it, v) => {
-          if (it.kind === 'thl' || it.kind === 'tul') {
-            return (it.rects || []).some((rc) => v.x >= rc[0] * PDF_ANNOT_VW && v.x <= (rc[0] + rc[2]) * PDF_ANNOT_VW
-              && v.y >= rc[1] * PDF_ANNOT_VW && v.y <= (rc[1] + rc[3]) * PDF_ANNOT_VW);
-          }
-          if (it.kind === 'box') return v.x >= it.x * PDF_ANNOT_VW && v.x <= (it.x + it.w) * PDF_ANNOT_VW
-            && v.y >= it.y * PDF_ANNOT_VW && v.y <= (it.y + it.h) * PDF_ANNOT_VW;
-          if (it.kind === 'note') return false;
-          return pdfStrokeHitVirtual(it, v, 14);
-        };
-        const eraseAt = (cx, cy) => {
-          const v = toV(cx, cy);
-          const list = pdfAnnot.pages[pageNo] || [];
-          if (!list.length) return;
-          const kept = list.filter((s) => !itemHit(s, v));
-          if (kept.length !== list.length) {
-            if (!erased) pushPdfHistory();   // 本次擦除手势的首次命中前留一个撤销点
-            if (kept.length) pdfAnnot.pages[pageNo] = kept; else delete pdfAnnot.pages[pageNo];
-            redrawPdfPageStrokes(pageNo);
-            erased = true;
-          }
-        };
-        eraseAt(e.clientX, e.clientY);
-        const move = (ev) => eraseAt(ev.clientX, ev.clientY);
-        const up = (ev) => {
-          svg.removeEventListener('pointermove', move);
-          svg.removeEventListener('pointerup', up);
-          svg.removeEventListener('pointercancel', up);
-          try { svg.releasePointerCapture(ev.pointerId); } catch (_) {}
-          if (erased) schedulePdfAnnotSave();
-        };
-        svg.addEventListener('pointermove', move);
-        svg.addEventListener('pointerup', up);
-        svg.addEventListener('pointercancel', up);
-        return;
-      }
-
-      if (pdfAnnotTool === 'box') {
-        const start = toV(e.clientX, e.clientY);
-        const live = document.createElementNS(SVG_NS, 'rect');
-        live.setAttribute('class', 'pdf-annot-box pdf-annot-box-live');
-        live.setAttribute('stroke', pdfAnnotColor);
-        svg.appendChild(live);
-        const redrawLive = (v) => {
-          live.setAttribute('x', Math.min(start.x, v.x));
-          live.setAttribute('y', Math.min(start.y, v.y));
-          live.setAttribute('width', Math.abs(v.x - start.x));
-          live.setAttribute('height', Math.abs(v.y - start.y));
-        };
-        redrawLive(start);
-        const move = (ev) => redrawLive(toV(ev.clientX, ev.clientY));
-        const up = (ev) => {
-          svg.removeEventListener('pointermove', move);
-          svg.removeEventListener('pointerup', up);
-          svg.removeEventListener('pointercancel', up);
-          try { svg.releasePointerCapture(ev.pointerId); } catch (_) {}
-          const end = toV(ev.clientX, ev.clientY);
-          live.remove();
-          if (Math.abs(end.x - start.x) < 8 || Math.abs(end.y - start.y) < 8) return;
-          const r4 = (n) => Math.round(n * 1e4) / 1e4;
-          pushPdfHistory();
-          if (!pdfAnnot.pages[pageNo]) pdfAnnot.pages[pageNo] = [];
-          pdfAnnot.pages[pageNo].push({
-            kind: 'box', x: r4(Math.min(start.x, end.x) / PDF_ANNOT_VW), y: r4(Math.min(start.y, end.y) / PDF_ANNOT_VW),
-            w: r4(Math.abs(end.x - start.x) / PDF_ANNOT_VW), h: r4(Math.abs(end.y - start.y) / PDF_ANNOT_VW),
-            color: pdfAnnotColor,
-          });
-          redrawPdfPageStrokes(pageNo);
-          schedulePdfAnnotSave();
-        };
-        svg.addEventListener('pointermove', move);
-        svg.addEventListener('pointerup', up);
-        svg.addEventListener('pointercancel', up);
-        return;
-      }
-
-      // 钢笔 / 荧光笔
-      const isPen = pdfAnnotTool === 'pen';
-      const usePressure = isPen && penPressureOn();
-      const maxW = pdfDrawWidth(isPen) * PDF_ANNOT_VW;
-      const vpts = [];
-      const push = (cx, cy, pr) => {
-        const v = toV(cx, cy);
-        v.p = usePressure ? pr : 0.5;
-        vpts.push(v);
-      };
-      push(e.clientX, e.clientY, pointerPressure(e));
-      const live = document.createElementNS(SVG_NS, 'path');
-      live.setAttribute('class', 'pdf-annot-stroke ' + (isPen ? 'pdf-annot-pen' : 'pdf-annot-hl'));
-      if (isPen) {
-        live.setAttribute('fill', pdfAnnotColor);
-      } else {
-        live.setAttribute('fill', 'none');
-        live.setAttribute('stroke', pdfAnnotColor);
-        live.setAttribute('stroke-width', maxW);
-        live.setAttribute('stroke-linecap', 'round');
-        live.setAttribute('stroke-linejoin', 'round');
-      }
-      svg.appendChild(live);
-      const redrawLive = () => {
-        live.setAttribute('d', isPen ? pressureStrokeD(vpts, maxW) : strokePath(vpts));
-      };
-      redrawLive();
-      const move = (ev) => {
-        const evs = (ev.getCoalescedEvents && ev.getCoalescedEvents().length) ? ev.getCoalescedEvents() : [ev];
-        evs.forEach((p) => push(p.clientX, p.clientY, pointerPressure(p)));
-        redrawLive();
-      };
-      const up = (ev) => {
-        svg.removeEventListener('pointermove', move);
-        svg.removeEventListener('pointerup', up);
-        svg.removeEventListener('pointercancel', up);
-        try { svg.releasePointerCapture(ev.pointerId); } catch (_) {}
-        live.remove();
-        if (!vpts.length) return;
-        const r4 = (n) => Math.round(n * 1e4) / 1e4;
-        const r3 = (n) => Math.round(n * 1e3) / 1e3;
-        const sv = simplifyAnnotPts(vpts, 0.4);
-        const stroke = {
-          tool: pdfAnnotTool,
-          color: pdfAnnotColor,
-          w: r4(maxW / PDF_ANNOT_VW),
-          pts: sv.map((v) => [r4(v.x / PDF_ANNOT_VW), r4(v.y / PDF_ANNOT_VW), usePressure ? r3(v.p) : 0.5]),
-        };
-        pushPdfHistory();
-        if (!pdfAnnot.pages[pageNo]) pdfAnnot.pages[pageNo] = [];
-        pdfAnnot.pages[pageNo].push(stroke);
-        redrawPdfPageStrokes(pageNo);
-        schedulePdfAnnotSave();
-      };
-      svg.addEventListener('pointermove', move);
-      svg.addEventListener('pointerup', up);
-      svg.addEventListener('pointercancel', up);
-    }
-
-    function unloadPdfReaderPage(pageNo, wrapHint) {
-      const state = pdfReaderPageState.get(pageNo);
-      const pagesEl = pdfReader && pdfReader.querySelector('[data-role="pdf-reader-pages"]');
-      const wrap = (state && state.wrap) || wrapHint
-        || (pagesEl && pagesEl.querySelector('.pdf-reader-page[data-page="' + pageNo + '"]'));
-      if (!wrap) {
-        pdfReaderPageState.delete(pageNo);
-        return;
-      }
-      if (pdfSelAnnot && pdfSelAnnot.pageNo === pageNo) clearPdfAnnotSelection();
-      cancelPdfRenderTask(wrap);
-      cancelPdfTextRenderTask(wrap);
-      const height = wrap.clientHeight;
-      if (height > 0) wrap.style.minHeight = height + 'px';
-      wrap.querySelectorAll('canvas').forEach((canvas) => { canvas.width = 0; canvas.height = 0; });
-      wrap.innerHTML = '';
-      pdfReaderPageState.delete(pageNo);
-    }
-
-    function renderPdfReaderPage(pageNo) {
-      const existing = pdfReaderPageState.get(pageNo);
-      if (existing && (existing.rendered || existing.rendering)) return;
-      if (!pdfReaderDoc || !pdfReader) return;
-      const pagesEl = pdfReader.querySelector('[data-role="pdf-reader-pages"]');
-      const wrap = pagesEl && pagesEl.querySelector('.pdf-reader-page[data-page="' + pageNo + '"]');
-      if (!wrap || wrap.dataset.pdfVisible === '0') return;
-      const doc = pdfReaderDoc;
-      const pending = { rendering: true, wrap: wrap };
-      pdfReaderPageState.set(pageNo, pending);
-      doc.getPage(pageNo).then((page) => {
-        if (!pdfReaderOpen || pdfReaderDoc !== doc || !wrap.isConnected
-          || wrap.dataset.pdfVisible === '0' || pdfReaderPageState.get(pageNo) !== pending) return;
-        const cssW = wrap.clientWidth || 800;
-        const base = page.getViewport({ scale: 1 });
-        const ratio = base.height / base.width;
-        const dpr = Math.min(2, global.devicePixelRatio || 1);
-        const vp = page.getViewport({ scale: (cssW / base.width) * dpr });
-        // 先搭页面骨架，canvas 与文字层异步填充；滚出缓冲区时整页会卸载并取消在途任务。
-        wrap.style.minHeight = '';
-        wrap.innerHTML = '';
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.round(vp.width);
-        canvas.height = Math.round(vp.height);
-        canvas.className = 'pdf-reader-canvas';
-        wrap.appendChild(canvas);
-        const textLayer = document.createElement('div');
-        textLayer.className = 'pdf-text-layer';
-        textLayer.style.setProperty('--scale-factor', String(cssW / base.width));
-        wrap.appendChild(textLayer);
-        const VH = Math.round(PDF_ANNOT_VW * ratio);
-        const svg = document.createElementNS(SVG_NS, 'svg');
-        svg.setAttribute('class', 'pdf-annot-svg');
-        svg.setAttribute('viewBox', '0 0 ' + PDF_ANNOT_VW + ' ' + VH);
-        svg.setAttribute('preserveAspectRatio', 'none');
-        svg.classList.toggle('armed', pdfMode() === 'draw');
-        svg.classList.toggle('erasing', pdfAnnotTool === 'eraser');
-        svg.addEventListener('pointerdown', (ev) => onPdfPagePointerDown(pageNo, svg, VH, ev));
-        wrap.appendChild(svg);
-        const noteLayer = document.createElement('div');
-        noteLayer.className = 'pdf-note-layer';
-        noteLayer.addEventListener('pointerdown', (ev) => {
-          if (pdfMode() !== 'note' || ev.target !== noteLayer) return;
-          ev.preventDefault();
-          createPdfNote(pageNo, ev.clientX, ev.clientY);
-        });
-        wrap.appendChild(noteLayer);
-        const state = { wrap: wrap, svg: svg, textLayer: textLayer, noteLayer: noteLayer, VH: VH, ratio: ratio, rendered: true };
-        pdfReaderPageState.set(pageNo, state);
-        redrawPdfPageStrokes(pageNo);
-
-        const renderTask = page.render({ canvasContext: canvas.getContext('2d'), viewport: vp });
-        wrap.__pdfRenderTask = renderTask;
-        renderTask.promise.then(() => {
-          if (pdfReaderPageState.get(pageNo) !== state || wrap.dataset.pdfVisible === '0') {
-            canvas.width = 0; canvas.height = 0;
-          }
-        }).catch((err) => {
-          if (!isPdfRenderCancelled(err) && pdfReaderPageState.get(pageNo) === state) {
-            console.warn('[画布] PDF 阅读页栅格化失败', err);
-          }
-        }).finally(() => {
-          if (wrap.__pdfRenderTask === renderTask) wrap.__pdfRenderTask = null;
-        });
-
-        const textViewport = page.getViewport({ scale: cssW / base.width });
-        page.getTextContent().then((tc) => {
-          if (!pdfReaderOpen || pdfReaderDoc !== doc || wrap.dataset.pdfVisible === '0'
-            || pdfReaderPageState.get(pageNo) !== state) return;
-          const lib = global.pdfjsLib;
-          if (!lib || typeof lib.renderTextLayer !== 'function') return;
-          const textTask = lib.renderTextLayer({ textContentSource: tc, container: textLayer, viewport: textViewport });
-          wrap.__pdfTextRenderTask = textTask;
-          return textTask.promise.catch(() => {}).finally(() => {
-            if (wrap.__pdfTextRenderTask === textTask) wrap.__pdfTextRenderTask = null;
-          });
-        }).catch(() => {});
-      }).catch((err) => {
-        if (pdfReaderPageState.get(pageNo) === pending) pdfReaderPageState.delete(pageNo);
-        if (!isPdfRenderCancelled(err) && pdfReaderOpen && pdfReaderDoc === doc) {
-          console.warn('[画布] PDF 阅读页渲染失败', err);
-        }
-      });
-    }
-
-    function buildPdfReaderPages() {
-      const pagesEl = pdfReader.querySelector('[data-role="pdf-reader-pages"]');
-      const scroll = pdfReader.querySelector('[data-role="pdf-reader-scroll"]');
-      const token = pdfReaderToken;
-      const doc = pdfReaderDoc;
-      Array.from(pdfReaderPageState.keys()).forEach((pageNo) => unloadPdfReaderPage(pageNo));
-      pagesEl.innerHTML = '';
-      if (pdfReaderObserver) { try { pdfReaderObserver.disconnect(); } catch (_) {} }
-      pdfReaderObserver = new IntersectionObserver((items) => {
-        if (token !== pdfReaderToken || doc !== pdfReaderDoc) return;
-        items.forEach((it) => {
-          const pageNo = parseInt(it.target.dataset.page, 10);
-          it.target.dataset.pdfVisible = it.isIntersecting ? '1' : '0';
-          if (it.isIntersecting) renderPdfReaderPage(pageNo);
-          else unloadPdfReaderPage(pageNo, it.target);
-        });
-      }, { root: scroll, rootMargin: '800px 0px' });
-      const placeholderH = Math.round(Math.min(900, (scroll.clientWidth || 800)) * pdfReaderRatio);
-      for (let p = 1; p <= doc.numPages; p++) {
-        const wrap = document.createElement('div');
-        wrap.className = 'pdf-reader-page';
-        wrap.dataset.page = String(p);
-        wrap.style.minHeight = placeholderH + 'px';
-        pagesEl.appendChild(wrap);
-        pdfReaderObserver.observe(wrap);
-      }
-      // 首屏页主动渲染：浮层刚显示时 IntersectionObserver 初次回调偶尔不触发，
-      // 直接渲染前两页兜底，其余页仍交给滚动懒加载（renderPdfReaderPage 自带防重）。
-      // rAF + setTimeout 双保险：窗口在后台时 rAF 会被节流，setTimeout 仍能驱动首屏。
-      const kick = () => {
-        if (!pdfReaderOpen || token !== pdfReaderToken || doc !== pdfReaderDoc) return;
-        renderPdfReaderPage(1);
-        if (doc.numPages > 1) renderPdfReaderPage(2);
-      };
-      requestAnimationFrame(kick);
-      setTimeout(kick, 120);
-    }
-
-    function currentPdfReaderPage() {
-      const scroll = pdfReader && pdfReader.querySelector('[data-role="pdf-reader-scroll"]');
-      if (!scroll) return null;
-      const mid = scroll.getBoundingClientRect().top + scroll.clientHeight / 2;
-      let best = null, bestDist = Infinity;
-      pdfReaderPageState.forEach((st, no) => {
-        if (!st.wrap) return;
-        const r = st.wrap.getBoundingClientRect();
-        const d = Math.abs((r.top + r.bottom) / 2 - mid);
-        if (d < bestDist) { bestDist = d; best = no; }
-      });
-      return best;
-    }
-    function clearVisiblePdfPage() {
-      const pageNo = currentPdfReaderPage();
-      if (!pageNo || !(pdfAnnot.pages[pageNo] && pdfAnnot.pages[pageNo].length)) return;
-      if (!window.confirm('清空第 ' + pageNo + ' 页的全部批注？')) return;
-      pushPdfHistory();
-      delete pdfAnnot.pages[pageNo];
-      redrawPdfPageStrokes(pageNo);
-      schedulePdfAnnotSave();
+      if (isMdNode(node)) void openCanvasReader(node);
     }
 
     function openPdfReader(node) {
-      if (!pdfReader || !isPdfNode(node)) return;
-      activateAttachment(node.id);
-      setupPdfReader();
-      if (editingNodeId !== null) commitNodeEdit();
-      if (textReaderOpen) closeTextReader();
-      if (searchOpen) closeSearch();
-      const token = ++pdfReaderToken;
-      if (pdfReaderObserver) { try { pdfReaderObserver.disconnect(); } catch (_) {} pdfReaderObserver = null; }
-      Array.from(pdfReaderPageState.keys()).forEach((pageNo) => unloadPdfReaderPage(pageNo));
-      destroyPdfLoadingTask(pdfReaderLoadingTask);
-      pdfReaderLoadingTask = null;
-      destroyPdfDocument(pdfReaderDoc);
-      pdfReaderDoc = null;
-      pdfReaderOpen = true;
-      pdfReaderNodeId = node.id;
-      pdfAnnotTool = null;
-      pdfAnnotDirty = false;
-      pdfAnnot = { version: 1, pages: {} };
-      pdfHistory = [];
-      pdfRedo = [];
-      pdfSelAnnot = null;
-      if (pdfAnnotPop) pdfAnnotPop.hidden = true;
-      const titleEl = pdfReader.querySelector('[data-role="pdf-reader-title"]');
-      if (titleEl) titleEl.textContent = node.name || 'PDF';
-      setPdfReaderStatus('');
-      refreshPdfToolButtons();
-      armPdfPages();
-      pdfReader.hidden = false;
-      armReaderBlurReveal(pdfReader, '.pdf-reader-card');
-      showOnboardingHint('pdf-tools', '数字键：<kbd>1</kbd> 只读 · <kbd>2</kbd> 钢笔 · <kbd>3</kbd> 荧光笔 · <kbd>4</kbd> 橡皮', 6200);
-      const pagesEl = pdfReader.querySelector('[data-role="pdf-reader-pages"]');
-      pagesEl.innerHTML = '<div class="pdf-reader-loading">正在载入 PDF…</div>';
-      const scroll = pdfReader.querySelector('[data-role="pdf-reader-scroll"]');
-      if (scroll) scroll.scrollTop = 0;
-      let loadingTask = null;
-      let loadCancelled = false;
-      Promise.all([
-        loadPdfjs().then((openPdf) => {
-          if (loadCancelled || !pdfReaderOpen || token !== pdfReaderToken || pdfReaderNodeId !== node.id) {
-            throw new Error('PDF load superseded');
-          }
-          loadingTask = openPdf(decorationAssetUrl(node));
-          pdfReaderLoadingTask = loadingTask;
-          return loadingTask.promise;
-        }),
-        loadPdfAnnot(node),
-      ]).then((results) => {
-        const doc = results[0];
-        if (pdfReaderLoadingTask === loadingTask) pdfReaderLoadingTask = null;
-        if (!pdfReaderOpen || token !== pdfReaderToken || pdfReaderNodeId !== node.id) {
-          destroyPdfDocument(doc);
-          return;
-        }
-        pdfAnnot = results[1] || { version: 1, pages: {} };
-        pdfReaderDoc = doc;
-        return doc.getPage(1).then((page) => {
-          if (!pdfReaderOpen || token !== pdfReaderToken || pdfReaderDoc !== doc) return;
-          const vp = page.getViewport({ scale: 1 });
-          pdfReaderRatio = vp.height / vp.width;
-          buildPdfReaderPages();
-        });
-      }).catch((err) => {
-        loadCancelled = true;
-        if (pdfReaderLoadingTask === loadingTask) {
-          pdfReaderLoadingTask = null;
-          destroyPdfLoadingTask(loadingTask);
-        }
-        if (token !== pdfReaderToken || !pdfReaderOpen || pdfReaderNodeId !== node.id) return;
-        destroyPdfDocument(pdfReaderDoc);
-        pdfReaderDoc = null;
-        if (pagesEl && pagesEl.isConnected) pagesEl.innerHTML = '<div class="pdf-reader-loading">PDF 载入失败</div>';
-        if (!isPdfRenderCancelled(err)) console.warn('[画布] PDF 阅读载入失败', err);
-      });
-    }
-    function closePdfReader() {
-      if (!pdfReaderOpen) return;
-      const closingNodeId = pdfReaderNodeId;
-      pdfReaderToken += 1;
-      flushPdfAnnotSave();
-      clearPdfAnnotSelection();
-      pdfReaderOpen = false;
-      pdfReaderNodeId = null;
-      pdfAnnotTool = null;
-      if (pdfReaderObserver) { try { pdfReaderObserver.disconnect(); } catch (_) {} pdfReaderObserver = null; }
-      Array.from(pdfReaderPageState.keys()).forEach((pageNo) => unloadPdfReaderPage(pageNo));
-      destroyPdfLoadingTask(pdfReaderLoadingTask);
-      pdfReaderLoadingTask = null;
-      destroyPdfDocument(pdfReaderDoc);
-      pdfReaderDoc = null;
-      if (pdfReader) {
-        dismissReaderOverlay(pdfReader, '.pdf-reader-card', function () {
-          if (pdfReaderOpen) return;            // 160ms 内又被打开了 → 不收尾
-          pdfReader.hidden = true;
-          const pagesEl = pdfReader.querySelector('[data-role="pdf-reader-pages"]');
-          if (pagesEl) pagesEl.innerHTML = '';
-        });
-      }
-      scheduleAttachmentDeactivate(closingNodeId);
+      if (isPdfNode(node)) void openCanvasReader(node);
     }
 
+     // ── 选中文字浮动工具栏（高光 / 文字颜色 / 字号）─────────────
     // ── 选中文字浮动工具栏（高光 / 文字颜色 / 字号）─────────────
     // 支持三种编辑面：节点文字、编辑抽屉正文与阅读浮层正文。
     let selToolbarRaf = null;
@@ -23780,11 +21244,6 @@
         const node = editGetNode();
         if (node && isBodyNode(node) && !isCodeNode(node)) return { kind: 'pro-panel-body', el: proBodyRich };
       }
-      if (textReaderEditing && textReader) {
-        if (isCodeNode(findNode(readingNodeId))) return null;
-        const ed = textReader.querySelector('[data-role="text-reader-rich-editor"]');
-        if (ed && document.activeElement === ed) return { kind: 'reader-body', el: ed };
-      }
       return null;
     }
     // 富文本选区与保存共用同一套换行偏移，代码仍按原始文本取偏移。
@@ -23866,21 +21325,7 @@
         const rect = title.getBoundingClientRect();
         return { x: rect.left + rect.width / 2, top: rect.top, bottom: rect.bottom };
       }
-      const surf = activeTextSurface();
-      if (!surf) {
-        // MD 附件正文选区：非编辑面，但允许弹工具栏给选区加高光/字色/字号（存伴生文件）。
-        const mdCtx = currentMdAnnotContext();
-        if (mdCtx) {
-          const sel = window.getSelection();
-          const range = sel.getRangeAt(0);
-          const rect = range.getBoundingClientRect();
-          if (!rect || (rect.width === 0 && rect.height === 0)) return null;
-          return { x: rect.left + rect.width / 2, top: rect.top, bottom: rect.bottom };
-        }
-        return null;
-      }
-      // 节点 / 文本框 / 正文编辑统一使用底部 textDock；旧浮条只保留给
-      // Markdown 附件批注与盒子标题调色，避免两套文字工具同时出现。
+      // 节点 / 文本框 / 正文编辑统一使用底部 textDock。
       return null;
     }
     function updateSelToolbar(opts) {
@@ -24124,7 +21569,6 @@
         if (node && isBodyNode(node)) {
           applyTextNodeBody(node, ta.value);
         }
-        if (surf.kind === 'reader-body') autoGrowEditor(ta);
         ta.focus();
         if (surf.kind === 'panel-body' && node && isBodyNode(node)) {
           enBodyDirty = false;
@@ -24183,17 +21627,6 @@
         const clearTextColor = e.target.closest('[data-tc-action="clear"]');
         const fontSize = e.target.closest('[data-fs-size]');
         const clearFontSize = e.target.closest('[data-fs-action="clear"]');
-        // MD 附件正文选区：路由到伴生批注（设/清高光、字色、字号），不走文本编辑。
-        const mdCtx = currentMdAnnotContext();
-        if (mdCtx) {
-          if (sw) applyMdAnnot(mdCtx, 'hl', sw.getAttribute('data-hl-color'));
-          else if (clr) applyMdAnnot(mdCtx, 'hl', null);
-          else if (textColor) applyMdAnnot(mdCtx, 'color', textColor.getAttribute('data-tc-color'));
-          else if (clearTextColor) applyMdAnnot(mdCtx, 'color', null);
-          else if (fontSize) applyMdAnnot(mdCtx, 'size', fontSize.getAttribute('data-fs-size'));
-          else if (clearFontSize) applyMdAnnot(mdCtx, 'size', null);
-          return;
-        }
         if (sw && applyDecorTitleToolbar('palette', sw.getAttribute('data-hl-color'))) return;
         if (clr && applyDecorTitleToolbar('palette-clear')) return;
         if (textColor && applyDecorTitleToolbar('text-color', textColor.getAttribute('data-tc-color'))) return;
@@ -24316,8 +21749,6 @@
         applyTextNodeBody(ctx.node, draft.text, next);
       } else if (ctx.surf.kind === 'pro-panel-body' && ctx.node) {
         root.dispatchEvent(new Event('input', { bubbles: true }));
-      } else if (ctx.surf.kind === 'reader-body' && ctx.node) {
-        applyTextNodeBody(ctx.node, draft.text, next);
       } else if (ctx.surf.kind === 'node') {
         onEditingInput();
       }
@@ -27134,6 +24565,7 @@
     }
 
     function onKeyDown(e) {
+      if (canvasReader?.active || openingCanvasReader) return;
       if (scenePresentationMode) return;
       if (externalOverlayOpen || isSettingsOpen?.()) return;
       if (e.target?.closest?.('.decor-category-picker .review-choice-trigger, .editor-decor-popovers')) return;
@@ -27227,100 +24659,18 @@
         return;
       }
 
-      // PDF 阅读 + 批注浮层：保留滚动/复制等浏览器行为，只接管退出与工具切换键。
-      if (pdfReaderOpen) {
-        // Ctrl+Z / Ctrl+Y（或 Ctrl+Shift+Z）撤销重做批注；正在编辑便签文字时让位给浏览器文字撤销
-        if ((e.ctrlKey || e.metaKey) && (e.key === 'z' || e.key === 'Z') && !e.shiftKey) {
-          if (isEditingPdfNote()) return;
-          e.preventDefault(); pdfUndo(); return;
-        }
-        if ((e.ctrlKey || e.metaKey) && ((e.key === 'y' || e.key === 'Y') || ((e.key === 'z' || e.key === 'Z') && e.shiftKey))) {
-          if (isEditingPdfNote()) return;
-          e.preventDefault(); pdfRedoAction(); return;
-        }
-        if (!e.ctrlKey && !e.metaKey && !e.altKey) {
-          // 编辑便签文字时，除 Esc 失焦外不抢按键
-          if (isEditingPdfNote()) {
-            if (e.key === 'Escape') { e.preventDefault(); document.activeElement.blur(); }
-            return;
-          }
-          if (e.key === 'Escape' && pdfSelAnnot) { e.preventDefault(); clearPdfAnnotSelection(); return; }
-          if (e.key === 'Escape' || e.key === 'f' || e.key === 'F') { e.preventDefault(); closePdfReader(); return; }
-          const setTool = (t) => { e.preventDefault(); setPdfAnnotTool(t); };
-          if (e.key === '1') { setTool('thl'); return; }
-          if (e.key === '2') { setTool('tul'); return; }
-          if (e.key === '3') { setTool('pen'); return; }
-          if (e.key === '4') { setTool('hl'); return; }
-          if (e.key === '5') { setTool('box'); return; }
-          if (e.key === '6') { setTool('note'); return; }
-          if (e.key === '7') { setTool('eraser'); return; }
-        }
-        return;
-      }
-
-      // MD 附件阅读态：保留正文滚动 / 选区 / 复制等浏览器行为，只接管退出按键。
-      // （选区高光仍走选区浮动工具栏，无需在这里处理；其余画布快捷键一律不触发。）
-      if (mdReaderOpen) {
-        const typing = /^(INPUT|TEXTAREA)$/.test((e.target && e.target.tagName) || '');
-        // Ctrl+Z 撤销 / Ctrl+Y（或 Ctrl+Shift+Z）重做 MD 批注（笔迹 + 文字标注统一）
-        if ((e.ctrlKey || e.metaKey) && (e.key === 'z' || e.key === 'Z') && !e.shiftKey && !typing) {
-          e.preventDefault(); mdUndo(); return;
-        }
-        if ((e.ctrlKey || e.metaKey) && ((e.key === 'y' || e.key === 'Y') || ((e.key === 'z' || e.key === 'Z') && e.shiftKey)) && !typing) {
-          e.preventDefault(); mdRedoAction(); return;
-        }
-        if (!e.ctrlKey && !e.metaKey && !e.altKey && !typing) {
-          if ((e.key === 'Delete' || e.key === 'Backspace') && mdSelBox) { e.preventDefault(); deleteSelectedMdBox(); return; }
-          if (e.key === 'Escape' && mdSelBox) { e.preventDefault(); mdSelBox = null; redrawMdStrokes(); return; }
-          if (e.key === '1' || e.key === 'p' || e.key === 'P') { e.preventDefault(); mdSetTool('pen'); return; }
-          if (e.key === '2' || e.key === 'b' || e.key === 'B') { e.preventDefault(); mdSetTool('box'); return; }
-          if (e.key === '3' || e.key === 'e' || e.key === 'E') { e.preventDefault(); mdSetTool('eraser'); return; }
-          if (e.key === 'Escape' && mdAnnotTool) { e.preventDefault(); mdAnnotTool = null; refreshMdToolButtons(); armMdAnnotSvg(); return; }  // 先退工具态
-          if (e.key === 'Escape' || e.key === 'f' || e.key === 'F') { e.preventDefault(); closeMdReader(); return; }
-        }
-        return;
-      }
-
-      // 文本节点阅读态：保留正文滚动与复制等浏览器行为，只接管退出按键。
       if (textReaderOpen) {
-        const readerEditor = textReader && textReader.querySelector('[data-role="text-reader-editor"]');
-        const readerRichEditor = textReader && textReader.querySelector('[data-role="text-reader-rich-editor"]');
-        const editingHere = textReaderEditing && ((readerEditor && document.activeElement === readerEditor)
-          || (readerRichEditor && document.activeElement === readerRichEditor));
-        const codeReader = isCodeNode(findNode(readingNodeId));
-        if (editingHere) {
+        const editor = textReader?.querySelector('[data-role="text-reader-editor"]');
+        if (e.isComposing || e.keyCode === 229) return;
+        if (textReaderEditing && document.activeElement === editor) {
           if (e.key === 'Escape') {
             e.preventDefault();
             finishTextReaderEdit();
-            const scroll = textReader.querySelector('[data-role="text-reader-scroll"]');
-            if (scroll) scroll.focus({ preventScroll: true });
-          }
-          // 含 F 在内的正文输入、Ctrl+S 等都交给输入框/编辑器壳处理。
-          return;
-        }
-        if (textReaderEditing) finishTextReaderEdit();
-        if (codeReader) {
-          if ((e.key === 'Escape' || e.key === 'f' || e.key === 'F')
-              && !e.ctrlKey && !e.metaKey && !e.altKey) {
-            e.preventDefault();
-            closeTextReader();
+            textReader.querySelector('[data-role="text-reader-scroll"]')?.focus({ preventScroll: true });
           }
           return;
         }
-        if ((e.ctrlKey || e.metaKey) && (e.key === 'z' || e.key === 'Z') && !e.shiftKey) {
-          e.preventDefault(); nodeAnnotUndo(); return;
-        }
-        if ((e.ctrlKey || e.metaKey) && ((e.key === 'y' || e.key === 'Y') || ((e.key === 'z' || e.key === 'Z') && e.shiftKey))) {
-          e.preventDefault(); nodeAnnotRedoAction(); return;
-        }
-        if (!e.ctrlKey && !e.metaKey && !e.altKey) {
-          if (e.key === '1' || e.key === 'p' || e.key === 'P') { e.preventDefault(); setNodeAnnotTool('pen'); return; }
-          if (e.key === '2' || e.key === 'b' || e.key === 'B') { e.preventDefault(); setNodeAnnotTool('box'); return; }
-          if (e.key === '3' || e.key === 'e' || e.key === 'E') { e.preventDefault(); setNodeAnnotTool('eraser'); return; }
-          if (e.key === 'Escape' && nodeAnnotTool) { e.preventDefault(); nodeAnnotTool = null; refreshNodeAnnotTools(); return; }
-        }
-        if ((e.key === 'Escape' || e.key === 'f' || e.key === 'F')
-            && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === 'Escape' || e.key.toLowerCase() === 'f')) {
           e.preventDefault();
           closeTextReader();
         }
@@ -27721,7 +25071,7 @@
         return;
       }
 
-      // 单选 MD 附件后按 F → 打开放大阅读浮层（只读 + 复用选区高光）
+      // 单选 Markdown 附件后按 F → 编辑与批注。
       if (selNode && isMdNode(selNode) && (e.key === 'f' || e.key === 'F') && !anyMod) {
         e.preventDefault();
         openMdReader(selNode);
@@ -27979,7 +25329,10 @@
       if (!mdExternalPending.size) return;
       const ids = Array.from(mdExternalPending);
       mdExternalPending.clear();
-      ids.forEach(forceReloadMdNode);
+      const assets = new Set(ids.map(id => findNode(id)?.assetPath).filter(Boolean));
+      data.nodes.forEach(node => {
+        if (isMdNode(node) && assets.has(node.assetPath) && attachmentRuntime.get(node.id)?.active) reloadAttachment(node.id);
+      });
     });
     surface.addEventListener('beforeinput', onBeforeInput, true);
     surface.addEventListener('input', onEditingInput);
@@ -28148,67 +25501,13 @@
       const readerContent = textReader.querySelector('[data-role="text-reader-content"]');
       const readerEmpty = textReader.querySelector('[data-role="text-reader-empty"]');
       const readerEditor = textReader.querySelector('[data-role="text-reader-editor"]');
-      const readerRichEditor = textReader.querySelector('[data-role="text-reader-rich-editor"]');
-      const nodePenBtn = textReader.querySelector('[data-role="node-annot-pen"]');
-      const nodeBoxBtn = textReader.querySelector('[data-role="node-annot-box"]');
-      const nodeEraserBtn = textReader.querySelector('[data-role="node-annot-eraser"]');
-      if (closeReaderBtn) closeReaderBtn.addEventListener('click', closeTextReader);
-      if (nodePenBtn) nodePenBtn.addEventListener('click', () => setNodeAnnotTool('pen'));
-      if (nodeBoxBtn) nodeBoxBtn.addEventListener('click', () => setNodeAnnotTool('box'));
-      if (nodeEraserBtn) nodeEraserBtn.addEventListener('click', () => setNodeAnnotTool('eraser'));
-      textReader.querySelectorAll('[data-node-annot-color]').forEach((b) => {
-        b.addEventListener('click', () => {
-          nodeAnnotColor = b.dataset.nodeAnnotColor || nodeAnnotColor;
-          if (!nodeAnnotTool || nodeAnnotTool === 'eraser') nodeAnnotTool = 'pen';
-          refreshNodeAnnotTools();
-        });
+      closeReaderBtn?.addEventListener('click', closeTextReader);
+      textReader.addEventListener('mousedown', event => {
+        if (textReaderEditing && event.target !== readerEditor) finishTextReaderEdit();
+        if (event.target === textReader) closeTextReader();
       });
-      global.addEventListener('resize', () => { if (textReaderOpen) { syncNodeAnnotSvg(); syncIndexPaneMdAnnot(); } });
-      textReader.addEventListener('mousedown', function (e) {
-        const insideEditor = (readerEditor && (e.target === readerEditor || readerEditor.contains(e.target)))
-          || (readerRichEditor && (e.target === readerRichEditor || readerRichEditor.contains(e.target)));
-        const insideReadingText = (readerContent && readerContent.contains(e.target))
-          || (readerEmpty && readerEmpty.contains(e.target));
-        if (textReaderEditing && !insideEditor) finishTextReaderEdit();
-        if (e.target === textReader) closeTextReader();
-        if (insideReadingText && !textReaderEditing) {
-          // click 事件开始正文编辑；mousedown 这里只负责先结束旧焦点。
-        }
-      });
-      if (readerContent) readerContent.addEventListener('click', function (e) {
-        if (nodeAnnotTool || (e.target.closest && e.target.closest('.node-annot-svg'))) return;
-        // 索引右栏只读：正文里的 wiki / 外链仍可点；空白点击对索引节点不进编辑（beginTextReaderEdit 自会拦）
-        const wiki = e.target.closest ? e.target.closest('.node-wikilink') : null;
-        if (wiki && readerContent.contains(wiki)) {
-          e.preventDefault();
-          jumpToWikiTarget(wiki.dataset.wikilink);
-          return;
-        }
-        const link = e.target.closest ? e.target.closest('.node-link') : null;
-        if (link && readerContent.contains(link)) {
-          e.preventDefault();
-          openExternalLink(link.dataset.href, link.dataset.kind);
-          return;
-        }
-        beginTextReaderEdit(e);
-      });
-      // 索引右栏 MD 附件宿主：双链 / 外链点击跳转（与 readerContent 同理，但 MD 渲染在独立宿主里）
-      const indexPaneMdHost = textReader.querySelector('[data-role="index-pane-md-host"]');
-      if (indexPaneMdHost) indexPaneMdHost.addEventListener('click', function (e) {
-        if (nodeAnnotTool) return;
-        const wiki = e.target.closest ? e.target.closest('.node-wikilink') : null;
-        if (wiki && indexPaneMdHost.contains(wiki)) {
-          e.preventDefault();
-          jumpToWikiTarget(wiki.dataset.wikilink);
-          return;
-        }
-        const link = e.target.closest ? e.target.closest('.node-link') : null;
-        if (link && indexPaneMdHost.contains(link)) {
-          e.preventDefault();
-          openExternalLink(link.dataset.href, link.dataset.kind);
-          return;
-        }
-      });
+      readerContent?.addEventListener('click', beginTextReaderEdit);
+
       // 索引左栏目录：单击 → 右栏阅读该项；双击 → 跳到画布节点；悬停 → 高亮画布上整条路径
       const indexNav = textReader && textReader.querySelector('[data-role="index-reader-nav"]');
       if (indexNav) {
@@ -28265,60 +25564,15 @@
         el.addEventListener('input', function () { applyReaderOpacity(el.value); });
       });
       applyReaderOpacity(readReaderOpacity());   // 首屏按存储值同步变量 + 两个滑条显示
-      if (readerEmpty) readerEmpty.addEventListener('click', beginTextReaderEdit);
-      if (readerEditor) {
-        readerEditor.addEventListener('keydown', function (e) {
-          const node = findNode(readingNodeId);
-          if (!node) return;
-          // Ctrl/Cmd+Shift+K：在 Markdown 正文（预览/卡片/便签等）光标处插入代码块；代码节点本身是代码，跳过
-          if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.code === 'KeyK' || e.key === 'k' || e.key === 'K')) {
-            if (isBodyNode(node) && !isCodeNode(node)) {
-              e.preventDefault();
-              insertReaderCodeBlock(readerEditor);
-            }
-            return;
-          }
-          if (!isCodeNode(node) || e.key !== 'Tab') return;
-          e.preventDefault();
-          indentCodeTextarea(readerEditor, e.shiftKey);
-        });
-        readerEditor.addEventListener('select', scheduleSelToolbar);
-        readerEditor.addEventListener('keyup', scheduleSelToolbar);
-        readerEditor.addEventListener('blur', scheduleSelToolbar);
-        readerEditor.addEventListener('input', function () {
-          const node = findNode(readingNodeId);
-          if (node && isBodyNode(node) && textReaderEditing) {
-            // 只更新源码 + 标记未保存；不在每次按键都重渲染/重排画布上的卡片
-            // （那会让半透明浮层背后的卡片不停动 + 反复触发 MathJax，造成"打字时屏幕乱动"）。
-            // 卡片正文会在退出编辑（finishTextReaderEdit）时一次性同步。
-            if (readerEditor.value) node.body = readerEditor.value; else delete node.body;
-            notify();
-            autoGrowEditor(readerEditor);     // 随输入增高，保持单一容器滚动条（已保护外层滚动位置）
-          }
-        });
-      }
-      if (readerRichEditor) {
-        prepareRichEditable(readerRichEditor);
-        readerRichEditor.addEventListener('keyup', scheduleTextDock);
-        readerRichEditor.addEventListener('blur', scheduleTextDock);
-        readerRichEditor.addEventListener('keydown', function (e) {
-          if (!((e.ctrlKey || e.metaKey) && e.shiftKey && (e.code === 'KeyK' || e.key === 'k' || e.key === 'K'))) return;
-          const node = findNode(readingNodeId);
-          if (!node || !isBodyNode(node) || isCodeNode(node) || !textReaderEditing) return;
-          e.preventDefault();
-          insertReaderRichCodeBlock(readerRichEditor);
-        });
-        readerRichEditor.addEventListener('input', function () {
-          const node = findNode(readingNodeId);
-          if (!node || !isBodyNode(node) || isCodeNode(node) || !textReaderEditing) return;
-          const draft = canonicalRichDraft(readRichEditable(readerRichEditor));
-          if (draft.text) node.body = draft.text;
-          else delete node.body;
-          storeRichMarks(node, 'body', draft.marks);
-          notify();
-        });
-      }
+      readerEmpty?.addEventListener('click', beginTextReaderEdit);
+      readerEditor?.addEventListener('keydown', event => {
+        if (event.key !== 'Tab' || event.isComposing) return;
+        event.preventDefault();
+        indentCodeTextarea(readerEditor, event.shiftKey);
+      });
+      readerEditor?.addEventListener('input', () => autoGrowEditor(readerEditor));
     }
+
     if (rulerMenu) {
       rulerMenu.addEventListener('click', function (e) {
         const preset = e.target.closest('[data-ruler-angle-preset]');
@@ -28619,6 +25873,9 @@
       const taskbookChanged = checkpointTaskbookRuntime();
       if (timerChanged || taskbookChanged) notify();
     };
+    global.CanvasModule.flushReader = () => canvasReader?.flush() ?? Promise.resolve(true);
+    global.CanvasModule.hasReaderDraft = () => !!canvasReader?.dirty();
+    global.CanvasModule.hasOpenReader = () => !!canvasReader?.active;
     global.CanvasModule.createNodeMatrix = createNodeMatrix;
     // 是否有正在进行的就地编辑（与 commitPendingEdits 会 commit 的集合一一对应）。
     // 自动保存据此礼让：commit 会退出编辑态、关掉 contentEditable，在用户打字途中触发会吞掉后续输入。

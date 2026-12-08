@@ -2,7 +2,8 @@
 (function () {
   'use strict';
   const ownUrl = document.currentScript?.src || new URL('note-mermaid.js', document.baseURI).href;
-  const enabled = () => !window.RelatumFeatureRuntime || window.RelatumFeatureRuntime.enabled('notes.mermaid');
+  const enabled = () => document.body.classList.contains('editor-page')
+    || !window.RelatumFeatureRuntime || window.RelatumFeatureRuntime.enabled('notes.mermaid');
   const english = () => window.RelatumI18n?.language === 'en' || document.documentElement.lang === 'en';
   const text = (zh, en) => english() ? en : zh;
   const abort = () => new DOMException('Diagram task cancelled', 'AbortError');

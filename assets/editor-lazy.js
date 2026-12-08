@@ -46,6 +46,22 @@
   }
 
   window.RelatumEditorLazy = {
+    async loadCanvasMarkdownReader() {
+      await Promise.all([
+        loadScriptsInOrder(['vendor/codemirror/relatum-codemirror.min.js', 'note-table-editor.js',
+          'note-media-frame.js', 'note-media.js', 'note-shortcuts.js', 'note-cards.js',
+          'note-live-editor.js', 'note-outline.js']),
+        loadStyle('note-cards.css'), loadStyle('note-media.css'),
+      ]);
+    },
+    async loadCanvasReader() {
+      await loadStyle('canvas-reader.css');
+      return import('./canvas-reader.js');
+    },
+    async loadCanvasPdfReader() {
+      await Promise.all([loadStyle('note-pdf-reader.css'), this.loadSettingsChoices()]);
+      return import('./note-pdf-reader.js');
+    },
     loadSettingsChoices() {
       return Promise.all([loadStyle('review-controls.css'), loadScript('review-controls.js')])
         .then(() => window.RelatumReviewControls);

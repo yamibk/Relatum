@@ -95,6 +95,7 @@
   let htmlEmbedsEnabled;
   let pdfEmbedsEnabled;
   let sectionEmbedsEnabled;
+  let canvasEmbedsDisabled;
   const headingSectionIndexEffect = StateEffect.define();
   const headingSectionFoldEffect = StateEffect.define();
   const headingSectionEnabledEffect = StateEffect.define();
@@ -367,7 +368,8 @@
   }
 
   const canvasEnabled = () => !window.RelatumFeatureRuntime || window.RelatumFeatureRuntime.enabled('notes.canvas');
-  const mermaidEnabled = () => !window.RelatumFeatureRuntime || window.RelatumFeatureRuntime.enabled('notes.mermaid');
+  const mermaidEnabled = () => document.body?.classList?.contains('editor-page')
+    || !window.RelatumFeatureRuntime || window.RelatumFeatureRuntime.enabled('notes.mermaid');
   const quizEnabled = () => !window.RelatumFeatureRuntime || window.RelatumFeatureRuntime.enabled('notes.quiz');
   let quizLoader = null, quizSession = null;
   const quizBindings = new Set();
@@ -1434,6 +1436,7 @@
     const htmlEnabled = htmlEmbedsEnabled && state.field(htmlEmbedsEnabled, false);
     const pdfEnabled = pdfEmbedsEnabled && state.field(pdfEmbedsEnabled, false);
     const sectionsEnabled = sectionEmbedsEnabled && state.field(sectionEmbedsEnabled, false);
+    const canvasEmbeds = !(canvasEmbedsDisabled && state.field(canvasEmbedsDisabled, false)) && canvasEnabled();
     let referencePositions;
     const standaloneSections = [];
     let reusableMedia;
@@ -1532,7 +1535,7 @@
           if (sectionsEnabled && line.text.includes('![[') && window.MarkdownMini.parseNoteSectionEmbed(line.text)) return false;
           if (node.to <= line.to && !window.MarkdownMini.quoteLine(doc.sliceString(line.from, node.from)).text.trim() && !doc.sliceString(node.to, line.to).trim()) {
             const image = parseStandaloneImage(line.text);
-            if (image && image.target && previewableImage(image.target) && line.length <= MAX_RICH_LINE && (!canvasImage(image) || canvasEnabled())) {
+            if (image && image.target && previewableImage(image.target) && line.length <= MAX_RICH_LINE && (!canvasImage(image) || canvasEmbeds)) {
               push({
                 from: line.from, to: line.to, kind: canvasImage(image) ? 'canvas' : 'image', source: line.text,
                 target: image.target, alt: image.alt, width: image.width, height: image.height, wikiAttachment: image.syntax === 'wiki',
@@ -1612,7 +1615,7 @@
       }
       const standaloneImage = parseStandaloneImage(line.text);
       if (standaloneImage && standaloneImage.target && previewableImage(standaloneImage.target) && line.to >= start && line.from <= end) {
-        if (canvasImage(standaloneImage) && !canvasEnabled()) { number += 1; continue; }
+        if (canvasImage(standaloneImage) && !canvasEmbeds) { number += 1; continue; }
         push({
           from: line.from, to: line.to, kind: canvasImage(standaloneImage) ? 'canvas' : 'image', source: line.text,
           target: standaloneImage.target, alt: standaloneImage.alt,
@@ -8176,6 +8179,7 @@
 
     function makeState(value, selection) {
       const extensions = [
+        options.extensions || [],
         highlightSpecialChars(), history(), drawSelection(), dropCursor(), EditorState.allowMultipleSelections.of(true),
         createHighlightExtension({ ...highlightLifecycle, pending: inputPending, active: () => highlightActive && !destroyed && !imageTextController.active }),
         linkCompletionExtension(inputPending),
@@ -8189,6 +8193,7 @@
         ...(options.htmlEmbed ? [htmlEmbedsEnabled ||= StateField.define({ create: () => true, update: value => value })] : []),
         ...(options.pdfEmbed ? [pdfEmbedsEnabled ||= StateField.define({ create: () => true, update: value => value })] : []),
         ...(options.sectionEmbed ? [sectionEmbedsEnabled ||= StateField.define({ create: () => true, update: value => value })] : []),
+        ...(options.canvasEmbeds === false ? [canvasEmbedsDisabled ||= StateField.define({ create: () => true, update: value => value })] : []),
         extensionCompartment.of(extensionHost ? extensionHost.configuration() : []),
         codeHighlighting,
         livePreviewCompartment.of(livePreviewExtensions()),

@@ -6,6 +6,7 @@ const path = require('path');
 
 const root = path.resolve(__dirname, '..');
 const canvas = fs.readFileSync(path.join(root, 'assets', 'canvas.js'), 'utf8');
+const reader = fs.readFileSync(path.join(root, 'assets', 'canvas-reader.js'), 'utf8');
 
 assert(
   /new IntersectionObserver\([\s\S]*?\{\s*root:\s*viewport,\s*rootMargin:\s*'150% 125%'\s*\}/.test(canvas),
@@ -33,8 +34,9 @@ assert(
   'Markdown requests may share only their in-flight promise',
 );
 assert(
-  /function deactivateAttachment\(id\)[\s\S]*?flushMdAnnotSave\(id\)[\s\S]*?releaseAttachmentBody/.test(canvas),
-  'Markdown annotations must flush before the heavy body is released',
+  /function deactivateAttachment\(id\)[\s\S]*?releaseAttachmentBody/.test(canvas)
+    && /function close\(\)[\s\S]*?if \(!await flush\(\)\) return false;[\s\S]*?session\.editor\?\.destroy\(\)/.test(reader),
+  'read-only previews can release independently of the reader, which settles edits before destruction',
 );
 assert(
   /const imageRuntime = new Map\(\)/.test(canvas)

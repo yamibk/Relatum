@@ -1,4 +1,7 @@
-const endpoint = '/api/note-pdf/annotations';
+export const notePdfBackend = {
+  base: '/api/note-pdf',
+  location: ({ path, id, source }) => ({ note: path, id, ...(source === 'database' && { source }) }),
+};
 const maximumUndo = 60;
 const expandedNotesKey = 'canvas:notePdfOpenSticky:v1';
 
@@ -32,9 +35,10 @@ export function matchesPdfAttachment(attachment, { path, id, source } = {}) {
   return attachment.path === path || attachment.path.startsWith(path + '/');
 }
 
-function createSession({ path, id, source = 'embed' }, assetRevision, onDirty, sticky) {
-  const location = { note: path, id, ...(source === 'database' && { source }) };
-  const stickyKey = source === 'database' ? JSON.stringify([source, path, id]) : id;
+function createSession({ path, id, source = 'embed' }, assetRevision, onDirty, sticky, backend) {
+  const endpoint = backend.base + '/annotations';
+  const location = backend.location({ path, id, source });
+  const stickyKey = source === 'embed' ? id : JSON.stringify([source, path, id]);
   const records = new Map(), pages = new Map(), pending = new Map(), subscribers = new Set();
   const undo = [], redo = [];
   let pdfHash, revision, loading, saving, timer, firstEdit = 0, loaded = false, error = '';
@@ -226,7 +230,7 @@ function createSession({ path, id, source = 'embed' }, assetRevision, onDirty, s
   };
 }
 
-export function createAnnotationStore(onDirty) {
+export function createAnnotationStore(onDirty, backend = notePdfBackend) {
   const sessions = new Map();
   const sticky = stickyPreferences();
   const dirty = () => Array.from(sessions.values()).some(session => session.dirty);
@@ -241,7 +245,7 @@ export function createAnnotationStore(onDirty) {
       let session = sessions.get(key);
       if (session && session.assetRevision !== version && session.dirty) session.replaced(version);
       else if (!session || session.assetRevision !== version) {
-        session = createSession(attachment, version, notify, sticky);
+        session = createSession(attachment, version, notify, sticky, backend);
       }
       sessions.delete(key);
       sessions.set(key, session);

@@ -31,6 +31,7 @@ async function verifySettings(page, editorUrl, native) {
       'canvas:normalSubmode': 'clean',
       'canvas:panSpeed': '14',
       'canvas:zoomSpeed': '2.1',
+      'canvas:readerFontScale:v1': '125',
       'canvas:coordinatesVisible:v1': '1',
       'canvas:axisOpacity:v1': '0.35',
       'canvas:coordinateLabelsVisible:v1': '1',
@@ -65,7 +66,7 @@ async function verifySettings(page, editorUrl, native) {
   assert.equal(await trigger.getAttribute('aria-controls'), 'editor-settings-dialog');
   assert.equal(await trigger.getAttribute('aria-expanded'), 'true');
   await waitForTitle('常规');
-  assert.deepEqual(await dialog.locator('nav button').allTextContents(), ['常规', '画布操作', '节点与提示', '视图', '杂项']);
+  assert.deepEqual(await dialog.locator('nav button').allTextContents(), ['常规', '画布操作', '节点与提示', '编辑', '视图', '杂项']);
   assert.equal(await control('enable-autosave').isChecked(), false);
 
   const names = ['拖动文本框时辅助对齐', '左键框选空白时创建盒子', '左键框选一组节点创建分组', '左键框选一组节点生成索引目录'];
@@ -142,6 +143,18 @@ async function verifySettings(page, editorUrl, native) {
     assert.equal(await preference(key), null);
   }
   assert.equal(await preference('canvas:autosaveEnabled'), '0', 'resetting View does not touch General');
+  await category('edit').click();
+  await waitForTitle('Editing');
+  assert.equal(await control('reader-font-scale').inputValue(), '125', 'the reader text size survives reload');
+  await control('reader-font-scale').press('End');
+  assert.equal(await control('reader-font-scale-val').textContent(), '150%');
+  assert.equal(await preference('canvas:readerFontScale:v1'), '150');
+  assert.equal(await page.locator('html').evaluate(el => el.style.getPropertyValue('--canvas-reader-font-scale')), '1.5');
+  await action('reset-category').click();
+  await action('accept-reset').click();
+  await dialog.getByText('Defaults restored', { exact: true }).waitFor();
+  assert.equal(await control('reader-font-scale').inputValue(), '110');
+  assert.equal(await preference('canvas:readerFontScale:v1'), null);
   await action('reset-all').click();
   await page.keyboard.press('Escape');
   assert.equal(await action('reset-all').evaluate(el => el === document.activeElement), true);
