@@ -7,6 +7,7 @@ const path = require('path');
 const root = path.resolve(__dirname, '..');
 const canvas = fs.readFileSync(path.join(root, 'assets', 'canvas.js'), 'utf8');
 const reader = fs.readFileSync(path.join(root, 'assets', 'canvas-reader.js'), 'utf8');
+const pdf = fs.readFileSync(path.join(root, 'assets', 'canvas-pdf-preview.js'), 'utf8');
 
 assert(
   /new IntersectionObserver\([\s\S]*?\{\s*root:\s*viewport,\s*rootMargin:\s*'150% 125%'\s*\}/.test(canvas),
@@ -14,27 +15,27 @@ assert(
 );
 assert(
   /const ATTACH_DEACTIVATE_MS\s*=\s*8000/.test(canvas)
-    && /setTimeout\(function \(\) \{[\s\S]*?deactivateAttachment\(id\)[\s\S]*?\}, ATTACH_DEACTIVATE_MS\)/.test(canvas),
+    && /if \(!runtime.near\) deactivateViewportAsset\(runtime\);\s*\}, ATTACH_DEACTIVATE_MS\)/.test(canvas),
   'far attachments must use the delayed eight-second release path',
 );
 assert(
   /const ATTACH_ACTIVATE_DELAY_MS\s*=\s*120/.test(canvas)
-    && /function scheduleAttachmentActivate\(id\)/.test(canvas),
+    && /if \(runtime.near\) activateViewportAsset\(runtime\);\s*\}, ATTACH_ACTIVATE_DELAY_MS\)/.test(canvas),
   'viewport activation must ignore attachments crossed only briefly during a long camera glide',
 );
 assert(
-  /runtime\.generation\s*\+=\s*1/.test(canvas)
+  /runtime\.generation\+\+/.test(canvas)
     && /runtime\.src === src[\s\S]*?runtime\.generation === generation/.test(canvas),
   'attachment async commits must be guarded by URL and generation',
 );
 assert(
   /const markdownInflight = new Map\(\)/.test(canvas)
     && /markdownInflight\.set\(src, pending\)/.test(canvas)
-    && /markdownInflight\.delete\(src\)/.test(canvas),
-  'Markdown requests may share only their in-flight promise',
+    && /--pending\.subscribers === 0[\s\S]*?pending\.controller\.abort\(\)/.test(canvas),
+  'Markdown shares an in-flight request until its last mounted consumer leaves',
 );
 assert(
-  /function deactivateAttachment\(id\)[\s\S]*?releaseAttachmentBody/.test(canvas)
+  /function deactivateViewportAsset\(runtime\)[\s\S]*?runtime\.pdf\.dispose\(\)/.test(canvas)
     && /function close\(\)[\s\S]*?if \(!await flush\(\)\) return false;[\s\S]*?session\.editor\?\.destroy\(\)/.test(reader),
   'read-only previews can release independently of the reader, which settles edits before destruction',
 );
@@ -45,10 +46,9 @@ assert(
   'canvas images must use their own viewport-managed runtime',
 );
 assert(
-  /const imageObserver = [\s\S]*?root:\s*viewport,\s*rootMargin:\s*'150% 125%'/.test(canvas)
-    && /function scheduleCanvasImageActivate\(id\)/.test(canvas)
-    && /function scheduleCanvasImageDeactivate\(id\)/.test(canvas),
-  'canvas images must use delayed activation and release at the outer viewport boundary',
+  /imageRuntime\.set\(node\.id, runtime\);\s*observeViewportAsset\(runtime\)/.test(canvas)
+    && /attachmentRuntime\.set\(node\.id, runtime\);\s*observeViewportAsset\(runtime\)/.test(canvas),
+  'image and document shells share the outer viewport policy',
 );
 assert(
   /function detachCanvasImage\(runtime\)[\s\S]*?removeAttribute\('src'\)[\s\S]*?img\.remove\(\)/.test(canvas)
@@ -56,9 +56,15 @@ assert(
   'far images must release their decoded element and ignore stale async load callbacks',
 );
 assert(
-  /function syncSelectedAttachmentLifecycle\(\)[\s\S]*?imageRuntime\.forEach[\s\S]*?activateCanvasImage/.test(canvas)
-    && /if \(isImageNode\(n\)\) activateCanvasImage\(id\)/.test(canvas),
-  'selected or explicitly located images must activate immediately',
+  /function centerOnNode\(id\)[\s\S]*?activateViewportAssetById\(id\)/.test(canvas)
+    && !/syncSelectedAttachmentLifecycle|isAttachmentForced|isCanvasImageForced/.test(canvas),
+  'explicit location may activate an asset, independently of selection',
+);
+assert(
+  /for \(let number = from; number <= to; number\+\+\)/.test(pdf)
+    && /pdfAnchorScrollTop\(offsets, heights, previous, PAGE_GAP\)/.test(pdf)
+    && /assetRevision[\s\S]*?disableStream: true, disableAutoFetch: true/.test(pdf),
+  'PDF cards project only the page window with anchored, revision-checked reads',
 );
 assert(
   /materializeExportImages\(clone\)/.test(canvas)

@@ -1,4 +1,4 @@
-import { loadPdfLibrary, openPdfDocument } from './pdf-runtime.js';
+import { loadPdfLibrary, openPdfDocument, pdfPageAt, pdfScrollAnchor, pdfAnchorScrollTop } from './pdf-runtime.js';
 import { startEmbedResize } from './note-embed-resize.js';
 import { createAnnotationStore, matchesPdfAttachment, notePdfBackend } from './note-pdf-annotation-state.js';
 import { createAnnotationTools, mountAnnotationPage, mountTextSelection } from './note-pdf-annotation-layer.js';
@@ -93,21 +93,13 @@ function createReader(stage, { copy, button, initial, current, onPage, onError, 
   }
 
   function pageAt(y) {
-    let low = 1, high = offsets.length - 2;
-    while (low < high) {
-      const mid = Math.ceil((low + high) / 2);
-      if (offsets[mid] <= y) low = mid;
-      else high = mid - 1;
-    }
-    return low;
+    return pdfPageAt(offsets, y);
   }
 
   function position() {
     if (target) return { ...target, scale };
     if (!stage.clientHeight || !stage.clientWidth) return { ...lastPosition, scale };
-    const page = offsets.length ? pageAt(stage.scrollTop + PAGE_GAP + 1) : 1;
-    const fraction = clamp((stage.scrollTop + PAGE_GAP - (offsets[page] || PAGE_GAP)) / (heights[page] || 1), 0, 1);
-    return { page, fraction, scale };
+    return { ...pdfScrollAnchor(offsets, heights, stage.scrollTop, PAGE_GAP), scale };
   }
 
   function layout() {
@@ -131,8 +123,7 @@ function createReader(stage, { copy, button, initial, current, onPage, onError, 
   }
 
   function moveTo(anchor) {
-    const page = clamp(Math.round(Number(anchor.page) || 1), 1, pdf.numPages);
-    stage.scrollTop = offsets[page] - PAGE_GAP + heights[page] * (anchor.fraction || 0);
+    stage.scrollTop = pdfAnchorScrollTop(offsets, heights, anchor, PAGE_GAP);
   }
 
   function paint() {

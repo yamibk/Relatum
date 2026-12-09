@@ -151,7 +151,7 @@ async function run(browser, config, source, count, label) {
       for (const work of Object.values(bodies)) {
         for (const key of ['bindings', 'edges', 'groups', 'folds']) assert.equal(work[key], 0, key);
         assert.equal(work.minimap, sampleCount);
-        assert.equal(work.dots, sampleCount, 'fixed geometry updates only the edited node');
+        assert.equal(work.dots, 0, 'fixed geometry queues one bitmap refresh without writing individual dots');
       }
       for (const key of ['opacity', 'border', 'background']) {
         assert.equal(visual[key].minimap, 0, key);

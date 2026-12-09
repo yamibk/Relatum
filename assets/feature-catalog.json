@@ -585,6 +585,7 @@
     "note-pdf-scrollbar.js": ["canvas.editor", "notes"],
     "note-embed-resize.js": ["canvas.editor", "notes"],
     "pdf-runtime.js": ["canvas.editor", "notes"],
+    "canvas-pdf-preview.js": ["canvas.editor"],
     "review-controls.js": [
       "canvas.editor",
       "canvas.review",

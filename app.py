@@ -440,8 +440,78 @@ def _atomic_temp_path(target: Path) -> Path:
     return target.with_name(f".relatum-{digest}-{os.getpid()}-{threading.get_ident()}.tmp")
 
 
-def _atomic_write_json(target: Path, data: dict, *, streaming: bool = False) -> None:
-    """原子写 JSON；大型内容流式编码，小文件保留一次编码的低延迟路径。"""
+_CANVAS_POINT_BATCH_SIZE = 2048
+_CANVAS_BATCH_POINT_KEYS = frozenset(("x", "y", "p", "tilt"))
+
+
+def _write_compact_canvas_json(stream, data: dict) -> None:
+    """流式写入画布 JSON，仅对常见的手写点使用有界批量编码。"""
+    encoder = json.JSONEncoder(ensure_ascii=False, separators=(",", ":"))
+
+    def write_value(value):
+        stream.writelines(encoder.iterencode(value))
+
+    def write_object(value, special_key, write_special):
+        if not isinstance(value, dict):
+            write_value(value)
+            return
+        stream.write("{")
+        for index, (key, item) in enumerate(value.items()):
+            if index:
+                stream.write(",")
+            stream.write(encoder.encode(key))
+            stream.write(":")
+            if key == special_key:
+                write_special(item)
+            else:
+                write_value(item)
+        stream.write("}")
+
+    def write_points(points):
+        if not isinstance(points, list):
+            write_value(points)
+            return
+        stream.write("[")
+        for start in range(0, len(points), _CANVAS_POINT_BATCH_SIZE):
+            if start:
+                stream.write(",")
+            batch = points[start:start + _CANVAS_POINT_BATCH_SIZE]
+            if all(
+                isinstance(point, dict)
+                and point.keys() <= _CANVAS_BATCH_POINT_KEYS
+                and all(type(value) in (int, float) for value in point.values())
+                for point in batch
+            ):
+                stream.write(encoder.encode(batch)[1:-1])
+            else:
+                for index, point in enumerate(batch):
+                    if index:
+                        stream.write(",")
+                    write_value(point)
+        stream.write("]")
+
+    def write_strokes(strokes):
+        if not isinstance(strokes, list):
+            write_value(strokes)
+            return
+        stream.write("[")
+        for index, stroke in enumerate(strokes):
+            if index:
+                stream.write(",")
+            write_object(stroke, "points", write_points)
+        stream.write("]")
+
+    def write_ink(ink):
+        write_object(ink, "strokes", write_strokes)
+
+    write_object(data, "ink", write_ink)
+
+
+def _atomic_write_json(
+    target: Path, data: dict, *, streaming: bool = False, compact_canvas: bool = False,
+) -> None:
+    """原子写 JSON；大型画布保存可选有界的紧凑流式编码。"""
+    streaming = streaming or compact_canvas
     if not streaming:
         try:
             streaming = target.stat().st_size > LARGE_JSON_BODY_BYTES
@@ -456,9 +526,12 @@ def _atomic_write_json(target: Path, data: dict, *, streaming: bool = False) -> 
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = _atomic_temp_path(target)
     try:
-        with tmp.open("w", encoding="utf-8") as fh:
-            encoder = json.JSONEncoder(ensure_ascii=False, indent=2)
-            fh.writelines(encoder.iterencode(data))
+        with tmp.open("w", encoding="utf-8", newline="") as fh:
+            if compact_canvas:
+                _write_compact_canvas_json(fh, data)
+            else:
+                encoder = json.JSONEncoder(ensure_ascii=False, indent=2)
+                fh.writelines(encoder.iterencode(data))
         os.replace(tmp, target)
     finally:
         try:
@@ -12932,7 +13005,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             _atomic_write_json(
                 target,
                 payload,
-                streaming=bool(getattr(self, "_large_request_body", False)),
+                compact_canvas=bool(getattr(self, "_large_request_body", False)),
             )
         except OSError as err:
             return self._send_json(500, {"error": f"写入失败：{err}"})

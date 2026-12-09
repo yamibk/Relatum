@@ -925,13 +925,20 @@
     const searchPrev = opts.searchPrev || null;
     const searchNext = opts.searchNext || null;
     const searchClose = opts.searchClose || null;
-    // 小地图（阶段 4）：容器 + 节点层 + 取景框
+    // 小地图的位图与 DOM 取景框分别更新。
     const minimap = opts.minimap || null;
     const minimapNodes = opts.minimapNodes || null;
     const minimapViewbox = opts.minimapViewbox || null;
+    const minimapBitmap = minimapNodes && document.createElement('canvas');
+    const minimapCtx = minimapBitmap?.getContext('2d');
+    if (minimapCtx) minimapNodes.appendChild(minimapBitmap);
     let minimapSize = { w: 180, h: 120 };
     let minimapNodeMapping = null;
     let minimapRebaseTimer = null;
+    let minimapPaintRaf = null;
+    let minimapDragBitmap = null;
+    let minimapDragCoords = null;
+    let minimapBitmapDpr = 0;
     let filePath = opts.filePath || '';
     const initialViewport = opts.initialViewport || null;
     const embeddedEditor = !!opts.embed;
@@ -1389,12 +1396,14 @@
             const box = entry.borderBoxSize && entry.borderBoxSize[0];
             const size = box ? { w: box.inlineSize, h: box.blockSize }
               : { w: entry.target.offsetWidth, h: entry.target.offsetHeight };
+            if (!(size.w > 0 && size.h > 0)) continue;
             const old = nodeSizeCache.get(id);
             if (old && Math.abs(old.w - size.w) < 0.5 && Math.abs(old.h - size.h) < 0.5) continue;
             nodeSizeCache.set(id, size);
             resizedIds.add(id);
           }
           if (!resizedIds.size) return;
+          resizedIds.forEach(refreshNodeWindowEntry);
           contentBoundsCache = null;
           sceneGeometryCache = null;
           edgesIncidentTo(resizedIds).forEach(function (edge) {
@@ -1404,13 +1413,25 @@
           redrawMinimap();
         })
       : null;
-    // ── 视口裁剪（阶段 2）：节点多时把屏外节点 visibility:hidden，省缩放重栅格 / 平移重绘。
-    //    visibility:hidden 保留布局盒子 → 尺寸缓存 / 连线锚点 / 小地图全不受影响，且不裁装饰。
     const CULL_MIN_NODES = 150;        // 节点数 ≤ 此值完全不裁，小画布行为与从前一致
     const CULL_MARGIN = 0.8;           // 视口外扩约 0.8 屏作预渲染余量，正常操作看不到弹出
     let cullActive = false;
     let cullVpW = 0, cullVpH = 0;      // 缓存视口尺寸，逐帧守卫不读布局（不引入每帧回流）
     let lastCullPanX = NaN, lastCullPanY = NaN, lastCullScale = NaN;
+    let lastWindowPanX = NaN, lastWindowPanY = NaN, lastWindowScale = NaN;
+    let nodeWindowEnabled = false;
+    let nodeWindowRaf = null;
+    let revealedWindowNodeId = null;
+    const nodeWindowOrder = new Map();
+    const nodeWindowEntries = new Map();
+    const nodeSizeEstimates = new Map();
+    const nodeWindowGrid = new Map();
+    const nodeWindowOverflow = new Set();
+    let overviewActive = false;
+    let overviewCanvas = null;
+    let overviewCtx = null;
+    let overviewUnavailable = false;
+    let windowMountPending = false;
     const selectedNodeIds = new Set();
     const selectedEdgeIds = new Set();
     const selectedTimerIds = new Set();
@@ -2510,8 +2531,9 @@
     function notify(changeSet) {
       const changes = changeSet || pendingHistoryChanges;
       pendingHistoryChanges = null;
+      const nodesChanged = !changes || changes.topology || changes.taskbook || changes.nodeIds.size;
       sceneGeometryCache = null;
-      contentBoundsCache = null;
+      if (nodesChanged) contentBoundsCache = null;
       if (!changes || changes.topology || changes.taskbook) {
         taskbookOwnershipCache = null;
         if (Taskbooks) Taskbooks.synchronizeCompletion(data);
@@ -2524,11 +2546,12 @@
         refreshGroupContainers();
         refreshMindmapFolding();
       }
+      if (syncNodeWindow(changes)) requestNodeWindowUpdate();
       refreshAllIndexNodes(changes);
       if (!changes || changes.taskbook || changes.topology || changes.contentNodeIds.size) refreshTaskbookCards(null, changes);
       // 阶段 4：搜索开着时，增删改后重算命中（不强制居中）
       if (searchOpen) runSearch(searchInput ? searchInput.value : '', false);
-      redrawMinimap(changes);   // 只同步发生变化的小地图方块。
+      if (nodesChanged) redrawMinimap(changes);
       if ((!changes || changes.taskbook || changes.topology || changes.contentNodeIds.size)
         && Taskbooks && data.taskbook && data.taskbook.roots && data.taskbook.roots.length) {
         document.dispatchEvent(new CustomEvent('canvas:taskbook-change'));
@@ -4518,10 +4541,19 @@
     function cachedNodeSize(el, id) {
       const c = nodeSizeCache.get(id);
       if (c) return c;
-      const w = el ? el.offsetWidth : 160;
-      const h = el ? el.offsetHeight : 36;
-      if (el) nodeSizeCache.set(id, { w: w, h: h });
-      return { w: w, h: h };
+      const w = el?.offsetWidth, h = el?.offsetHeight;
+      if (!w || !h) {
+        const node = nodeById.get(id);
+        if (!isWindowableNode(node)) return { w: 160, h: 36 };
+        const saved = nodeSizeEstimates.get(id);
+        if (saved) return saved;
+        const estimated = estimateWindowNodeSize(node);
+        nodeSizeEstimates.set(id, estimated);
+        return estimated;
+      }
+      const size = { w, h };
+      nodeSizeCache.set(id, size);
+      return size;
     }
     function nodeRect(node) {
       return rectFromXY(node, node.x, node.y);
@@ -5147,6 +5179,11 @@
 
     function renderCoordinatePlane() {
       if (!coordinateCanvas || !coordinateCtx) return;
+      coordinateCanvas.hidden = !coordinatesVisible;
+      if (!coordinatesVisible) {
+        releaseCanvasBacking(coordinateCanvas);
+        return;
+      }
       const rect = cachedViewportRect();
       const width = rect.width || 1;
       const height = rect.height || 1;
@@ -5157,8 +5194,7 @@
       if (coordinateCanvas.height !== needHeight) coordinateCanvas.height = needHeight;
       coordinateCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
       coordinateCtx.clearRect(0, 0, width, height);
-      coordinateCanvas.hidden = !coordinatesVisible;
-      if (!coordinatesVisible || !(rect.width > 0) || !(rect.height > 0)) return;
+      if (!(rect.width > 0) || !(rect.height > 0)) return;
 
       const step = coordinateStep(curScale, 80);
       const minX = (-curPanX) / curScale;
@@ -5301,9 +5337,11 @@
         const text = Math.round(curScale * 100) + '%';
         if (zoomIndicator.textContent !== text) zoomIndicator.textContent = text;
       }
-      updateMinimapViewport();   // 阶段 4：视口变化每帧只挪取景框（映射变了才完整重画）
-      maybeUpdateCulling();      // 阶段 2：节点多时按视口移动阈值重算屏外裁剪集
+      maybeUpdateCulling();
+      probeViewportAssets();
+      updateMinimapViewport();
       renderEdgesCanvas();       // 阶段①：连线 canvas 层按新相机重描（开关关时是空操作）
+      renderNodeOverview();
       if (selToolbar && !selToolbar.hidden) scheduleSelToolbar();  // 缩放/平移时工具栏跟随选区
       if (timerToolbar && !timerToolbar.hidden) scheduleTimerToolbar();
       if (decorHandleScale !== curScale) syncDecorHandleScale();
@@ -5326,6 +5364,7 @@
       coordinateStyleKey = '';
       coordinateColors = null;
       renderCoordinatePlane();
+      renderNodeOverview();
     });
 
     function setViewportImmediate(s, px, py) {
@@ -5864,8 +5903,11 @@
     function centerOnNode(id) {
       const n = findNode(id);
       if (!n) return false;
-      if (isAttachmentNode(n)) activateAttachment(id); // 搜索/目录/定位跳转不等待 observer 下一拍
-      if (isImageNode(n)) activateCanvasImage(id);      // 图片定位同样立即揭示，不等待 observer 稳定窗口
+      if (nodeWindowEntries.has(id) && !isCanvasNodeVisuallyHidden(id)) {
+        revealedWindowNodeId = id;
+        ensureWindowNodeMounted(n);
+      }
+      activateViewportAssetById(id); // 搜索/目录/定位跳转可立即加载目标卡片。
       const rect = nodeRect(n);
       const cx = rect.x + rect.w / 2;
       const cy = rect.y + rect.h / 2;
@@ -6341,50 +6383,23 @@
 
     // ── 附件渲染：PDF（本地化 PDF.js）/ Markdown（MarkdownMini + MathJax）─────
     // PDF.js、cmaps、字体均离线打包在 assets/vendor/pdfjs/，封进 EXE 也照常工作。
-    const attachPdfState = new Map();   // node.id -> { doc, src, ratio, observer, token }
-    // 画布附件只在外层视口附近激活。PDF 页仍由正文自己的 observer 做第二层懒渲染。
-    // runtime 不保存正文结果；离开预加载区后只留下外壳和轻量批注状态。
     const ATTACH_DEACTIVATE_MS = 8000;
     const ATTACH_ACTIVATE_DELAY_MS = 120;
-    const attachmentRuntime = new Map(); // node.id -> { el, body, src, kind, active, near, generation, activateTimer, deactivateTimer }
-    const markdownInflight = new Map();  // src -> Promise<string>；只合并同时进行中的请求
-    const attachmentObserver = (typeof IntersectionObserver === 'function')
-      ? new IntersectionObserver(function (entries) {
-          entries.forEach(function (entry) {
-            const id = entry.target && entry.target.dataset ? entry.target.dataset.id : '';
-            const runtime = id && attachmentRuntime.get(id);
-            if (!runtime || runtime.el !== entry.target) return;
-            runtime.near = !!entry.isIntersecting;
-            if (runtime.near) scheduleAttachmentActivate(id);
-            else {
-              if (runtime.activateTimer) {
-                clearTimeout(runtime.activateTimer);
-                runtime.activateTimer = null;
-              }
-              scheduleAttachmentDeactivate(id);
+    const attachmentRuntime = new Map();
+    const imageRuntime = new Map();
+    const markdownInflight = new Map();
+    let viewportAssetsPaused = document.hidden || document.documentElement.dataset.desktopMinimized === '1';
+    let assetProbeFrame = null;
+    const assetObserver = typeof IntersectionObserver === 'function'
+      ? new IntersectionObserver((entries) => {
+          if (viewportAssetsUnavailable()) return;
+          for (const entry of entries) {
+            const id = entry.target.dataset.id;
+            const runtime = findViewportAsset(id);
+            if (runtime?.el === entry.target && entry.time >= runtime.observedAt) {
+              setViewportAssetNear(runtime, entry.isIntersecting);
             }
-          });
-        }, { root: viewport, rootMargin: '150% 125%' })
-      : null;
-    // 图片使用与附件相同的外层预加载边界，但保持独立运行时：图片没有正文、批注或阅读器，
-    // 离开视口后直接丢弃 img 元素，允许浏览器释放该 URL 对应的解码表面。
-    const imageRuntime = new Map(); // node.id -> { el, content, img, src, active, loaded, near, generation, activateTimer, deactivateTimer }
-    const imageObserver = (typeof IntersectionObserver === 'function')
-      ? new IntersectionObserver(function (entries) {
-          entries.forEach(function (entry) {
-            const id = entry.target && entry.target.dataset ? entry.target.dataset.id : '';
-            const runtime = id && imageRuntime.get(id);
-            if (!runtime || runtime.el !== entry.target) return;
-            runtime.near = !!entry.isIntersecting;
-            if (runtime.near) scheduleCanvasImageActivate(id);
-            else {
-              if (runtime.activateTimer) {
-                clearTimeout(runtime.activateTimer);
-                runtime.activateTimer = null;
-              }
-              scheduleCanvasImageDeactivate(id);
-            }
-          });
+          }
         }, { root: viewport, rootMargin: '150% 125%' })
       : null;
     // ── MD 附件高光批注（伴生文件 <md>.annot.json，不改 .md 源码、不破坏哈希去重）──
@@ -6398,69 +6413,6 @@
       let h = 5381;
       for (let i = 0; i < s.length; i++) { h = ((h << 5) + h + s.charCodeAt(i)) | 0; }
       return s.length + ':' + (h >>> 0).toString(36);
-    }
-
-    async function loadPdfjs() {
-      const runtime = await import('./pdf-runtime.js');
-      const library = await runtime.loadPdfLibrary();
-      return url => runtime.openPdfDocument(library, url);
-    }
-
-    function cancelPdfRenderTask(holder) {
-      const task = holder && holder.__pdfRenderTask;
-      if (!task) return;
-      holder.__pdfRenderTask = null;
-      try { if (typeof task.cancel === 'function') task.cancel(); } catch (e) {}
-    }
-    function cancelPdfTextRenderTask(holder) {
-      const task = holder && holder.__pdfTextRenderTask;
-      if (!task) return;
-      holder.__pdfTextRenderTask = null;
-      try { if (typeof task.cancel === 'function') task.cancel(); } catch (e) {}
-    }
-    function destroyPdfLoadingTask(task) {
-      if (!task || typeof task.destroy !== 'function') return;
-      try {
-        const pending = task.destroy();
-        if (pending && typeof pending.catch === 'function') pending.catch(function () {});
-      } catch (e) {}
-    }
-    function destroyPdfDocument(doc) {
-      if (!doc || typeof doc.destroy !== 'function') return;
-      try {
-        const pending = doc.destroy();
-        if (pending && typeof pending.catch === 'function') pending.catch(function () {});
-      } catch (e) {}
-    }
-    function isPdfRenderCancelled(err) {
-      return !!(err && (err.name === 'RenderingCancelledException' || /cancel/i.test(String(err.message || ''))));
-    }
-
-    function disposePdfAttachment(id) {
-      const st = attachPdfState.get(id);
-      if (!st) return;
-      if (st.observer) { try { st.observer.disconnect(); } catch (e) {} }
-      destroyPdfLoadingTask(st.loadingTask);
-      st.loadingTask = null;
-      const host = st.body || nodeMap.get(id);
-      if (host) host.querySelectorAll('.attach-page').forEach((pageEl) => {
-        cancelPdfRenderTask(pageEl);
-        pageEl.querySelectorAll('canvas').forEach((canvas) => { canvas.width = 0; canvas.height = 0; });
-      });
-      destroyPdfDocument(st.doc);
-      attachPdfState.delete(id);
-    }
-    function disposeAttachment(id) {
-      const runtime = attachmentRuntime.get(id);
-      if (runtime) {
-        runtime.generation += 1;
-        runtime.active = false;
-        if (runtime.activateTimer) clearTimeout(runtime.activateTimer);
-        if (runtime.deactivateTimer) clearTimeout(runtime.deactivateTimer);
-        if (attachmentObserver && runtime.el) attachmentObserver.unobserve(runtime.el);
-        attachmentRuntime.delete(id);
-      }
-      disposePdfAttachment(id);
     }
 
     function createCanvasImageElement() {
@@ -6485,35 +6437,101 @@
       if (runtime.content) runtime.content.setAttribute('aria-busy', 'true');
     }
 
-    function disposeCanvasImage(id) {
-      const runtime = imageRuntime.get(id);
-      if (!runtime) return;
-      runtime.generation += 1;
+    function findViewportAsset(id) {
+      return attachmentRuntime.get(id) || imageRuntime.get(id);
+    }
+
+    function forEachViewportAsset(callback) {
+      attachmentRuntime.forEach((runtime) => callback(runtime));
+      imageRuntime.forEach((runtime) => callback(runtime));
+    }
+
+    function viewportAssetsUnavailable() {
+      return viewportAssetsPaused || document.hidden || document.documentElement.dataset.desktopMinimized === '1';
+    }
+
+    function probeViewportAssets() {
+      if (assetObserver || assetProbeFrame != null || viewportAssetsUnavailable()) return;
+      assetProbeFrame = requestAnimationFrame(() => {
+        assetProbeFrame = null;
+        if (viewportAssetsUnavailable()) return;
+        const rect = cachedViewportRect(), x = rect.width * 1.25, y = rect.height * 1.5;
+        forEachViewportAsset((runtime) => {
+          const box = runtime.el.getBoundingClientRect();
+          setViewportAssetNear(runtime, !!(rect.width && rect.height && box.width && box.height
+            && box.right >= rect.left - x && box.left <= rect.right + x
+            && box.bottom >= rect.top - y && box.top <= rect.bottom + y));
+        });
+      });
+    }
+
+    function observeViewportAsset(runtime) {
+      if (viewportAssetsUnavailable()) return;
+      runtime.observedAt = performance.now();
+      if (assetObserver) assetObserver.observe(runtime.el);
+      else probeViewportAssets();
+    }
+
+    function clearViewportAssetTimers(runtime) {
+      if (runtime.activateTimer != null) clearTimeout(runtime.activateTimer);
+      if (runtime.deactivateTimer != null) clearTimeout(runtime.deactivateTimer);
+      runtime.activateTimer = runtime.deactivateTimer = null;
+    }
+
+    function deactivateViewportAsset(runtime) {
+      clearViewportAssetTimers(runtime);
+      if (!runtime.active) return;
       runtime.active = false;
-      if (runtime.activateTimer) clearTimeout(runtime.activateTimer);
-      if (runtime.deactivateTimer) clearTimeout(runtime.deactivateTimer);
-      if (imageObserver && runtime.el) imageObserver.unobserve(runtime.el);
-      detachCanvasImage(runtime);
-      imageRuntime.delete(id);
+      runtime.generation++;
+      if (runtime.kind === 'image') { detachCanvasImage(runtime); return; }
+      if (runtime.pdf) {
+        runtime.resume = runtime.pdf.position() || runtime.resume;
+        runtime.pdf.dispose();
+        runtime.pdf = null;
+      }
+      runtime.releaseMarkdown?.();
+      runtime.releaseMarkdown = null;
+      for (const math of runtime.body.querySelectorAll('[data-has-math="1"]')) clearMath(math);
+      runtime.body.className = 'attach-body';
+      runtime.body.innerHTML = attachmentLoadingHtml(runtime.kind);
+    }
+
+    function disposeRegisteredViewportAsset(registry, id) {
+      const runtime = registry.get(id);
+      if (!runtime) return;
+      assetObserver?.unobserve(runtime.el);
+      deactivateViewportAsset(runtime);
+      registry.delete(id);
     }
 
     function disposeViewportAsset(id) {
-      disposeAttachment(id);
-      disposeCanvasImage(id);
+      disposeRegisteredViewportAsset(attachmentRuntime, id);
+      disposeRegisteredViewportAsset(imageRuntime, id);
     }
 
-    function isAttachmentForced(id) {
-      return selectedNodeIds.has(id);
+    function pauseViewportAssets() {
+      if (viewportAssetsPaused) return;
+      viewportAssetsPaused = true;
+      assetObserver?.disconnect();
+      assetObserver?.takeRecords();
+      if (assetProbeFrame != null) cancelAnimationFrame(assetProbeFrame);
+      assetProbeFrame = null;
+      forEachViewportAsset((runtime) => {
+        runtime.near = false;
+        deactivateViewportAsset(runtime);
+      });
     }
 
-    function isCanvasImageForced(id) {
-      return selectedNodeIds.has(id);
+    function resumeViewportAssets() {
+      if (!viewportAssetsPaused || document.hidden || document.documentElement.dataset.desktopMinimized === '1') return;
+      viewportAssetsPaused = false;
+      forEachViewportAsset(observeViewportAsset);
     }
 
     function isCurrentAttachmentBody(id, body, src, generation) {
       const runtime = attachmentRuntime.get(id);
       const node = findNode(id);
-      return !!(runtime && runtime.active && runtime.body === body && runtime.src === src
+      return !!(!viewportAssetsUnavailable() && runtime && runtime.active && runtime.body === body && runtime.src === src
         && runtime.generation === generation && body && body.isConnected && node
         && decorationAssetUrl(node) === src);
     }
@@ -6522,126 +6540,50 @@
       return '<div class="attach-status">' + (kind === 'pdf' ? '正在载入 PDF…' : '正在载入…') + '</div>';
     }
 
-    function releaseAttachmentBody(runtime, generation) {
-      if (!runtime || runtime.generation !== generation || runtime.active) return;
-      if (runtime.kind === 'pdf') disposePdfAttachment(runtime.id);
-      if (runtime.body && runtime.body.isConnected) {
-        runtime.body.className = 'attach-body';
-        runtime.body.innerHTML = attachmentLoadingHtml(runtime.kind);
-      }
-    }
-
-    function deactivateAttachment(id) {
-      const runtime = attachmentRuntime.get(id);
-      if (!runtime || !runtime.active || runtime.near || isAttachmentForced(id)) return;
-      runtime.active = false;
-      runtime.generation += 1;
-      const generation = runtime.generation;
-      if (runtime.deactivateTimer) {
-        clearTimeout(runtime.deactivateTimer);
+    function setViewportAssetNear(runtime, near) {
+      runtime.near = near;
+      if (near) {
+        if (runtime.deactivateTimer != null) clearTimeout(runtime.deactivateTimer);
         runtime.deactivateTimer = null;
-      }
-      releaseAttachmentBody(runtime, generation);
-    }
-
-    function scheduleAttachmentDeactivate(id) {
-      const runtime = attachmentRuntime.get(id);
-      if (!runtime || runtime.near || isAttachmentForced(id)) return;
-      if (!runtime.active) return;
-      if (runtime.deactivateTimer) clearTimeout(runtime.deactivateTimer);
-      runtime.deactivateTimer = setTimeout(function () {
-        runtime.deactivateTimer = null;
-        deactivateAttachment(id);
-      }, ATTACH_DEACTIVATE_MS);
-    }
-
-    function scheduleAttachmentActivate(id) {
-      const runtime = attachmentRuntime.get(id);
-      if (!runtime || !runtime.near || runtime.active) return;
-      if (isAttachmentForced(id)) {
-        activateAttachment(id);
-        return;
-      }
-      if (runtime.activateTimer) clearTimeout(runtime.activateTimer);
-      runtime.activateTimer = setTimeout(function () {
+        if (runtime.active || runtime.activateTimer != null) return;
+        runtime.activateTimer = setTimeout(() => {
+          runtime.activateTimer = null;
+          if (runtime.near) activateViewportAsset(runtime);
+        }, ATTACH_ACTIVATE_DELAY_MS);
+      } else {
+        if (runtime.activateTimer != null) clearTimeout(runtime.activateTimer);
         runtime.activateTimer = null;
-        if (runtime.near) activateAttachment(id);
-      }, ATTACH_ACTIVATE_DELAY_MS);
+        if (!runtime.active || runtime.deactivateTimer != null) return;
+        runtime.deactivateTimer = setTimeout(() => {
+          if (!runtime.near) deactivateViewportAsset(runtime);
+        }, ATTACH_DEACTIVATE_MS);
+      }
     }
 
-    function activateAttachment(id) {
-      const runtime = attachmentRuntime.get(id);
-      const node = findNode(id);
-      if (!runtime || !node || !isAttachmentNode(node) || decorationAssetUrl(node) !== runtime.src) return;
-      if (runtime.activateTimer) {
-        clearTimeout(runtime.activateTimer);
-        runtime.activateTimer = null;
-      }
-      if (runtime.deactivateTimer) {
-        clearTimeout(runtime.deactivateTimer);
-        runtime.deactivateTimer = null;
-      }
-      if (runtime.active) return;
-      runtime.active = true;
-      runtime.generation += 1;
-      const generation = runtime.generation;
-      if (runtime.kind === 'pdf') renderPdfInto(runtime.body, node, runtime.src, generation);
-      else renderMdInto(runtime.body, node, runtime.src, generation);
+    function activateViewportAssetById(id) {
+      const runtime = findViewportAsset(id);
+      if (runtime) activateViewportAsset(runtime);
     }
 
-    function deactivateCanvasImage(id) {
-      const runtime = imageRuntime.get(id);
-      if (!runtime || !runtime.active || runtime.near || isCanvasImageForced(id)) return;
-      runtime.active = false;
-      runtime.generation += 1;
-      if (runtime.deactivateTimer) {
-        clearTimeout(runtime.deactivateTimer);
-        runtime.deactivateTimer = null;
+    function activateViewportAsset(runtime) {
+      const node = findNode(runtime.id);
+      if (viewportAssetsUnavailable() || !runtime.el.isConnected || !node || node.kind !== runtime.kind
+          || isCanvasNodeVisuallyHidden(node.id) || decorationAssetUrl(node) !== runtime.src) return;
+      clearViewportAssetTimers(runtime);
+      if (!runtime.active) {
+        runtime.active = true;
+        runtime.generation++;
+        if (runtime.kind === 'image') loadCanvasImage(runtime);
+        else if (runtime.kind === 'pdf') loadCanvasPdf(runtime, node);
+        else renderMdInto(runtime, node);
       }
-      detachCanvasImage(runtime);
+      // An explicit locate may start just before the camera arrives. It does not keep an offscreen asset pinned.
+      if (!runtime.near) setViewportAssetNear(runtime, false);
     }
 
-    function scheduleCanvasImageDeactivate(id) {
-      const runtime = imageRuntime.get(id);
-      if (!runtime || runtime.near || isCanvasImageForced(id) || !runtime.active) return;
-      if (runtime.deactivateTimer) clearTimeout(runtime.deactivateTimer);
-      runtime.deactivateTimer = setTimeout(function () {
-        runtime.deactivateTimer = null;
-        deactivateCanvasImage(id);
-      }, ATTACH_DEACTIVATE_MS);
-    }
-
-    function scheduleCanvasImageActivate(id) {
-      const runtime = imageRuntime.get(id);
-      if (!runtime || !runtime.near || runtime.active) return;
-      if (isCanvasImageForced(id)) {
-        activateCanvasImage(id);
-        return;
-      }
-      if (runtime.activateTimer) clearTimeout(runtime.activateTimer);
-      runtime.activateTimer = setTimeout(function () {
-        runtime.activateTimer = null;
-        if (runtime.near) activateCanvasImage(id);
-      }, ATTACH_ACTIVATE_DELAY_MS);
-    }
-
-    function activateCanvasImage(id) {
-      const runtime = imageRuntime.get(id);
-      const node = findNode(id);
-      if (!runtime || !node || !isImageNode(node) || decorationAssetUrl(node) !== runtime.src) return;
-      if (runtime.activateTimer) {
-        clearTimeout(runtime.activateTimer);
-        runtime.activateTimer = null;
-      }
-      if (runtime.deactivateTimer) {
-        clearTimeout(runtime.deactivateTimer);
-        runtime.deactivateTimer = null;
-      }
-      if (runtime.active) return;
-      runtime.active = true;
+    function loadCanvasImage(runtime) {
+      const { id, generation } = runtime;
       runtime.loaded = false;
-      runtime.generation += 1;
-      const generation = runtime.generation;
       const img = createCanvasImageElement();
       runtime.img = img;
       runtime.content.replaceChildren(img);
@@ -6649,7 +6591,7 @@
       const isCurrent = function () {
         const current = imageRuntime.get(id);
         const currentNode = findNode(id);
-        return !!(current && current === runtime && current.active && current.img === img
+        return !!(!viewportAssetsUnavailable() && current && current === runtime && current.active && current.img === img
           && current.src === runtime.src && current.generation === generation
           && img.isConnected && currentNode && decorationAssetUrl(currentNode) === runtime.src);
       };
@@ -6671,65 +6613,51 @@
       const src = decorationAssetUrl(node);
       const existing = imageRuntime.get(node.id);
       if (content.dataset.imageSrc === src && existing && existing.el === el) return;
-      disposeCanvasImage(node.id);
+      disposeRegisteredViewportAsset(imageRuntime, node.id);
       content.dataset.imageSrc = src;
       content.innerHTML = '';
       content.setAttribute('aria-busy', 'true');
       const runtime = {
-        id: node.id, el: el, content: content, img: null, src: src,
+        id: node.id, el, content, img: null, src, kind: 'image',
         active: false, loaded: false, near: false, generation: 0,
         activateTimer: null, deactivateTimer: null,
       };
       imageRuntime.set(node.id, runtime);
-      if (imageObserver) {
-        imageObserver.observe(el);
-        if (isCanvasImageForced(node.id)) activateCanvasImage(node.id);
-      } else {
-        // 老 WebView 没有 IntersectionObserver 时保持原来的立即加载行为。
-        setTimeout(function () { activateCanvasImage(node.id); }, 0);
-      }
+      observeViewportAsset(runtime);
     }
 
     function reloadAttachment(id) {
       const runtime = attachmentRuntime.get(id);
-      if (!runtime) return;
-      runtime.generation += 1;
-      runtime.active = false;
-      if (runtime.activateTimer) {
-        clearTimeout(runtime.activateTimer);
-        runtime.activateTimer = null;
-      }
-      if (runtime.deactivateTimer) {
-        clearTimeout(runtime.deactivateTimer);
-        runtime.deactivateTimer = null;
-      }
-      disposePdfAttachment(id);
-      runtime.body.className = 'attach-body';
-      runtime.body.innerHTML = attachmentLoadingHtml(runtime.kind);
-      activateAttachment(id);
+      if (!runtime?.active) return;
+      deactivateViewportAsset(runtime);
+      if (runtime.near) activateViewportAsset(runtime);
     }
 
-    function syncSelectedAttachmentLifecycle() {
-      attachmentRuntime.forEach(function (runtime, id) {
-        if (isAttachmentForced(id)) activateAttachment(id);
-        else if (!runtime.near) scheduleAttachmentDeactivate(id);
-      });
-      imageRuntime.forEach(function (runtime, id) {
-        if (isCanvasImageForced(id)) activateCanvasImage(id);
-        else if (!runtime.near) scheduleCanvasImageDeactivate(id);
-      });
-    }
-
-    function fetchMarkdownAttachment(src) {
-      const existing = markdownInflight.get(src);
-      if (existing) return existing;
-      const pending = fetch(src).then((r) => r.ok ? r.text() : Promise.reject(new Error('读取失败')));
-      markdownInflight.set(src, pending);
-      const clear = function () {
-        if (markdownInflight.get(src) === pending) markdownInflight.delete(src);
+    function fetchMarkdownAttachment(runtime) {
+      const { src } = runtime;
+      let pending = markdownInflight.get(src);
+      if (!pending) {
+        const controller = new AbortController();
+        const read = fetch(src, { signal: controller.signal }).then((response) => {
+          if (!response.ok) throw new Error('读取失败');
+          return response.text();
+        });
+        pending = { controller, read, subscribers: 0 };
+        markdownInflight.set(src, pending);
+        const clear = () => { if (markdownInflight.get(src) === pending) markdownInflight.delete(src); };
+        read.then(clear, clear);
+      }
+      pending.subscribers++;
+      const release = () => {
+        if (runtime.releaseMarkdown !== release) return;
+        runtime.releaseMarkdown = null;
+        if (--pending.subscribers === 0 && markdownInflight.get(src) === pending) {
+          markdownInflight.delete(src);
+          pending.controller.abort();
+        }
       };
-      pending.then(clear, clear);
-      return pending;
+      runtime.releaseMarkdown = release;
+      return pending.read.finally(release);
     }
 
     function renderAttachment(content, el, node) {
@@ -6737,7 +6665,7 @@
       const src = decorationAssetUrl(node);
       let runtime = attachmentRuntime.get(node.id);
       if (content.dataset.attachSrc === src && runtime && runtime.el === el) return; // 幂等：缩放/重渲不重建内容
-      disposeAttachment(node.id);       // 资源已更换：先释放旧文档/监听，避免新资源载入失败时旧状态悬空
+      disposeRegisteredViewportAsset(attachmentRuntime, node.id);
       content.dataset.attachSrc = src;
       content.innerHTML = '';
       const head = document.createElement('div');
@@ -6753,24 +6681,18 @@
       content.appendChild(head);
       content.appendChild(body);
       runtime = {
-        id: node.id, el: el, body: body, src: src,
-        kind: isPdfNode(node) ? 'pdf' : 'md',
+        id: node.id, el, body, src, kind: node.kind,
         active: false, near: false, generation: 0, activateTimer: null, deactivateTimer: null,
       };
       attachmentRuntime.set(node.id, runtime);
-      if (attachmentObserver) {
-        attachmentObserver.observe(el);
-        if (isAttachmentForced(node.id)) activateAttachment(node.id);
-      } else {
-        // 老 WebView 没有 IntersectionObserver 时保持原来的立即加载行为。
-        setTimeout(function () { activateAttachment(node.id); }, 0);
-      }
+      observeViewportAsset(runtime);
     }
 
-    function renderMdInto(body, node, src, generation) {
+    function renderMdInto(runtime, node) {
+      const { body, src, generation } = runtime;
       body.classList.add('attach-md');
       body.innerHTML = attachmentLoadingHtml('md');
-      fetchMarkdownAttachment(src).then(text => {
+      fetchMarkdownAttachment(runtime).then(text => {
         if (!isCurrentAttachmentBody(node.id, body, src, generation)) return;
         const inner = document.createElement('div');
         inner.className = 'attach-md-body node-text';
@@ -6783,162 +6705,22 @@
       });
     }
 
-    function renderPdfInto(body, node, src, generation) {
+    function loadCanvasPdf(runtime, node) {
+      const { id, body, src, generation } = runtime;
+      const path = filePath, asset = node.assetPath;
+      const current = () => isCurrentAttachmentBody(id, body, src, generation);
       body.innerHTML = attachmentLoadingHtml('pdf');
-      const id = node.id;
-      let state = null;
-      loadPdfjs().then((openPdf) => {
-        // PDF.js 脚本本身可能比节点生命周期更慢；已换资源时不再启动文档任务。
-        if (!isCurrentAttachmentBody(id, body, src, generation)) return null;
-        const loadingTask = openPdf(src);
-        state = {
-          loadingTask: loadingTask, doc: null, src: src, ratio: 1.414, token: 0,
-          observer: null, body: body, generation: generation,
-        };
-        attachPdfState.set(id, state);
-        return loadingTask.promise;
-      }).then((doc) => {
-        if (!doc) return;
-        // 节点可能已被快照重建，甚至同 id 的新 PDF 已开始加载。仅当前 state
-        // 仍占据该 id 时才接管文档；旧请求只销毁自己，绝不反向拆掉新文档。
-        if (attachPdfState.get(id) !== state) {
-          destroyPdfDocument(doc);
-          return;
-        }
-        if (!isCurrentAttachmentBody(id, body, src, generation)) {
-          state.loadingTask = null;
-          state.doc = doc;
-          disposePdfAttachment(id);
-          return;
-        }
-        state.loadingTask = null;
-        state.doc = doc;
-        return doc.getPage(1).then((page) => {
-          if (attachPdfState.get(id) !== state) {
-            destroyPdfDocument(doc);
-            return;
-          }
-          if (!isCurrentAttachmentBody(id, body, src, generation)) { disposePdfAttachment(id); return; }
-          const vp = page.getViewport({ scale: 1 });
-          state.ratio = vp.height / vp.width;
-          buildPdfPages(body, node);
+      import('./canvas-pdf-preview.js').then(({ mountPdfPreview }) => {
+        if (!current()) return;
+        runtime.pdf = mountPdfPreview(body, {
+          path, asset, resume: runtime.resume,
+          isResizing: () => drag?.mode === 'decor-resize' && drag.nodeId === id,
+          onAssetChanged: () => { if (current()) reloadAttachment(id); },
         });
-      }).catch((err) => {
-        if (state && attachPdfState.get(id) === state) disposePdfAttachment(id);
-        if (!isCurrentAttachmentBody(id, body, src, generation)) return;
+      }).catch((error) => {
+        if (!current()) return;
         body.innerHTML = '<div class="attach-status attach-error">PDF 载入失败</div>';
-        console.warn('[画布] PDF 载入失败', err);
-      });
-    }
-
-    // 懒渲染：每页先占位（按首页比例估高），滚动进视野才栅格化，省内存、开页快。
-    function buildPdfPages(body, node) {
-      const st = attachPdfState.get(node.id);
-      if (!st || !st.doc) return;
-      body.innerHTML = '';
-      if (st.observer) { try { st.observer.disconnect(); } catch (e) {} }
-      const token = (st.token || 0) + 1;
-      st.token = token;
-      const observer = new IntersectionObserver((items) => {
-        items.forEach((it) => {
-          it.target.dataset.pdfVisible = it.isIntersecting ? '1' : '0';
-          if (it.isIntersecting) renderPdfPage(it.target, node);
-          else unloadPdfPage(it.target);   // 滚出缓冲带的页卸载位图、封顶内存；滚回会重渲
-        });
-      }, { root: body, rootMargin: '900px 0px' });   // 上下各留 ~900px 缓冲：邻近页常驻保证滚动顺滑，远处页才卸
-      st.observer = observer;
-      const guessW = Math.max(40, (Number(node.width) || 420) - 4);
-      for (let p = 1; p <= st.doc.numPages; p++) {
-        const pageEl = document.createElement('div');
-        pageEl.className = 'attach-page';
-        pageEl.dataset.page = String(p);
-        pageEl.style.height = Math.round(guessW * (st.ratio || 1.414)) + 'px';
-        body.appendChild(pageEl);
-        observer.observe(pageEl);
-      }
-    }
-
-    function renderPdfPage(pageEl, node) {
-      if (pageEl.dataset.rendered === '1' || pageEl.dataset.rendering === '1') return;
-      const st = attachPdfState.get(node.id);
-      if (!st || !st.doc) return;
-      const token = st.token;
-      const p = parseInt(pageEl.dataset.page, 10);
-      pageEl.dataset.rendering = '1';
-      st.doc.getPage(p).then((page) => {
-        if (attachPdfState.get(node.id) !== st || st.token !== token || !pageEl.isConnected
-          || pageEl.dataset.pdfVisible === '0') {
-          pageEl.dataset.rendering = '';
-          return;
-        }
-        const cssW = pageEl.clientWidth || Math.max(40, (Number(node.width) || 420) - 4);
-        const base = page.getViewport({ scale: 1 });
-        const dpr = Math.min(2, global.devicePixelRatio || 1);
-        const vp = page.getViewport({ scale: (cssW / base.width) * dpr });
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.round(vp.width);
-        canvas.height = Math.round(vp.height);
-        canvas.className = 'attach-page-canvas';
-        const ctx = canvas.getContext('2d');
-        const renderTask = page.render({ canvasContext: ctx, viewport: vp });
-        pageEl.__pdfRenderTask = renderTask;
-        return renderTask.promise.then(() => {
-          if (attachPdfState.get(node.id) !== st || st.token !== token || !pageEl.isConnected) {
-            canvas.width = 0; canvas.height = 0;
-            return;
-          }
-          pageEl.style.height = '';
-          pageEl.innerHTML = '';
-          pageEl.appendChild(canvas);
-          pageEl.dataset.rendered = '1';
-          pageEl.dataset.rendering = '';
-          // 快速滚动时，页面可在离开缓冲区后才完成栅格化。IO 不会再为“仍在区外”
-          // 补发一次回调，所以完成时再核对可见标志，防止脱屏 canvas 永久驻留。
-          if (pageEl.dataset.pdfVisible === '0') unloadPdfPage(pageEl);
-        }).finally(() => {
-          if (pageEl.__pdfRenderTask === renderTask) pageEl.__pdfRenderTask = null;
-        });
-      }).catch((err) => {
-        pageEl.dataset.rendering = '';
-        if (!isPdfRenderCancelled(err) && attachPdfState.get(node.id) === st
-          && st.token === token && pageEl.isConnected) {
-          console.warn('[画布] PDF 页渲染失败', err);
-        }
-      });
-    }
-
-    // 滚出视野缓冲带的 PDF 页：清掉 canvas 位图释放内存，但保留占位高度（不塌、不跳）；
-    // 滚回时由 IntersectionObserver 再触发 renderPdfPage 重新栅格化。
-    function unloadPdfPage(pageEl) {
-      if (!pageEl) return;
-      cancelPdfRenderTask(pageEl);
-      if (pageEl.dataset.rendered !== '1') {
-        pageEl.dataset.rendering = '';
-        return;
-      }
-      const h = pageEl.clientHeight;
-      if (h > 0) pageEl.style.height = h + 'px';   // 先把当前高度固定成占位，清空内容也不引起滚动跳动
-      pageEl.querySelectorAll('canvas').forEach((canvas) => { canvas.width = 0; canvas.height = 0; });
-      pageEl.innerHTML = '';
-      pageEl.dataset.rendered = '';
-      pageEl.dataset.rendering = '';
-    }
-
-    // 缩放结束后，对当前可见且已渲染的 PDF 页按新宽度重新栅格化，恢复清晰度。
-    function recrispPdfNode(node) {
-      const st = attachPdfState.get(node.id);
-      const el = nodeMap.get(node.id);
-      if (!st || !el) return;
-      const body = el.querySelector('.attach-body');
-      if (!body) return;
-      const bodyRect = body.getBoundingClientRect();
-      body.querySelectorAll('.attach-page').forEach((pageEl) => {
-        if (pageEl.dataset.rendered !== '1') return;
-        const r = pageEl.getBoundingClientRect();
-        if (r.bottom > bodyRect.top - 400 && r.top < bodyRect.bottom + 400) {
-          pageEl.dataset.rendered = '';
-          renderPdfPage(pageEl, node);
-        }
+        console.warn('[画布] PDF 载入失败', error);
       });
     }
 
@@ -9904,8 +9686,8 @@
 
     window.setTimeout(retryTaskbookFocusLogs, 0);
 
-    function createNodeEl(node) {
-      paintedNodeSelection.delete(node.id);
+    function createNodeEl(node, forExport = false) {
+      if (!forExport) paintedNodeSelection.delete(node.id);
       if (node && node.handText) ensureKoseFont();
       const el = document.createElement('div');
       el.className = 'node';
@@ -9952,7 +9734,7 @@
       if (hiddenGroupNodeIds.has(node.id)) el.classList.add('group-fold-hidden');
       if (hiddenTaskbookNodeIds.has(node.id)) el.classList.add('taskbook-tree-hidden');
 
-      bindNodeEvents(el, node);
+      if (!forExport) bindNodeEvents(el, node);
       return el;
     }
 
@@ -15646,11 +15428,20 @@
     }
 
     // 把所有可见连线描到视口大小的 canvas 上（相机变换 baked 进绘制，不随 surface transform）。
+    function releaseCanvasBacking(canvas) {
+      if (canvas.width !== 1) canvas.width = 1;
+      if (canvas.height !== 1) canvas.height = 1;
+    }
+
     function renderEdgesCanvas() {
       if (!edgesCtx || !EDGE_CANVAS_ON) return;
       if (edgeCanvasRaf != null) {
         cancelAnimationFrame(edgeCanvasRaf);
         edgeCanvasRaf = null;
+      }
+      if (!data.edges.length) {
+        releaseCanvasBacking(edgesCanvas);
+        return;
       }
       const viewportRect = cachedViewportRect();
       const vw = viewportRect.width || 1;
@@ -15755,17 +15546,22 @@
       nodeMap.forEach(function (el, id) { if (!nodeSizeCache.has(id)) cachedNodeSize(el, id); });
     }
 
-    function disposeNodeElement(id, el) {
+    function disposeNodeElement(id, el, keepSize = false) {
       cancelGroupFoldAnimation(id);
       paintedNodeSelection.delete(id);
       disposeViewportAsset(id);
       if (nodeSizeObserver) nodeSizeObserver.unobserve(el);
-      nodeSizeCache.delete(id);
+      if (!keepSize) nodeSizeCache.delete(id);
+      for (const math of el.querySelectorAll('[data-has-math="1"]')) clearMath(math);
       el.remove();
       nodeMap.delete(id);
     }
 
     function reconcileNodes(changes) {
+      const windowed = wantsNodeWindow();
+      if (!changes) for (const id of nodeSizeCache.keys()) {
+        if (!nodeMap.has(id)) nodeSizeCache.delete(id);
+      }
       const seen = new Set();
       const fragment = document.createDocumentFragment();
       data.nodes.forEach((node) => {
@@ -15777,6 +15573,7 @@
         }
         if (el && changes && !changes.nodeIds.has(node.id)) return;
         if (!el) {
+          if (windowed && isWindowableNode(node) && !isTaskbookManagedNodeId(node.id)) return;
           el = createNodeEl(node);
           fragment.appendChild(el);
           nodeMap.set(node.id, el);
@@ -15813,15 +15610,17 @@
           selectedNodeIds.delete(id);
         }
       }
+      if (changes?.topology) for (const id of changes.removedNodeIds) nodeSizeCache.delete(id);
       if (changes && changes.topology) {
         // 恢复删除/类型转换后，保持文件内节点的叠放顺序；常规撤销不搬动 DOM。
-        const ordered = data.nodes.map(function (node) { return nodeMap.get(node.id); });
+        const ordered = data.nodes.map(function (node) { return nodeMap.get(node.id); }).filter(Boolean);
         const current = Array.from(surface.children).filter(function (el) { return el.classList.contains('node'); });
         if (ordered.some(function (el, i) { return el !== current[i]; })) {
           ordered.forEach(function (el) { surface.appendChild(el); });
         }
       }
       if (!changes || changes.topology || changes.contentNodeIds.size) syncDecorationStackingOrder();
+      syncNodeWindow(changes);
     }
 
     function reconcileEdges(changes, deferPaint) {
@@ -15902,6 +15701,7 @@
         return;
       }
       selectionSignature = signature;
+      if (overviewActive || windowMountPending) requestNodeWindowUpdate();
       if (transientMovableDecorId && !selectedNodeIds.has(transientMovableDecorId)) {
         clearTransientMovableDecor();
       }
@@ -15933,7 +15733,6 @@
         const next = nodeMap.get(paintedTransientDecorId);
         if (next) next.classList.add('transient-movable-decor');
       }
-      syncSelectedAttachmentLifecycle();
       paintDifference(paintedEdgeSelection, selectedEdgeIds, function (id, sel) {
         const refs = edgeMap.get(id);
         if (!refs) return;
@@ -16008,6 +15807,10 @@
         selectedInkIds.clear();
       }
       ids.forEach((id) => selectedNodeIds.add(id));
+      if (selectedNodeIds.size === 1) {
+        const node = findNode(selectedNodeIds.values().next().value);
+        if (node) ensureWindowNodeMounted(node);
+      }
       applySelection(false);
     }
     function selectEdges(ids, additive) {
@@ -16075,7 +15878,7 @@
         scheduleMindmapPreviewClose();
         if (isPreviewNode(node)) animatePreviewNodeGeometry(node.id);
       });
-      el.addEventListener('mousedown', (e) => {
+      const onMouseDown = (e) => {
         if (e.button !== 0) return;
         if (mindmapColorBrushState && currentMode() === 'mindmap') {
           e.preventDefault();
@@ -16083,6 +15886,7 @@
           applyMindmapColorBrush(node);
           return;
         }
+        if (!e.altKey && !isSelectionToggleEvent(e)) activateViewportAssetById(node.id);
         const selectOnlyCurrentNode = () => {
           e.stopPropagation();
           if (!selectedNodeIds.has(node.id) || selectedNodeIds.size !== 1) selectNodes([node.id], false);
@@ -16204,7 +16008,9 @@
             toggleNodeStrike(node);
           }, 480);
         }
-      });
+      };
+      el.__canvasMouseDown = onMouseDown;
+      el.addEventListener('mousedown', onMouseDown);
       el.addEventListener('click', (e) => {
         if (consumeSelectionToggleClick(el, e)) {
           e.preventDefault();
@@ -17730,6 +17536,7 @@
       dragPaint = null;
       if (state.changed) restoreDecorResize(state, findNode(state.nodeId));
       settleDecorResize(nodeMap.get(state.nodeId));
+      attachmentRuntime.get(state.nodeId)?.pdf?.resize();
       return true;
     }
 
@@ -18946,14 +18753,19 @@
     function snapshotFrameNodeSizes() {
       const sizes = new Map();
       // 只读不写：浏览器至多在首个 offset 读取时完成一次布局，随后整次框选不再读尺寸。
-      data.nodes.forEach((node) => {
-        const el = nodeMap.get(node.id);
-        sizes.set(node.id, {
-          w: el ? el.offsetWidth : 160,
-          h: el ? el.offsetHeight : 36,
-        });
+      nodeMap.forEach((el, id) => {
+        sizes.set(id, cachedNodeSize(el, id));
       });
       return sizes;
+    }
+
+    function frameNodeCandidates(rect) {
+      if (!nodeWindowEnabled) return data.nodes;
+      const candidates = queryNodeWindow(windowBoundsForBox(rect)).map((entry) => entry.node);
+      nodeMap.forEach((_, id) => {
+        if (!nodeWindowEntries.has(id) && nodeById.has(id)) candidates.push(nodeById.get(id));
+      });
+      return candidates.sort((a, b) => nodeWindowOrder.get(a.id) - nodeWindowOrder.get(b.id));
     }
 
     function nodeIdsInFrame(rect, options) {
@@ -18961,7 +18773,8 @@
       const nodeSizes = options && options.nodeSizes;
       const withDrawing = !forTemplate && drawingSelectionAvailable();
       const out = [];
-      data.nodes.forEach((n) => {
+      frameNodeCandidates(rect).forEach((n) => {
+        if (isCanvasNodeVisuallyHidden(n.id)) return;
         if (referenceOnlyCanvas && isTaskbookNode(n)) return;
         // 锚点平时是隐藏结构，不参与框选；只有锚点工具激活、锚点全部显形时才纳入。
         const selectableAnchor = isEdgeAnchorNode(n)
@@ -18988,10 +18801,10 @@
     }
 
     function frameTouchesOtherObject(rect, nodeSizes) {
-      return data.nodes.some(function (node) {
-        if (!node || isEdgeAnchorNode(node)) return false;
+      return frameNodeCandidates(rect).some(function (node) {
+        if (!node || isEdgeAnchorNode(node) || isCanvasNodeVisuallyHidden(node.id)) return false;
         const el = nodeMap.get(node.id);
-        if (!el || el.hidden || el.offsetParent === null) return false;
+        if (el ? el.hidden || el.offsetParent === null : !nodeWindowEntries.has(node.id)) return false;
         const box = rectFromXY(node, node.x, node.y, nodeSizes && nodeSizes.get(node.id));
         return box.x < rect.x + rect.w
           && box.x + box.w > rect.x
@@ -19434,7 +19247,7 @@
         if (drag.moved) applyDecorResizeDrag(e.clientX, e.clientY);
         settleDecorResize(el);
         if (node && drag.changed) {
-          if (isPdfNode(node)) recrispPdfNode(node);   // 按新尺寸重栅格化可见页，恢复清晰
+          if (isPdfNode(node)) attachmentRuntime.get(node.id)?.pdf?.resize();
           if (isGroupBoxNode(node) && !drag.groupCapsule) refreshSemanticGroupMembershipFromBounds(node);
           pushHistory();
           notify();
@@ -19462,7 +19275,7 @@
       } else if (drag.mode === 'edge-create') {
         const targetEl = document.elementFromPoint(e.clientX, e.clientY);
         const nodeEl = targetEl ? targetEl.closest('.node') : null;
-        const targetId = nodeEl ? nodeEl.dataset.id : null;
+        const targetId = nodeEl ? nodeEl.dataset.id : overviewNodeAt(e)?.id;
         const targetNode = targetId ? findNode(targetId) : null;
         const made = [];
         let taskbookStructureChanged = false;
@@ -19609,6 +19422,7 @@
     function enterNodeEdit(node, isNew, caretPoint) {
       if (readOnlyCanvas) return;
       if (isDecorationNode(node) || isTableNode(node)) return;
+      ensureWindowNodeMounted(node);
       // 已在编辑同一个节点时，双击只移动光标，绝不能用尚未提交的模型值
       // 重建 DOM；否则多行输入会在一次双击中被旧内容覆盖，且不进入历史栈。
       if (editingNodeId === node.id) {
@@ -20579,8 +20393,9 @@
         return;
       }
       if (referenceOnlyCanvas) {
-        const nodeEl = e.target.closest ? e.target.closest('.node') : null;
-        const node = nodeEl && surface.contains(nodeEl) ? findNode(nodeEl.dataset.id) : null;
+        const nodeEl = e.target.closest?.('.node');
+        const node = nodeEl && surface.contains(nodeEl) ? findNode(nodeEl.dataset.id)
+          : (e.target === surface || e.target === viewport ? overviewNodeAt(e) : null);
         e.preventDefault();
         e.stopPropagation();
         if (!node || isTaskbookNode(node)) {
@@ -20629,12 +20444,14 @@
         setDrawTool('select');
         return;
       }
-      const hitEdge = geometryEdgeForEvent(e);
+      const background = e.target === surface || e.target === viewport || e.target === emptyHint || e.target === edgesCanvas;
+      const projected = background ? overviewNodeAt(e) : null;
+      const hitEdge = projected ? null : geometryEdgeForEvent(e);
       if (hitEdge) {
         edgeMap.get(hitEdge.id).handlers.menu(e);
         return;
       }
-      const nodeEl = e.target.closest ? e.target.closest('.node') : null;
+      const nodeEl = projected ? ensureWindowNodeMounted(projected) : e.target.closest?.('.node');
       if (!readOnlyCanvas) {
         const group = nodeEl && surface.contains(nodeEl) ? findNode(nodeEl.dataset.id) : selectedGroupBorderAt(e);
         if (semanticGroupMembers(group).length) {
@@ -22794,40 +22611,300 @@
       };
     }
 
-    // 目标视口（用 target 提前于缓动揭示）在 surface 坐标的范围，已外扩预渲染余量。
-    function cullExpandedRect() {
+    function cameraBounds(scale, panX, panY, margin = 0) {
       const vRect = cachedViewportRect();
-      cullVpW = vRect.width; cullVpH = vRect.height;
-      const x0 = (-targetPanX) / targetScale;
-      const y0 = (-targetPanY) / targetScale;
-      const x1 = (vRect.width - targetPanX) / targetScale;
-      const y1 = (vRect.height - targetPanY) / targetScale;
-      const mx = (x1 - x0) * CULL_MARGIN, my = (y1 - y0) * CULL_MARGIN;
-      return { x0: x0 - mx, y0: y0 - my, x1: x1 + mx, y1: y1 + my };
+      const w = vRect.width / scale, h = vRect.height / scale;
+      return { minX: -panX / scale - w * margin, minY: -panY / scale - h * margin,
+        maxX: -panX / scale + w * (1 + margin), maxY: -panY / scale + h * (1 + margin) };
+    }
+
+    function isWindowableNode(node) {
+      return !!node && (isBodyNode(node) || isIndexNode(node)) && !node.mindmapStyleRole && !node.taskRootId;
+    }
+
+    // 只用于尚未测量的节点。投影节点挂载后的第一轮读取会校准端点和空间索引。
+    function estimateWindowNodeSize(node) {
+      const scale = Number(node.scale) || 1;
+      const inline = editsBodyInline(node);
+      const source = String(inline ? node.body || '' : node.text || '');
+      const hasBody = isCardNode(node) && !!String(node.body || '').trim();
+      const min = isIndexNode(node) ? 210 : isCodeNode(node) ? 248 : isStickyNode(node) ? 150
+        : isPreviewNode(node) ? 168 : hasBody ? 176 : 80;
+      const max = isCodeNode(node) ? 520 : isStickyNode(node) ? 360 : isPreviewNode(node) ? 280 : 300;
+      const font = 14.5 * scale * (Number(node.fontScale) || 1);
+      const horizontal = (isIndexNode(node) || isPreviewNode(node) ? 40 : inline ? 33 : 28) * scale + 2;
+      const fontUnits = (line) => line.replace(/[^\x00-\x7f]/g, 'mm').length * 0.52;
+      const estimateLines = (text, width) => {
+        let count = 0;
+        for (const line of text.slice(0, 2048).split('\n')) count += Math.max(1, Math.ceil(fontUnits(line) * font / width));
+        return text.length > 2048 ? Math.max(count, 30) : count;
+      };
+      let longest = 0;
+      const widthSource = hasBody ? source + '\n' + String(node.body).slice(0, 512) : source;
+      for (const line of widthSource.slice(0, 768).split('\n')) longest = Math.max(longest, fontUnits(line) * font);
+      const contentW = Number(node.width) > 0 ? clamp(Math.round(Number(node.width)), bodyMinWidth(node), BODY_MAX_W)
+        : clamp(longest, min * scale, max * scale);
+      const textW = Math.max(40, contentW);
+      const vertical = (isIndexNode(node) ? 32 : isPreviewNode(node) ? 26 : inline ? 31 : 16) * scale + 2;
+      const bodyHeight = Number(node.bodyHeight) > 0 ? clamp(Math.round(Number(node.bodyHeight)), BODY_MIN_H, BODY_MAX_H) : 0;
+      let height = inline && bodyHeight ? bodyHeight : Math.min(560 * scale, estimateLines(source, textW) * font * 1.5);
+      if (isIndexNode(node)) height += 31 * scale;
+      if (hasBody) height += (bodyHeight || Math.min(560 * scale, estimateLines(String(node.body), textW) * font * 1.5)) + 16 * scale;
+      if (!hasBody && !inline && !isIndexNode(node) && !isPreviewNode(node) && bodyHeight) height = bodyHeight;
+      return { w: Math.ceil(contentW + horizontal), h: Math.ceil(Math.max(height + vertical, node.archiveCover ? 88 * scale : 0)) };
+    }
+
+    function windowBoundsForBox(box) {
+      return { minX: box.x, minY: box.y, maxX: box.x + box.w, maxY: box.y + box.h };
+    }
+
+    function windowBoundsOverlap(a, b) {
+      return a.minX <= b.maxX && a.maxX >= b.minX && a.minY <= b.maxY && a.maxY >= b.minY;
+    }
+
+    function refreshNodeWindowEntry(id) {
+      if (!nodeWindowEnabled) return;
+      const old = nodeWindowEntries.get(id);
+      if (old) {
+        if (old.keys) for (const key of old.keys) {
+          const bucket = nodeWindowGrid.get(key);
+          bucket.delete(id);
+          if (!bucket.size) nodeWindowGrid.delete(key);
+        }
+        else nodeWindowOverflow.delete(id);
+        nodeWindowEntries.delete(id);
+      }
+      const node = nodeById.get(id);
+      if (!isWindowableNode(node) || isCanvasNodeVisuallyHidden(id) || isTaskbookManagedNodeId(id)) return;
+      const bounds = windowBoundsForBox(nodeRect(node));
+      const keys = edgeGridKeys(bounds, EDGE_GRID_MAX_CELLS);
+      nodeWindowEntries.set(id, { node, bounds, keys });
+      if (!keys) { nodeWindowOverflow.add(id); return; }
+      for (const key of keys) {
+        let bucket = nodeWindowGrid.get(key);
+        if (!bucket) { bucket = new Set(); nodeWindowGrid.set(key, bucket); }
+        bucket.add(id);
+      }
+    }
+
+    function wantsNodeWindow() {
+      // 布局命令依赖已挂载的导图节点；切入导图时保留完整测量路径。
+      return data.nodes.length > CULL_MIN_NODES && currentMode() !== 'mindmap' && !overviewUnavailable;
+    }
+
+    function syncNodeWindow(changes) {
+      const enabled = wantsNodeWindow();
+      if (!enabled && !nodeWindowEnabled) return false;
+      const rebuild = enabled !== nodeWindowEnabled || !changes || changes.topology || changes.taskbook;
+      nodeWindowEnabled = enabled;
+      if (rebuild) {
+        nodeWindowEntries.clear(); nodeWindowGrid.clear(); nodeWindowOverflow.clear();
+        nodeSizeEstimates.clear();
+        nodeWindowOrder.clear();
+        data.nodes.forEach((node, i) => nodeWindowOrder.set(node.id, i));
+      }
+      if (changes) for (const id of changes.contentNodeIds) {
+        nodeSizeEstimates.delete(id);
+        if (!nodeMap.has(id)) nodeSizeCache.delete(id);
+      }
+      if (enabled) {
+        if (rebuild) nodeWindowOrder.forEach((_, id) => refreshNodeWindowEntry(id));
+        else changes.nodeIds.forEach(refreshNodeWindowEntry);
+      }
+      return rebuild || !!changes?.nodeIds.size;
+    }
+
+    function queryNodeWindow(bounds) {
+      const found = [];
+      const keys = edgeGridKeys(bounds, Math.max(16, Math.min(4096, nodeWindowGrid.size)));
+      const append = (id) => {
+        const entry = nodeWindowEntries.get(id);
+        if (entry && windowBoundsOverlap(entry.bounds, bounds)) found.push(entry);
+      };
+      if (!keys) nodeWindowEntries.forEach((_, id) => append(id));
+      else {
+        const candidates = new Set(nodeWindowOverflow);
+        for (const key of keys) nodeWindowGrid.get(key)?.forEach((id) => candidates.add(id));
+        candidates.forEach(append);
+      }
+      return found;
+    }
+
+    function mountWindowNodes(nodes) {
+      if (!nodes.length) return;
+      const order = (id) => nodeWindowOrder.get(id) ?? data.nodes.length;
+      nodes.sort((a, b) => order(a.id) - order(b.id));
+      const existing = [...surface.children].filter((el) => el.classList.contains('node'));
+      let cursor = 0;
+      const mounted = [];
+      for (const node of nodes) {
+        if (nodeMap.has(node.id)) continue;
+        const el = createNodeEl(node);
+        while (cursor < existing.length && order(existing[cursor].dataset.id) < order(node.id)) cursor++;
+        surface.insertBefore(el, existing[cursor] || null);
+        nodeMap.set(node.id, el);
+        if (nodeSizeObserver) nodeSizeObserver.observe(el);
+        if (selectedNodeIds.has(node.id)) {
+          el.classList.add('selected');
+          paintedNodeSelection.add(node.id);
+        }
+        if (searchOpen) {
+          el.classList.toggle('search-match', searchMatches.includes(node.id));
+          el.classList.toggle('search-current', searchMatches[searchIndex] === node.id);
+        }
+        if (indexReaderLitNodeIds.has(node.id)) el.classList.add('index-reader-target');
+        mounted.push(node);
+      }
+      const resized = new Set();
+      for (const node of mounted) {
+        const before = cachedNodeSize(null, node.id);
+        nodeSizeCache.delete(node.id);
+        const measured = cachedNodeSize(nodeMap.get(node.id), node.id);
+        if (before.w !== measured.w || before.h !== measured.h) resized.add(node.id);
+        refreshNodeWindowEntry(node.id);
+      }
+      if (resized.size) {
+        contentBoundsCache = sceneGeometryCache = null;
+        edgesIncidentTo(resized).forEach((edge) => { if (edgeMap.has(edge.id)) updateEdgePath(edge); });
+        redrawMinimap();
+      }
+    }
+
+    function ensureWindowNodeMounted(node) {
+      if (nodeWindowEntries.has(node.id) && !nodeMap.has(node.id)) mountWindowNodes([node]);
+      return nodeMap.get(node.id);
+    }
+
+    function requestNodeWindowUpdate() {
+      if (nodeWindowRaf != null || document.hidden || document.documentElement.dataset.desktopMinimized === '1') return;
+      nodeWindowRaf = requestAnimationFrame(function () {
+        nodeWindowRaf = null;
+        updateCulling();
+        renderNodeOverview();
+      });
+    }
+
+    function updateNodeWindow() {
+      if (nodeWindowRaf != null) { cancelAnimationFrame(nodeWindowRaf); nodeWindowRaf = null; }
+      windowMountPending = false;
+      if (!nodeWindowEnabled) {
+        overviewActive = false;
+        if (nodeWindowOrder.size) mountWindowNodes(data.nodes.filter((node) => !nodeMap.has(node.id)));
+        return;
+      }
+      const visible = queryNodeWindow(cameraBounds(curScale, curPanX, curPanY));
+      overviewActive = overviewActive ? curScale < .42 && visible.length >= 220
+        : curScale <= .35 && visible.length > 300;
+      const desired = new Set();
+      const pinned = new Set([editingNodeId, revealedWindowNodeId]);
+      if (selectedNodeIds.size === 1) pinned.add(selectedNodeIds.values().next().value);
+      const focused = document.activeElement;
+      nodeMap.forEach((el, id) => {
+        if (el.contains(focused) || drag?.starts?.has(id) || drag?.nodeId === id) pinned.add(id);
+      });
+      if (!overviewActive) {
+        for (const item of visible) desired.add(item.node.id);
+        const add = (item) => desired.add(item.node.id);
+        queryNodeWindow(cameraBounds(curScale, curPanX, curPanY, CULL_MARGIN)).forEach(add);
+        queryNodeWindow(cameraBounds(targetScale, targetPanX, targetPanY, CULL_MARGIN)).forEach(add);
+      }
+      for (const id of pinned) if (nodeWindowEntries.has(id)) desired.add(id);
+      const missing = [];
+      desired.forEach((id) => { if (!nodeMap.has(id)) missing.push(nodeById.get(id)); });
+      const limit = nodeMap.size ? 48 : 120;
+      windowMountPending = missing.length > limit;
+      mountWindowNodes(missing.slice(0, limit));
+      nodeMap.forEach((el, id) => {
+        if (isWindowableNode(nodeById.get(id)) && !isTaskbookManagedNodeId(id) && !desired.has(id) && !pinned.has(id)) {
+          disposeNodeElement(id, el, true);
+        }
+      });
+      if (windowMountPending) requestNodeWindowUpdate();
+    }
+
+    function nodeOverviewContext() {
+      if (overviewCtx || overviewUnavailable) return overviewCtx;
+      overviewCanvas = document.createElement('canvas');
+      overviewCanvas.className = 'canvas-node-overview';
+      overviewCanvas.setAttribute('aria-hidden', 'true');
+      overviewCtx = overviewCanvas.getContext('2d');
+      if (overviewCtx) viewport.insertBefore(overviewCanvas, surface);
+      else { overviewUnavailable = true; syncNodeWindow(); updateNodeWindow(); }
+      return overviewCtx;
+    }
+
+    function renderNodeOverview() {
+      if (!overviewActive && !windowMountPending) {
+        if (overviewCanvas) { overviewCanvas.hidden = true; releaseCanvasBacking(overviewCanvas); }
+        return;
+      }
+      const ctx = nodeOverviewContext();
+      if (!ctx) return;
+      overviewCanvas.hidden = false;
+      const rect = cachedViewportRect();
+      const dpr = window.devicePixelRatio || 1;
+      const width = Math.max(1, Math.round(rect.width * dpr));
+      const height = Math.max(1, Math.round(rect.height * dpr));
+      if (overviewCanvas.width !== width) overviewCanvas.width = width;
+      if (overviewCanvas.height !== height) overviewCanvas.height = height;
+      ctx.resetTransform();
+      ctx.clearRect(0, 0, width, height);
+      ctx.setTransform(dpr * curScale, 0, 0, dpr * curScale, dpr * curPanX, dpr * curPanY);
+      const dark = document.body.classList.contains('dark-semantic-ui');
+      const shown = queryNodeWindow(cameraBounds(curScale, curPanX, curPanY));
+      shown.sort((a, b) => nodeWindowOrder.get(a.node.id) - nodeWindowOrder.get(b.node.id));
+      for (const { node, bounds } of shown) {
+        if (nodeMap.has(node.id)) continue;
+        const width = bounds.maxX - bounds.minX, height = bounds.maxY - bounds.minY;
+        ctx.fillStyle = node.bgColor || (Object.hasOwn(minimapColors, node.color) ? minimapColors[node.color] : dark ? '#383b36' : '#fcfbf8');
+        ctx.globalAlpha = node.opacity ?? 1;
+        if (!node.hideChrome) ctx.fillRect(bounds.minX, bounds.minY, width, height);
+        ctx.globalAlpha = 1;
+        ctx.strokeStyle = selectedNodeIds.has(node.id) ? (dark ? '#ffffff' : '#1a1a1a')
+          : node.borderColor || (dark ? '#777b72' : '#c0bdb4');
+        ctx.lineWidth = (selectedNodeIds.has(node.id) ? 1.5 : .6) / curScale;
+        ctx.strokeRect(bounds.minX, bounds.minY, width, height);
+      }
+    }
+
+    function overviewNodeAt(event) {
+      if (!overviewActive && !windowMountPending) return null;
+      const point = clientToSurface(event.clientX, event.clientY);
+      const candidates = queryNodeWindow({ minX: point.x, maxX: point.x, minY: point.y, maxY: point.y });
+      let top = null;
+      for (const { node } of candidates) {
+        if (!nodeMap.has(node.id) && (!top || nodeWindowOrder.get(node.id) > nodeWindowOrder.get(top.id))) top = node;
+      }
+      return top;
     }
 
     // 精确重算裁剪集（按视口移动阈值或节点增删触发，不是每帧）。
     function updateCulling() {
       if (!surface) return;
+      updateNodeWindow();
       if (data.nodes.length <= CULL_MIN_NODES) {
         if (cullActive) { nodeMap.forEach((el) => el.classList.remove('culled')); cullActive = false; }
         return;
       }
       cullActive = true;
-      const r = cullExpandedRect();
-      data.nodes.forEach((n) => {
-        const el = nodeMap.get(n.id);
-        if (!el) return;
+      const r = cameraBounds(targetScale, targetPanX, targetPanY, CULL_MARGIN);
+      const current = cameraBounds(curScale, curPanX, curPanY, CULL_MARGIN);
+      nodeMap.forEach((el, id) => {
+        const n = nodeById.get(id);
+        if (!n) return;
         let visible;
-        if (selectedNodeIds.has(n.id) || editingNodeId === n.id) {
+        if (nodeWindowEntries.has(id) || selectedNodeIds.has(id) || editingNodeId === id) {
           visible = true;                         // 选中 / 编辑中的节点永不裁，拖动也不会闪隐
         } else {
-          const box = nodeRect(n);
-          visible = !(box.x > r.x1 || box.x + box.w < r.x0 || box.y > r.y1 || box.y + box.h < r.y0);
+          const box = windowBoundsForBox(nodeRect(n));
+          visible = windowBoundsOverlap(box, r) || windowBoundsOverlap(box, current);
         }
         el.classList.toggle('culled', !visible);
       });
+      const viewportSize = cachedViewportRect();
+      cullVpW = viewportSize.width; cullVpH = viewportSize.height;
       lastCullPanX = targetPanX; lastCullPanY = targetPanY; lastCullScale = targetScale;
+      lastWindowPanX = curPanX; lastWindowPanY = curPanY; lastWindowScale = curScale;
     }
 
     // applyViewport 每帧调用：纯算术守卫，移动/缩放超阈值才触发一次 O(N) 重算（不读布局）。
@@ -22838,7 +22915,10 @@
       const movedY = Math.abs(targetPanY - lastCullPanY) / targetScale;
       const scaleChanged = !(lastCullScale > 0) || Math.abs(targetScale - lastCullScale) / lastCullScale > 0.12;
       const thX = (cullVpW / targetScale) * 0.4, thY = (cullVpH / targetScale) * 0.4;
-      if (scaleChanged || movedX > thX || movedY > thY) updateCulling();
+      const currentMoved = nodeWindowEnabled && (Math.abs(curPanX - lastWindowPanX) > cullVpW * .3
+        || Math.abs(curPanY - lastWindowPanY) > cullVpH * .3 || Math.abs(curScale - lastWindowScale) > curScale * .1
+        || (curScale <= .35 && lastWindowScale > .35) || (curScale >= .42 && lastWindowScale < .42));
+      if (scaleChanged || movedX > thX || movedY > thY || currentMoved) updateCulling();
     }
 
     // 世界→小地图映射：包围盒(节点 ∪ 可见区域) → 缩放/偏移。尺寸全走缓存，零强制回流。
@@ -22899,20 +22979,74 @@
       minimapViewbox.style.height = vbH + 'px';
     }
 
-    // 完整重画：重算映射 + 同步所有节点小方块 + 取景框。节点增删改/拖动后调用。
+    const minimapColors = {
+      gray: '#c9c9c5', blue: '#aac3ea', green: '#a6d3b0',
+      yellow: '#efd066', red: '#ed8f89', purple: '#c1aae6',
+    };
+
+    function minimapDrawingContext(bitmap, ctx) {
+      const dpr = window.devicePixelRatio || 1;
+      const width = Math.max(1, Math.round(minimapSize.w * dpr));
+      const height = Math.max(1, Math.round(minimapSize.h * dpr));
+      if (bitmap.width !== width) bitmap.width = width;
+      if (bitmap.height !== height) bitmap.height = height;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, minimapSize.w, minimapSize.h);
+      return ctx;
+    }
+
+    function paintMinimapNode(ctx, node, box, mapping) {
+      ctx.fillStyle = Object.hasOwn(minimapColors, node.color) ? minimapColors[node.color] : 'rgba(0, 0, 0, 0.22)';
+      const { s, ox, oy, minX, minY } = mapping;
+      ctx.fillRect(ox + (box.x - minX) * s, oy + (box.y - minY) * s,
+        Math.max(2, box.w * s), Math.max(2, box.h * s));
+    }
+
+    function paintMinimapBitmap() {
+      if (minimapPaintRaf != null) cancelAnimationFrame(minimapPaintRaf);
+      minimapPaintRaf = null;
+      if (!mmMap || minimap.hidden) return;
+      mmMap = computeMinimapMapping();
+      const ctx = minimapDrawingContext(minimapBitmap, minimapCtx);
+      minimapBitmapDpr = window.devicePixelRatio || 1;
+      minimapNodeMapping = mmMap;
+      minimapNodes.style.transform = '';
+      for (const node of data.nodes) {
+        if (isEdgeAnchorNode(node) || isCanvasNodeVisuallyHidden(node.id) || minimapDragCoords?.has(node.id)) continue;
+        paintMinimapNode(ctx, node, nodeRect(node), mmMap);
+      }
+      placeMinimapViewbox();
+    }
+
+    // 合并同一帧的多次内容变化，相机移动单独变换已绘制的节点层。
     function redrawMinimap(changes, reuseBounds) {
       if (!minimap || !minimapNodes || !minimapViewbox) return;
       if (minimapRebaseTimer != null) { clearTimeout(minimapRebaseTimer); minimapRebaseTimer = null; }
       if (!reuseBounds) contentBoundsCache = null;
       if (!hasMinimapNodes()) {
         if (!minimap.hidden) minimap.hidden = true;
+        if (minimapCtx) {
+          releaseCanvasBacking(minimapBitmap);
+          minimapNodeMapping = mmMap = null;
+          minimapDragCoords = null;
+          if (minimapDragBitmap) { minimapDragBitmap.remove(); minimapDragBitmap = null; }
+        }
         return;
       }
       if (minimap.hidden) minimap.hidden = false;
 
+      if (minimapCtx) {
+        minimapDragCoords = null;
+        if (minimapDragBitmap) { minimapDragBitmap.remove(); minimapDragBitmap = null; }
+        if (!mmMap) { mmMap = computeMinimapMapping(); placeMinimapViewbox(); }
+        if (minimapPaintRaf == null && !document.hidden && document.documentElement.dataset.desktopMinimized !== '1') {
+          minimapPaintRaf = requestAnimationFrame(paintMinimapBitmap);
+        }
+        return;
+      }
       const nextMapping = computeMinimapMapping();
-      const incremental = changes && !changes.topology && sameMinimapMapping(nextMapping, minimapNodeMapping);
       mmMap = nextMapping;
+      const incremental = changes && !changes.topology && sameMinimapMapping(nextMapping, minimapNodeMapping);
       minimapNodeMapping = nextMapping;
       minimapNodes.style.transform = '';
       const ox = mmMap.ox, oy = mmMap.oy, s = mmMap.s, minX = mmMap.minX, minY = mmMap.minY;
@@ -22953,6 +23087,24 @@
       if (!hasMinimapNodes()) { redrawMinimap(); return; }
       if (!mmMap || minimap.hidden) redrawMinimap();
       if (!mmMap) return;
+      if (minimapCtx) {
+        const needsBase = !minimapDragCoords || minimapDragCoords.size !== liveCoords.size
+          || [...liveCoords.keys()].some((id) => !minimapDragCoords.has(id));
+        minimapDragCoords = liveCoords;
+        if (!minimapDragBitmap) {
+          minimapDragBitmap = document.createElement('canvas');
+          minimapNodes.appendChild(minimapDragBitmap);
+        }
+        if (needsBase || minimapPaintRaf != null) paintMinimapBitmap();
+        const ctx = minimapDrawingContext(minimapDragBitmap, minimapDragBitmap.getContext('2d'));
+        liveCoords.forEach((pos, id) => {
+          const node = findNode(id);
+          if (!node || isEdgeAnchorNode(node) || isCanvasNodeVisuallyHidden(id)) return;
+          paintMinimapNode(ctx, node, rectFromXY(node, pos.x, pos.y), minimapNodeMapping);
+        });
+        placeMinimapViewbox();
+        return;
+      }
       const ox = mmMap.ox, oy = mmMap.oy, s = mmMap.s, minX = mmMap.minX, minY = mmMap.minY;
       let needsFullRedraw = false;
       liveCoords.forEach((pos, id) => {
@@ -22973,6 +23125,7 @@
 
     function updateMinimapViewport() {
       if (!minimap || !minimapNodes || !minimapViewbox) return;
+      if (minimapCtx && minimapBitmapDpr !== (window.devicePixelRatio || 1)) { redrawMinimap(null, true); return; }
       if (!minimapNodeMapping || !hasMinimapNodes()) { redrawMinimap(); return; }
       const next = computeMinimapMapping();
       mmMap = next;
@@ -22982,9 +23135,13 @@
       const x = next.ox + (base.minX - next.minX) * next.s - base.ox * ratio;
       const y = next.oy + (base.minY - next.minY) * next.s - base.oy * ratio;
       minimapNodes.style.transformOrigin = '0 0';
-      minimapNodes.style.transform = 'translate(' + x + 'px,' + y + 'px) scale(' + ratio + ')';
+      const alreadyAligned = sameMinimapMapping(next, base);
+      minimapNodes.style.transform = alreadyAligned ? '' : 'translate(' + x + 'px,' + y + 'px) scale(' + ratio + ')';
       placeMinimapViewbox();
+      if (minimapDragCoords) return;
       if (minimapRebaseTimer != null) clearTimeout(minimapRebaseTimer);
+      minimapRebaseTimer = null;
+      if (alreadyAligned) return;
       minimapRebaseTimer = setTimeout(function () {
         minimapRebaseTimer = null;
         if (!sameMinimapMapping(mmMap, minimapNodeMapping)) redrawMinimap(null, true);
@@ -24158,6 +24315,12 @@
       // 绑在 viewport 上：surface 框外（含负坐标区）的空白处也能建节点
       if (e.target !== surface && e.target !== viewport && e.target !== emptyHint && e.target !== edgesCanvas) return;
       if (lastPointerType === 'pen') return;   // 手写笔双击不建节点（防批注时误触；鼠标/触摸照常）
+      const projected = overviewNodeAt(e);
+      if (projected) {
+        e.preventDefault();
+        enterNodeEdit(projected, false, { x: e.clientX, y: e.clientY });
+        return;
+      }
       const hitEdge = geometryEdgeForEvent(e);
       if (hitEdge) {
         const refs = edgeMap.get(hitEdge.id);
@@ -24202,6 +24365,16 @@
         e.preventDefault();
         e.stopPropagation();
         return;
+      }
+      if ((e.button === 0 || e.button === 2) && drawTool === 'select' && !rulerHitAtClient(e.clientX, e.clientY)) {
+        const projected = overviewNodeAt(e);
+        if (projected) {
+          const el = ensureWindowNodeMounted(projected);
+          if (e.button === 0) el?.__canvasMouseDown?.(e);
+          else { e.preventDefault(); selectNodes([projected.id], false); }
+          renderNodeOverview();
+          return;
+        }
       }
       const hitEdge = geometryEdgeForEvent(e);
       if (hitEdge && !rulerHitAtClient(e.clientX, e.clientY)) {
@@ -25272,14 +25445,34 @@
     window.addEventListener('keyup', onKeyUp, true);
     window.addEventListener('paste', onPaste, true);
     window.addEventListener('blur', onWindowBlur);
-    window.addEventListener('pagehide', onWindowBlur);
-    document.addEventListener('visibilitychange', function () { if (document.hidden) onWindowBlur(); });
+    function pauseNodeProjection() {
+      if (nodeWindowRaf != null) cancelAnimationFrame(nodeWindowRaf);
+      if (minimapPaintRaf != null) cancelAnimationFrame(minimapPaintRaf);
+      if (minimapRebaseTimer != null) clearTimeout(minimapRebaseTimer);
+      nodeWindowRaf = minimapPaintRaf = minimapRebaseTimer = null;
+    }
+
+    function resumeNodeProjection() {
+      if (nodeWindowEnabled) requestNodeWindowUpdate();
+      redrawMinimap(null, true);
+    }
+
+    window.addEventListener('pagehide', function () { pauseViewportAssets(); onWindowBlur(); pauseNodeProjection(); });
+    window.addEventListener('pageshow', function (event) {
+      if (event.persisted) { resumeViewportAssets(); resumeNodeProjection(); }
+    });
+    document.addEventListener('visibilitychange', function () {
+      if (document.hidden) { pauseViewportAssets(); onWindowBlur(); pauseNodeProjection(); }
+      else { resumeViewportAssets(); resumeNodeProjection(); }
+    });
     window.addEventListener('canvasdesktop:visibility', function () {
       if (document.documentElement.dataset.desktopMinimized === '1') {
+        pauseViewportAssets();
+        pauseNodeProjection();
         cancelGroupFoldAnimations();
         cancelDrawingGesture();
         cancelDecorResize();
-      }
+      } else { resumeViewportAssets(); resumeNodeProjection(); }
     });
     document.addEventListener('editor:modechange', cancelGroupFoldAnimations);
     window.addEventListener('resize', refreshViewportRect);
@@ -25292,9 +25485,11 @@
     const viewportSizeObserver = (typeof ResizeObserver === 'function')
       ? new ResizeObserver(function () {
         refreshViewportRect();
+        probeViewportAssets();
         lastCullPanX = NaN;
         renderCoordinatePlane();
         requestEdgesCanvasRender();
+        if (nodeWindowEnabled) requestNodeWindowUpdate();
         positionDrawingToolbar();
       })
       : null;
@@ -25309,6 +25504,7 @@
     if (minimapSizeObserver) minimapSizeObserver.observe(minimap);
     // 从外部编辑器改完 MD 回到画布：重渲那几篇附件（重新校验内容指纹，失效标注自动判废）。
     window.addEventListener('focus', function () {
+      attachmentRuntime.forEach((runtime) => { if (runtime.near) void runtime.pdf?.refresh(); });
       if (!mdExternalPending.size) return;
       const ids = Array.from(mdExternalPending);
       mdExternalPending.clear();
@@ -25731,6 +25927,11 @@
       // 模式切换是明确边界：先把尚未完成的脑图滑行动画结算到数据终点，
       // 避免切回普通后第一次拖动节点/分组时从动画中间位置突然跳走。
       finishMindmapGlide();
+      if (wantsNodeWindow() !== nodeWindowEnabled) {
+        syncNodeWindow();
+        updateCulling();
+        renderNodeOverview();
+      }
       hideRulerAngleMenu();
       if (mode !== 'normal') setRulerSelected(false);
       if (mode !== 'normal') clearTimerSelection();
@@ -25821,7 +26022,7 @@
     };
     global.CanvasModule.setFilePath = function (nextPath) {
       filePath = nextPath || filePath;
-      data.nodes.filter(isImageNode).forEach(function (node) {
+      data.nodes.filter((node) => isImageNode(node) || isAttachmentNode(node)).forEach(function (node) {
         const el = nodeMap.get(node.id);
         if (el) renderDecoration(el, node);
       });
@@ -25869,7 +26070,7 @@
     global.CanvasModule.removeArchivedNodes = removeArchivedNodes;
     global.CanvasModule.revealNode = function (nodeId) {
       const node = findNode(nodeId);
-      if (!node || (isDecorationNode(node) && !isAttachmentNode(node))) return false;   // 附件可定位，图案/图片不行
+      if (!node || (isDecorationNode(node) && !isAttachmentNode(node) && !isImageNode(node))) return false;
       selectNodes([nodeId], false);
       centerOnNode(nodeId);
       return true;
@@ -26878,12 +27079,27 @@
     // 收录：节点 / 连线 / 墨迹 / 图片 / 盒子 / 色块 / 背景；跳过 PDF 附件；数学公式暂作降级。
     // 原理：克隆 surface → 内联图片与 styles.css → 塞进 <svg><foreignObject> → 画到 canvas → toBlob。
     // （已实测本机 WebView2/Edge 下 foreignObject→canvas 不污染、可正常导出 PNG。）
-    global.CanvasModule.exportImage = function (opts) {
+    global.CanvasModule.exportImage = async function (opts) {
       opts = opts || {};
       cancelDrawingGesture();
       cancelDecorResize();
       if (editingNodeId !== null) commitNodeEdit();
       if (editingEdgeId !== null) commitEdgeEdit();
+
+      const clone = surface.cloneNode(true);
+      const hidden = new Set(data.nodes.filter((node) => isCanvasNodeVisuallyHidden(node.id)).map((node) => node.id));
+      const missing = data.nodes.filter((node) => !nodeMap.has(node.id) && !hidden.has(node.id)).map(cloneNode);
+      const nodeRecords = missing.length ? data.nodes.map(cloneNode) : data.nodes;
+      const edgeRecords = missing.length ? data.edges.map(cloneEdge) : data.edges;
+      const exportById = missing.length ? new Map(nodeRecords.map((node) => [node.id, node])) : nodeById;
+      const exportNodeRects = new Map();
+      const measuredForExport = new Set();
+      if (missing.length) {
+        nodeMap.forEach((_, id) => {
+          const node = exportById.get(id);
+          if (node) exportNodeRects.set(id, nodeRect(node));
+        });
+      }
 
       // 1) 内容包围盒（节点 + 墨迹 + 连线，跳过 PDF）
       const inkBox = inkBounds();
@@ -26907,26 +27123,65 @@
         const pad = item.points && inkStrokeFilled(item) ? 0 : item.points || !inkArrowHasHead(item) ? width / 2 : width * 3;
         includeExportBounds({ minX: box.x - pad, minY: box.y - pad, maxX: box.x + box.w + pad, maxY: box.y + box.h + pad });
       });
-      data.nodes.forEach(function (n) {
-        if (n.kind === 'pdf' || isEdgeAnchorNode(n) || isCanvasNodeVisuallyHidden(n.id)) return;
+
+      if (missing.length) {
+        const staging = surface.cloneNode(false);
+        staging.removeAttribute('data-role');
+        staging.inert = true;
+        staging.style.cssText = 'position:absolute;visibility:hidden;pointer-events:none;transform:none;will-change:auto;';
+        const staged = new Map();
+        for (const node of missing) {
+          const el = createNodeEl(node, true);
+          staged.set(node.id, el);
+          staging.appendChild(el);
+        }
+        viewport.appendChild(staging);
+        try {
+          const formulas = [...staging.querySelectorAll('[data-has-math="1"]')];
+          const math = formulas.length ? new Promise((resolve) => whenMathReady(resolve, formulas[0]))
+            .then(() => Promise.all(formulas.map(typesetMath))) : Promise.resolve();
+          await Promise.all([math, renderMermaidDiagrams(staging)]);
+          for (const node of missing) {
+            const el = staged.get(node.id);
+            exportNodeRects.set(node.id, rectFromXY(node, node.x, node.y, { w: el.offsetWidth, h: el.offsetHeight }));
+            measuredForExport.add(node.id);
+          }
+          formulas.forEach(clearMath);
+          const existing = new Map();
+          for (const el of clone.children) if (el.classList.contains('node')) existing.set(el.dataset.id, el);
+          for (const node of nodeRecords) {
+            const el = existing.get(node.id) || staged.get(node.id);
+            if (el) clone.appendChild(el);
+          }
+        } finally {
+          staging.remove();
+        }
+      }
+
+      nodeRecords.forEach(function (n) {
+        if (n.kind === 'pdf' || isEdgeAnchorNode(n) || hidden.has(n.id)) return;
         const sketch = isCanvasSketch(n);
-        const box = sketch ? drawingBounds({ ink: [], shapes: [n] }) : nodeRect(n);
+        const box = sketch ? drawingBounds({ ink: [], shapes: [n] }) : exportNodeRects.get(n.id) || nodeRect(n);
         const pad = sketch ? (Number(n.borderWidth) || 3.2) / 2 : 0;
         includeExportBounds({ minX: box.x - pad, minY: box.y - pad, maxX: box.x + box.w + pad, maxY: box.y + box.h + pad });
       });
 
       const exportEdges = [];
-      data.edges.forEach(function (edge) {
-        const src = findNode(edge.from);
-        const tgt = findNode(edge.to);
+      edgeRecords.forEach(function (edge) {
+        const src = exportById.get(edge.from);
+        const tgt = exportById.get(edge.to);
         if (!src || !tgt || src.kind === 'pdf' || tgt.kind === 'pdf') return;
-        if (hiddenMindmapNodeIds.has(edge.from) || hiddenMindmapNodeIds.has(edge.to)
-            || hiddenGroupNodeIds.has(edge.from) || hiddenGroupNodeIds.has(edge.to)
-            || hiddenTaskbookNodeIds.has(edge.from) || hiddenTaskbookNodeIds.has(edge.to)) return;
-        const rects = edgeCanvasRects(edge);
+        if (hidden.has(edge.from) || hidden.has(edge.to)) return;
+        const rects = { srcRect: edgeEndpointRect(src, exportNodeRects.get(src.id) || nodeRect(src)),
+          tgtRect: edgeEndpointRect(tgt, exportNodeRects.get(tgt.id) || nodeRect(tgt)) };
         if (!rects) return;
         const geom = edgeGeom(edge, rects.srcRect, rects.tgtRect);
-        const midpoint = cachedEdgeMidpoint(edge, geom);
+        let midpoint = cachedEdgeMidpoint(edge, geom);
+        if (edgeNeedsExactMidpoint(edge) && (measuredForExport.has(src.id) || measuredForExport.has(tgt.id))) {
+          const path = document.createElementNS(SVG_NS, 'path');
+          path.setAttribute('d', geom.d);
+          midpoint = measureEdgePathMidpoint(path, midpoint);
+        }
         const points = edgeCanvasPoints(edge, rects);
         const bounds = edgeCanvasBounds(edge, rects, points);
         exportEdges.push({ edge: edge, geom: geom, midpoint: midpoint, points: points, bounds: bounds });
@@ -26955,7 +27210,6 @@
       if (!(scale > 0)) scale = 1;
 
       // 2) 克隆 surface，重置 transform 让内容落到 (PAD,PAD)
-      const clone = surface.cloneNode(true);
       clone.style.transform = 'translate(' + (PAD - minX) + 'px,' + (PAD - minY) + 'px)';
       clone.style.transformOrigin = '0 0';
       clone.style.transition = 'none';
@@ -28872,9 +29126,13 @@
       global.__relatumPerfSnapshot = function () {
         let activeMarkdown = 0;
         let activePdf = 0;
+        let pdfDocuments = 0;
         attachmentRuntime.forEach(function (runtime) {
           if (!runtime.active) return;
-          if (runtime.kind === 'pdf') activePdf += 1;
+          if (runtime.kind === 'pdf') {
+            activePdf += 1;
+            if (runtime.pdf?.activeDocument) pdfDocuments += 1;
+          }
           else activeMarkdown += 1;
         });
         let activeImages = 0;
@@ -28894,7 +29152,7 @@
             markdown: activeMarkdown,
             pdf: activePdf,
             markdownInflight: markdownInflight.size,
-            pdfDocuments: attachPdfState.size,
+            pdfDocuments,
             pdfCanvases: surface.querySelectorAll('.attach-page canvas').length,
             pdfPagePlaceholders: surface.querySelectorAll('.attach-page').length,
           },

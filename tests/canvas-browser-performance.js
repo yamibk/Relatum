@@ -119,15 +119,19 @@ async function openingGeometryChecks(browser, config) {
         });
         return { paints: __testOpeningPaints, transform: surface.style.transform, scale: camera.a,
           center: [(viewport.width / 2 - camera.e) / camera.a, (viewport.height / 2 - camera.f) / camera.a],
-          cullMismatches, fullyVisible, minimapNodes: document.querySelectorAll('.minimap-node').length,
+          cullMismatches, fullyVisible, mounted: nodes.length,
+          minimapBitmaps: document.querySelectorAll('.minimap-nodes > canvas').length,
+          minimapNodes: document.querySelectorAll('.minimap-node').length,
           geometry: __relatumPerfSnapshot().edges.geometryCache };
       });
       assert.deepEqual(scene.paints, [scene.transform], 'first synchronous edge paint uses the final camera');
       assert.equal(scene.cullMismatches, 0, 'culling uses the first displayed viewport');
-      assert.equal(scene.minimapNodes, fitOpening ? 4 : 3000);
+      assert.equal(scene.minimapBitmaps, 1);
+      assert.equal(scene.minimapNodes, 0);
       assert.equal(scene.geometry, fitOpening ? 3 : 2970);
       if (fitOpening) assert(scene.fullyVisible, 'a new document fits all nodes');
       else {
+        assert(scene.mounted > 0 && scene.mounted < 180);
         assert.equal(scene.scale, 1);
         assert.deepEqual(scene.center, [330, 280], 'saved camera is restored at the first paint');
       }

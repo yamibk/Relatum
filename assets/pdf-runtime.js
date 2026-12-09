@@ -20,6 +20,28 @@ export function loadPdfLibrary() {
   return libraryPromise;
 }
 
+// The offsets are one-based and end with the offset just after the final page.
+export function pdfPageAt(offsets, y) {
+  let low = 1, high = offsets.length - 2;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (offsets[mid] <= y) low = mid;
+    else high = mid - 1;
+  }
+  return low;
+}
+
+export function pdfScrollAnchor(offsets, heights, scrollTop, gap) {
+  const page = pdfPageAt(offsets, scrollTop + gap + 1);
+  const fraction = Math.max(0, Math.min(1, (scrollTop + gap - (offsets[page] ?? gap)) / (heights[page] || 1)));
+  return { page, fraction };
+}
+
+export function pdfAnchorScrollTop(offsets, heights, anchor, gap) {
+  const page = Math.max(1, Math.min(offsets.length - 2, Math.round(Number(anchor.page) || 1)));
+  return offsets[page] - gap + heights[page] * (anchor.fraction || 0);
+}
+
 export function openPdfDocument(library, url, options) {
   return library.getDocument({
     url,
