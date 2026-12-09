@@ -58,9 +58,11 @@ assert(notes.includes('setBeforeCloseHandler'), 'desktop close must join the not
 assert(notes.includes('在系统资源管理器中显示'), 'note/folder menus must expose File Explorer');
 assert(notes.includes('SAVE_DELAY = 350'), 'note input needs the 350ms quiet autosave window');
 assert(notes.includes('documentCache: new Map()'), 'recent notes need an in-memory switch cache');
-assert(notes.includes('state.openingPath = liveEntry.path'), 'tree selection feedback must happen on the click frame');
-assert(notes.includes('updateTreeSelection(); openNote(liveEntry.path'), 'opening a note must not wait before updating its tree row');
+assert(notes.includes('return openNote(entry.path, { reuseActiveTab: !newTab, finishTreeRename: true })'),
+  'tree clicks register an open intent before waiting for editor input or a rename');
 const openNoteSource = notes.slice(notes.indexOf('async function openNote'), notes.indexOf('async function createEntry'));
+assert(openNoteSource.includes('state.openingPath = path;\n    updateTreeSelection(); syncTabOpenFeedback();'),
+  'opening a note immediately updates pending feedback without rendering another tab');
 assert(!openNoteSource.includes('await flushSave'), 'note loading must not wait for the previous autosave chain');
 assert(openNoteSource.includes('cached) ? null : fetchDocument(path)'), 'cached notes must switch without another disk read');
 assert(openNoteSource.indexOf('fetchDocument(path)') < openNoteSource.indexOf('flushSave(previous)'), 'an uncached read must start before the previous note is flushed');

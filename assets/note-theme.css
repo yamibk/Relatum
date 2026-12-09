@@ -318,7 +318,7 @@ html[data-note-theme="claude"] body.start-page[data-start-background="scenic"] :
 html[data-note-theme="claude"] body.start-page[data-start-background="scenic"] .note-document-pane::before { background: var(--note-scenic-paper); }
 html[data-note-theme="claude"] body.start-page[data-start-background="scenic"] :is(.note-pane-head, .note-tab-bar, .note-links-head) { background: var(--note-scenic-chrome); }
 html[data-note-theme="claude"] body.start-page[data-start-background="scenic"] .note-document-status { background: var(--note-scenic-overlay); }
-html[data-note-theme="claude"] body.start-page .note-workspace :is(.note-icon-button, .note-side-button, .note-link-card, .note-tab, .note-tree-row) { transition: color 140ms ease, background-color 140ms ease, border-color 140ms ease; }
+html[data-note-theme="claude"] body.start-page .note-workspace :is(.note-icon-button, .note-side-button, .note-link-card, .note-tree-row) { transition: color 140ms ease, background-color 140ms ease, border-color 140ms ease; }
 html[data-note-theme="claude"][data-note-reduced-motion="1"] body.start-page .note-workspace :is(.note-icon-button, .note-side-button, .note-link-card, .note-tab, .note-tree-row) { transition: none; }
 @media (prefers-reduced-motion: reduce) {
   html[data-note-theme="claude"] body.start-page .note-workspace :is(.note-icon-button, .note-side-button, .note-link-card, .note-tab, .note-tree-row) { transition: none; }
@@ -552,7 +552,7 @@ html[data-note-theme="sky"] body.start-page[data-start-background="scenic"] :is(
 html[data-note-theme="sky"] body.start-page[data-start-background="scenic"] .note-document-status { background: var(--note-scenic-overlay); }
 
 /* Short input feedback only: no idle frames, filters, or theme-wide transitions. */
-html[data-note-theme="sky"] body.start-page .note-workspace :is(.note-icon-button, .note-side-button, .note-link-card, .note-tab, .note-tree-row) {
+html[data-note-theme="sky"] body.start-page .note-workspace :is(.note-icon-button, .note-side-button, .note-link-card, .note-tree-row) {
   transition: color 140ms ease, background-color 140ms ease, border-color 140ms ease;
 }
 html[data-note-theme="sky"][data-note-reduced-motion="1"] body.start-page .note-workspace :is(.note-icon-button, .note-side-button, .note-link-card, .note-tab, .note-tree-row) { transition: none; }
@@ -833,7 +833,7 @@ html[data-note-theme="apple"] body.start-page[data-start-background="scenic"] :i
 html[data-note-theme="apple"] body.start-page[data-start-background="scenic"] .note-document-pane::before { background: var(--note-scenic-paper); }
 html[data-note-theme="apple"] body.start-page[data-start-background="scenic"] :is(.note-pane-head, .note-tab-bar, .note-links-head) { background: var(--note-scenic-chrome); }
 html[data-note-theme="apple"] body.start-page[data-start-background="scenic"] .note-document-status { background: var(--note-scenic-overlay); }
-html[data-note-theme="apple"] body.start-page .note-workspace :is(.note-icon-button, .note-side-button, .note-link-card, .note-tab, .note-tree-row) { transition: color 140ms ease, background-color 140ms ease, border-color 140ms ease; }
+html[data-note-theme="apple"] body.start-page .note-workspace :is(.note-icon-button, .note-side-button, .note-link-card, .note-tree-row) { transition: color 140ms ease, background-color 140ms ease, border-color 140ms ease; }
 html[data-note-theme="apple"][data-note-reduced-motion="1"] body.start-page .note-workspace :is(.note-icon-button, .note-side-button, .note-link-card, .note-tab, .note-tree-row) { transition: none; }
 @media (prefers-reduced-motion: reduce) {
   html[data-note-theme="apple"] body.start-page .note-workspace :is(.note-icon-button, .note-side-button, .note-link-card, .note-tab, .note-tree-row) { transition: none; }

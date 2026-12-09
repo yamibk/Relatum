@@ -171,6 +171,7 @@ function renderHarness() {
       : selector === '.note-tab-graph-icon' && tab.graphIcon ? icon : null;
     tab.insertBefore = () => { tab.graphIcon = true; };
     tab.setAttribute = tab.removeAttribute = tab.toggleAttribute = () => {};
+    tab.hasAttribute = () => false;
     tab.remove = () => { s.tabsEl.children.splice(s.tabsEl.children.indexOf(tab), 1); tab.isConnected = false; layout(); };
     tab.scrollIntoView = () => scrolls.push(tab.dataset.noteTabPath);
   }
@@ -179,13 +180,14 @@ function renderHarness() {
     s.tabsEl.children.splice(target ? s.tabsEl.children.indexOf(target) : s.tabsEl.children.length, 0, tab); layout();
   };
   s.tabsEl.querySelector = () => s.tabsEl.children.find(tab => tab.className.split(' ').includes('active'));
+  s.tabsEl.hasAttribute = () => false;
   Object.assign(s, { language: () => 'en', tr: key => key, isGraphTab: tab => tab === GRAPH_TAB,
     isBlankTab: tab => tab.startsWith('blank:'), isHtmlTab: tab => tab.startsWith('html:'),
     attachmentTabs: new Map(), isAttachmentTab: () => false, noteTitle: name => name, noteIcon: () => ({}),
     newTabButton: null, closeAllTabsButton: null });
   s.state.activeTab = s.state.renderedActiveTab = 'a';
   s.state.notebookRoot = '';
-  vm.runInContext(source.slice(source.indexOf('  function renderTabs()'), source.indexOf('  function remapTabs('))
+  vm.runInContext(source.slice(source.indexOf('  function syncTabOpenFeedback()'), source.indexOf('  function remapTabs('))
     + '\nglobalThis.render = renderTabs;', s);
   vm.runInContext(source.slice(source.indexOf('  function setGraphPresentation('), source.indexOf('  function graphLoadStatus('))
     + '\nglobalThis.present = setGraphPresentation;', s);

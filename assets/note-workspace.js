@@ -366,7 +366,7 @@
     const tab = state.initialized && !browserResultsActive() ? attachmentTabs.get(state.activeTab) : null;
     const show = !!tab;
     const pdf = tab?.kind === 'pdf', panel = pdf ? pdfTabPanel : htmlTabPanel;
-    const canMount = tab && !noteMovePromise && !state.openingPath && noteWorkspaceVisible();
+    const canMount = tab && !noteMovePromise && noteWorkspaceVisible();
     if (attachmentTabMount && (!canMount || attachmentTabMount.tab !== tab || attachmentTabMount.interactive !== tab.interactive)) {
       releaseAttachmentTab();
     }
@@ -383,7 +383,7 @@
     const mount = { tab, panel, interactive: tab.interactive };
     attachmentTabMount = mount;
     const isCurrent = () => attachmentTabMount === mount && attachmentTabs.get(state.activeTab) === tab
-      && noteWorkspaceVisible() && !state.openingPath && !noteMovePromise && !browserResultsActive();
+      && noteWorkspaceVisible() && !noteMovePromise && !browserResultsActive();
     const ready = pdf ? Promise.all([loadNotePdfReader(), loadNoteChoices()]).then(([reader]) => reader) : loadNoteHtmlEmbeds();
     ready.then(controller => {
       if (!isCurrent()) return;
@@ -3891,6 +3891,7 @@
     const activeIndex = state.tabs.indexOf(state.activeTab);
     if (reuseActive && activeIndex >= 0 && !isGraphTab(state.activeTab) && !isAttachmentTab(state.activeTab)) {
       const [replaced] = state.tabs.splice(activeIndex, 1, path);
+      state.tabReplacement = { from: replaced, to: path };
       noteDatabase?.clear(replaced);
     } else state.tabs.push(path);
     state.activeTab = path;
@@ -4011,21 +4012,39 @@
     return isGraphTab(path) ? (language() === 'en' ? 'Graph' : '关系图谱')
       + ' · ' + (state.notebookRoot ? state.notebookRoot.split('/').pop() : 'notes') : isBlankTab(path) ? tr('newTab') : noteTitle(path);
   }
+  function syncTabOpenFeedback() {
+    if (!tabsEl) return;
+    const pending = state.openingPath !== state.current?.path ? state.openingPath : '';
+    let hasTarget = false;
+    for (const tab of tabsEl.children) {
+      const busy = !!pending && tab.dataset.noteTabPath === pending;
+      hasTarget ||= busy;
+      if (busy && !tab.hasAttribute('aria-busy')) tab.setAttribute('aria-busy', 'true');
+      else if (!busy && tab.hasAttribute('aria-busy')) tab.removeAttribute('aria-busy');
+    }
+    const busy = !!pending && !hasTarget;
+    if (busy && !tabsEl.hasAttribute('aria-busy')) tabsEl.setAttribute('aria-busy', 'true');
+    else if (!busy && tabsEl.hasAttribute('aria-busy')) tabsEl.removeAttribute('aria-busy');
+  }
+
   function renderTabs() {
     if (!tabsEl) return;
     let motionPositions = captureTabCloseMotion();
     const activeTab = state.activeTab || (state.current && state.current.path) || '';
-    const pending = state.openingPath;
-    const visibleTabs = pending && !state.tabs.includes(pending) ? [...state.tabs, pending] : state.tabs;
     const existing = new Map(Array.from(tabsEl.children).map((tab) => [tab.dataset.noteTabPath || '', tab]));
     if (!motionPositions && tabCloseAnimations.size) {
       if (existing.size !== state.tabs.length
           || state.tabs.some((path, index) => tabsEl.children[index]?.dataset.noteTabPath !== path)) cancelTabCloseMotion();
       else if (state.tabs.some(path => existing.get(path)?.title !== noteTabTitle(path))) motionPositions = captureTabCloseMotion(true);
     }
-    visibleTabs.forEach((tabPath, index) => {
+    const replacement = state.tabReplacement;
+    state.tabReplacement = null;
+    if (replacement && existing.has(replacement.from) && !existing.has(replacement.to) && state.tabs.includes(replacement.to)) {
+      existing.set(replacement.to, existing.get(replacement.from));
+      existing.delete(replacement.from);
+    }
+    state.tabs.forEach((tabPath, index) => {
       const blank = isBlankTab(tabPath), graph = isGraphTab(tabPath), attachment = attachmentTabs.get(tabPath);
-      const provisional = visibleTabs !== state.tabs && index === state.tabs.length;
       const title = noteTabTitle(tabPath);
       let tab = existing.get(tabPath);
       if (!tab) {
@@ -4041,27 +4060,26 @@
       tab.dataset.noteTabPath = tabPath;
       tab.setAttribute('role', 'tab');
       tab.setAttribute('aria-selected', tabPath === activeTab ? 'true' : 'false');
-      if (tabPath === pending) tab.setAttribute('aria-busy', 'true'); else tab.removeAttribute('aria-busy');
       if (graph || attachment) tab.setAttribute('aria-controls', graph ? 'note-graph-panel' : 'note-' + attachment.kind + '-tab-panel');
       else tab.removeAttribute('aria-controls');
       if (attachment) tab.setAttribute('aria-label', title);
       tab.toggleAttribute('data-ui-tooltip-disabled', !!attachment);
       tab.title = title;
       tab.tabIndex = tabPath === activeTab ? 0 : -1;
-      tab.draggable = !provisional;
+      tab.draggable = true;
       const label = tab.querySelector('.note-tab-label');
       if (graph && !tab.querySelector('.note-tab-graph-icon')) tab.insertBefore(noteIcon('graph', 'note-tab-graph-icon'), label);
       if (!graph) tab.querySelector('.note-tab-graph-icon')?.remove();
       if (attachment?.kind === 'pdf' && !tab.querySelector('.note-tab-pdf-icon')) tab.insertBefore(noteIcon('pdf', 'note-tab-pdf-icon'), label);
-      label.textContent = title;
+      if (label.textContent !== title) label.textContent = title;
       const close = tab.querySelector('.note-tab-close');
       close.dataset.noteTabClose = tabPath;
       close.setAttribute('aria-label', tr('closeTab') + ' · ' + title);
-      close.hidden = provisional;
       const current = tabsEl.children[index];
       if (current !== tab) tabsEl.insertBefore(tab, current || null);
     });
     existing.forEach((tab) => tab.remove());
+    syncTabOpenFeedback();
     if (newTabButton) {
       const label = tr('newTab');
       newTabButton.dataset.uiTooltip = label;
@@ -4254,11 +4272,11 @@
   }
   function updateTreeSelection() {
     const tab = attachmentTabs.get(state.activeTab);
-    const activePath = state.openingPath || state.current?.path || (tab?.kind === 'pdf' ? tab.path : '');
+    const activePath = state.current?.path || (tab?.kind === 'pdf' ? tab.path : '');
     const key = JSON.stringify([activePath, state.openingPath, state.selectedFolder, state.notebookRoot]);
     if (treeRowIndexes.get(treeEl).selectionKey === key
         && (!notebookTreeEl || treeRowIndexes.get(notebookTreeEl).selectionKey === key)) return;
-    const nextPaths = new Set([activePath, state.selectedFolder]);
+    const nextPaths = new Set([activePath, state.openingPath, state.selectedFolder]);
     if (state.notebookRoot !== null) nextPaths.add(state.notebookRoot);
     for (let path = parentPath(activePath); path; path = parentPath(path)) nextPaths.add(path);
     treeRowIndexes.forEach((index, host) => {
@@ -4272,7 +4290,7 @@
         row.classList.toggle('active', active);
         if (active) { if (row.getAttribute('aria-current') !== 'page') row.setAttribute('aria-current', 'page'); }
         else if (row.hasAttribute('aria-current')) row.removeAttribute('aria-current');
-        row.classList.toggle('opening', !!state.openingPath && path === state.openingPath);
+        row.classList.toggle('opening', !active && !!state.openingPath && path === state.openingPath);
         row.classList.toggle('selected-folder', !!entry && entry.kind === 'folder' && path === state.selectedFolder);
         row.classList.toggle('active-ancestor', !!entry && entry.kind === 'folder' && !!activePath && activePath.startsWith(path + '/'));
         if (host === notebookTreeEl && row.parentElement?.classList.contains('note-notebook-root')) {
@@ -4630,6 +4648,11 @@
       if (!notebookTree) fileColorHost?.instance?.decorate(row, entry.path);
       async function activateRow(expansion, newTab = false) {
         const clickedPath = rowPath;
+        const entry = getEntry(clickedPath);
+        if (entry?.kind === 'note') {
+          closeContextMenu();
+          return openNote(entry.path, { reuseActiveTab: !newTab, finishTreeRename: true });
+        }
         if (!(await finishInlineTitle())) return;
         if (state.renamePath && !(await finishInlineRename())) return;
         if (editorInputPending()) await whenEditorInputSettled();
@@ -4644,7 +4667,7 @@
           }
           if (notebookTree && !liveEntry.notebook && expandTreePath(liveEntry.path, false)) renderTree({ keepNotebookTree: true });
           updateTreeSelection();
-        } else { state.selectedFolder = parentPath(liveEntry.path); state.openingPath = liveEntry.path; updateTreeSelection(); openNote(liveEntry.path, { reuseActiveTab: !newTab }); }
+        }
       }
       row.addEventListener('click', (event) => activateRow(notebookEntry && !toggle.contains(event.target) ? null : undefined,
         !notebookTree && event.button === 0 && event.ctrlKey));
@@ -5134,7 +5157,6 @@
       return preparingSurface;
     }
     dropSpareSurface();
-    const deadline = performance.now() + FIRST_PAINT_BUDGET;
     const container = documentSurfaceTemplate.cloneNode(true);
     container.dataset.noteSurface = 'preparing';
     container.inert = true;
@@ -5151,33 +5173,36 @@
     surface.editorHost.hidden = !surface.editor || mode === 'reading';
     surface.fallbackEditor.hidden = !!surface.editor || mode === 'reading';
     surface.readingHost.hidden = mode !== 'reading';
+    const scroller = surfaceScroller(surface, mode);
+    if (!scroller.clientWidth || !scroller.clientHeight) {
+      if (!await nextNoteFrame(signal) || !valid()) return null;
+      if (!scroller.clientWidth || !scroller.clientHeight) { stopPreparingSurface(); return null; }
+    }
     const payload = { ...readingPayload(documentState), beforePaint: true, headingFolds: documentState.headingFolds,
       viewportCurrent: valid };
     if (!payload.viewport && !payload.scrollTop) payload.viewport = { from: 0, to: 0, ratio: 0, offset: 0, edge: 'start' };
     surface.editor?.setDocument(payload);
-    const scroller = surfaceScroller(surface, mode);
     if (mode === 'reading') renderReadingDocumentNow(payload, surface, valid);
     else if (!surface.editor) {
       scroller.value = payload.value; scroller.setSelectionRange(payload.anchor, payload.head); scroller.scrollTop = payload.scrollTop;
     }
-    if (!scroller.clientHeight) {
-      stopPreparingSurface();
-      return null;
-    }
     if (surface.editor && mode !== 'reading') {
       // CodeMirror needs its viewport around the restored source position before
-      // the rich-block pass can replace the correct screen of Markdown.
-      do {
+      // measuring the projections again at the same size.
+      let parsedSize = '';
+      while (true) {
         if (!await nextNoteFrame(signal) || !valid()) return null;
-        if (!scroller.clientHeight) { stopPreparingSurface(); return null; }
+        if (!scroller.clientWidth || !scroller.clientHeight) { stopPreparingSurface(); return null; }
+        const size = scroller.clientWidth + 'x' + scroller.clientHeight;
+        const parsed = surface.editor.prepareViewport();
+        if (parsed && parsedSize === size) break;
+        parsedSize = parsed ? size : '';
       }
-      while (!surface.editor.prepareViewport());
-      if (!await nextNoteFrame(signal) || !valid()) return null;
-      surface.editor.prepareViewport();
     }
     if (!valid()) return null;
     const resources = visibleNoteResources(scroller);
-    if (resources.images.length && performance.now() < deadline) {
+    const deadline = performance.now() + FIRST_PAINT_BUDGET;
+    if (resources.images.length) {
       surface.imageLayoutController = new AbortController();
       requestImageLayout(documentState.path, resources.images, surface.imageLayoutController.signal);
     }
@@ -5351,8 +5376,7 @@
         || !state.openingPath && !root.classList.contains('note-document-switch-pending')) return;
     state.openingPath = '';
     setDocumentSwitchPending(false);
-    renderCurrentPath(state.current?.path || '');
-    updateTreeSelection(); renderTabs(); resumeLinksRefresh();
+    updateTreeSelection(); syncTabOpenFeedback(); resumeLinksRefresh();
     syncEditorExtensions();
     if (document.activeElement === document.body && attempt.focus?.isConnected) attempt.focus.focus({ preventScroll: true });
   }
@@ -5370,7 +5394,7 @@
       focus: documentBody.contains(document.activeElement) ? document.activeElement : noteOpenAttempt?.focus };
     noteOpenAttempt = attempt;
     state.openingPath = path;
-    updateTreeSelection(); renderTabs();
+    updateTreeSelection(); syncTabOpenFeedback();
     try {
       return await withNoteBusy(() => openNoteNow(path, options, attempt));
     } catch (error) {
@@ -5378,8 +5402,7 @@
       return false;
     } finally {
       if (noteOpenAttempt === attempt) {
-        // Tree clicks prime their feedback before saving. Every exit, including
-        // a rejected preparation, must release only this open's pending state.
+        // A rejected preparation must release only this open's feedback.
         stopPreparingSurface();
         clearNoteOpenPending(attempt);
         noteOpenAttempt = null;
@@ -5394,6 +5417,11 @@
       && attempt.navigation === noteNavigationSequence && graphValid();
     if (noteMovePromise) path = await waitForNoteMove(path);
     if (!current() || !path) return false;
+    if (state.openingPath !== path) {
+      state.openingPath = path;
+      updateTreeSelection(); syncTabOpenFeedback();
+    }
+    if (options?.finishTreeRename && state.renamePath && (!(await finishInlineRename()) || !current())) return false;
     const shown = state.current?.path === path ? state.current : null;
     const cached = options?.force ? null : state.documentCache.get(path);
     const load = options?.data ? Promise.resolve({ data: options.data })
@@ -5407,6 +5435,7 @@
     }
     if (!current()) return false;
     const commitSelection = () => {
+      state.openingPath = '';
       selectNoteTab(path, !(options && options.reuseActiveTab === false));
       if (fromGraph) setGraphPresentation(false);
       if (noteBrowser) noteBrowser.showDocument({ keepAction: !!options?.browserAction });
@@ -5416,13 +5445,6 @@
     if (state.current?.path === path && !options?.force) { commitSelection(); state.openingPath = ''; setDocumentSwitchPending(false); updateTreeSelection(); renderTabs(); updateEditorVisibility(); if (!options?.noRecent) recordRecent(path); return true; }
     cancelLinksRefresh();
     const previous = state.current; rememberEditorState(previous);
-    state.openingPath = path;
-    if (!fromGraph) {
-      state.rootTargeted = false;
-      state.selectedPath = path;
-      state.selectedFolder = parentPath(path);
-      updateTreeSelection();
-    }
     setDocumentSwitchPending(true);
     if (!(options && options.skipSave) && previous) flushSave(previous);
     try {
@@ -7831,7 +7853,12 @@
     tabsEl.addEventListener('scroll', handleTabCloseScroll, { passive: true });
     tabsEl.addEventListener('click', async (event) => {
       const close = event.target.closest('[data-note-tab-close]');
-      if (close) { event.preventDefault(); event.stopPropagation(); if (await finishInlineTitle()) closeTab(close.dataset.noteTabClose); return; }
+      if (close) {
+        event.preventDefault(); event.stopPropagation();
+        const path = close.dataset.noteTabClose;
+        if (await finishInlineTitle()) closeTab(path);
+        return;
+      }
       const tab = event.target.closest('[data-note-tab-path]');
       if (tab) activateTab(tab.dataset.noteTabPath, { userSelected: true });
     });

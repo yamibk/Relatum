@@ -1103,6 +1103,32 @@ async function waitFor(check, description = 'the test host') {
     await page.waitForFunction(() => document.querySelector('.note-pdf-page-input')?.value === '4');
     assert.deepEqual(await stage.evaluate(node => [document.activeElement === node, getComputedStyle(node).outlineStyle]),
       [true, 'none'], 'the PDF tab reader receives keyboard focus without drawing a frame');
+    const sameReader = await stage.elementHandle();
+    await page.evaluate(() => __pdfTest.state.documentCache.delete('Other.md'));
+    const otherNote = url => url.pathname === '/api/note' && url.searchParams.get('path') === 'Other.md';
+    let releaseRead;
+    const heldRead = new Promise(resolve => { releaseRead = resolve; });
+    const otherRequested = page.waitForRequest(request => otherNote(new URL(request.url())));
+    await page.route(otherNote, async route => {
+      await heldRead;
+      await route.fulfill({ status: 503, json: { error: 'Isolated Markdown read failure' } });
+    });
+    try {
+      const opening = open('Other.md');
+      await otherRequested;
+      await page.waitForFunction(() => __pdfTest.state.openingPath === 'Other.md');
+      await page.evaluate(() => window.dispatchEvent(new Event('canvasdesktop:visibility')));
+      assert.equal(await sameReader.evaluate(node => node.isConnected && node.getClientRects().length > 0), true,
+        'a visibility notice preserves the active reader while Markdown is pending');
+      releaseRead();
+      assert.equal(await opening, false);
+      assert.equal(await sameReader.evaluate(node => node.isConnected), true, 'a failed switch keeps the same PDF reader');
+      assert.equal(await pageNumber.inputValue(), '4', 'a failed switch preserves the PDF page');
+    } finally {
+      releaseRead();
+      await page.unroute(otherNote);
+      await sameReader.dispose();
+    }
     const width = await panel.locator('.note-pdf-page[data-page="4"]').evaluate(node => node.offsetWidth);
     await panel.getByRole('button', { name: 'Zoom in' }).click();
     await page.waitForFunction(value => document.querySelector('#note-pdf-tab-panel .note-pdf-page[data-page="4"]')?.offsetWidth > value, width);

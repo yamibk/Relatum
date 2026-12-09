@@ -38,6 +38,7 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
     await page.route('**/note-workspace.js*', route => route.fulfill({ contentType: 'text/javascript', body: source }));
     await page.addInitScript(() => {
       localStorage.setItem('canvas:startWorkspace:v1', 'notes');
+      localStorage.setItem('canvas:noteSystem:v1', JSON.stringify({ prefetch: false }));
       localStorage.setItem('canvas:noteOpenTabs:v1', '["A.md"]');
       localStorage.setItem('canvas:noteActiveTab:v1', 'A.md');
       localStorage.setItem('canvas:noteActivePath:v1', 'A.md');
@@ -63,10 +64,11 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
     async function expectReleased(file) {
       assert.deepEqual(await page.evaluate(() => ({ path: T.state.current?.path, opening: T.state.openingPath,
         switching: document.querySelector('.note-workspace').classList.contains('note-document-switch-pending'),
-        inert: document.querySelector('[data-role="note-editor"]').inert })),
+        inert: !!document.querySelector('[data-role="note-editor"]').closest('[inert]') })),
       { path: file, opening: '', switching: false, inert: false });
       assert.equal(await page.locator('[data-role="note-current-path"] .is-file').innerText(), file, 'breadcrumb returns to the displayed note');
       assert.equal(await page.locator('.note-tab.active').getAttribute('data-note-tab-path'), file, 'the active tab matches the displayed note');
+      assert.equal(await page.locator('[data-role="note-tabs"] [role="tab"]').count(), 1, 'ordinary tree clicks replace the current tab');
       assert.equal(await tree.locator('.note-tree-row.active').getAttribute('data-note-path'), file);
     }
     async function holdNext(pattern, failure) {
@@ -156,9 +158,11 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
       opacity: getComputedStyle(document.querySelector('.note-document-body')).opacity,
       breadcrumb: document.querySelector('[data-role="note-current-path"] .is-file').textContent,
       tab: document.querySelector('.note-tab.active').dataset.noteTabPath,
-      inert: document.querySelector('[data-role="note-editor"]').inert,
+      inert: !!document.querySelector('[data-role="note-editor"]').closest('[inert]'),
       target: document.querySelector('[data-role="note-tree"] .note-tree-row.opening').dataset.notePath,
-    })), { opacity: '1', breadcrumb: 'C.md', tab: 'C.md', inert: true, target: 'A.md' },
+      confirmed: document.querySelector('[data-role="note-tree"] [aria-current="page"]').dataset.notePath,
+      tabs: document.querySelector('[data-role="note-tabs"]').childElementCount,
+    })), { opacity: '1', breadcrumb: 'C.md', tab: 'C.md', inert: true, target: 'A.md', confirmed: 'C.md', tabs: 1 },
     'during a cold read the selected tree row acknowledges the click while the old note stays visually stable');
     await failedRead.release();
     assert.equal(await completed(failedOpen), false);
@@ -223,7 +227,7 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
     assert.deepEqual(await page.evaluate(() => ({
       path: T.state.current?.path,
       opening: T.state.openingPath,
-      inert: document.querySelector('[data-role="note-editor"]').inert,
+      inert: !!document.querySelector('[data-role="note-editor"]').closest('[inert]'),
       text: T.editor.snapshot().value,
     })), { path: 'C.md', opening: 'A.md', inert: true, text: priorText });
     await delayedOpen.release();

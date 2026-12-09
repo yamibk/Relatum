@@ -90,11 +90,12 @@ async function main() {
       if (!page) await pause(100);
     } else page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
     assert(page, 'isolated app opens its local workspace\n' + logs);
+    if (native) await page.waitForLoadState('load');
     const origin = native ? new URL(page.url()).origin : endpoint;
     page.setDefaultTimeout(12000);
     await page.emulateMedia({ reducedMotion: 'reduce' });
     const errors = [], fileReads = [];
-    page.on('pageerror', error => errors.push(error.message));
+    page.on('pageerror', error => errors.push(error.stack || error.message));
     page.on('request', request => { const url = new URL(request.url()); if (url.pathname === '/api/note') fileReads.push(url.searchParams.get('path')); });
     await page.addInitScript(() => {
       localStorage.setItem('canvas:startWorkspace:v1', 'notes');
@@ -108,18 +109,63 @@ async function main() {
       const body = await source(file);
       await page.route('**/' + file + '*', route => route.fulfill({ contentType: type + ';charset=utf-8', body }));
     }
-    if (baseline) await page.route('**/index.html*', async route => {
+    if (baseline && !(await source('index.html')).includes('data-note-surface=')) await page.route('**/index.html*', async route => {
       const response = await route.fetch();
       const body = (await response.text()).replace(/<div class="note-document-surface"[^>]*>([\s\S]*?aria-label="Markdown 阅读模式" hidden><\/div>)\s*<\/div>/, '$1');
       await route.fulfill({ response, body });
     });
-    await page.goto(origin + '/index.html');
+    await page.goto(native && !baseline ? page.url() : origin + '/index.html');
     await page.waitForFunction(() => window.H?.state.initialized && H.state.active && H.editor);
     await page.evaluate(() => document.fonts.ready);
     const open = name => page.evaluate(name => H.openNote(name, { reuseActiveTab: false }), name);
     const mode = name => page.evaluate(name => H.setViewMode(name), name);
     const active = name => page.waitForFunction(name => window.CanvasNoteWorkspace.currentPath === name, name);
     const nextPaint = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+
+    assert(await open('Alpha.md'));
+    await mode('reading');
+    const before = await page.evaluate(() => {
+      window.oldTabSlot = document.querySelector('[data-role="note-tabs"] [role="tab"]');
+      return document.querySelector('.note-tab-actions').getBoundingClientRect().left;
+    });
+    const replacement = url => url.pathname === '/api/note' && url.searchParams.get('path') === 'Beta.md';
+    let finishRead;
+    const pausedRead = new Promise(resolve => { finishRead = resolve; });
+    const startedRead = page.waitForRequest(request => replacement(new URL(request.url())));
+    await page.route(replacement, async route => { await pausedRead; await route.continue(); });
+    try {
+      await page.locator('[data-role="note-tree"] [data-note-path="Beta.md"]').click();
+      await startedRead;
+      const waiting = await page.evaluate(async () => {
+        const frames = [];
+        for (let index = 0; index < 6; index++) {
+          await new Promise(requestAnimationFrame);
+          const strip = document.querySelector('[data-role="note-tabs"]');
+          frames.push({
+            paths: [...strip.children].map(tab => tab.dataset.noteTabPath),
+            selected: strip.querySelector('[aria-selected="true"]').dataset.noteTabPath,
+            breadcrumb: document.querySelector('[data-role="note-current-path"] .is-file').textContent,
+            path: CanvasNoteWorkspace.currentPath,
+            shown: document.querySelector('[data-role="note-reading-view"]').textContent.includes('Alpha 0'),
+            actionX: document.querySelector('.note-tab-actions').getBoundingClientRect().left,
+          });
+        }
+        return frames;
+      });
+      finishRead();
+      await active('Beta.md');
+      const committed = await page.evaluate(() => {
+        const strip = document.querySelector('[data-role="note-tabs"]');
+        return { paths: [...strip.children].map(tab => tab.dataset.noteTabPath), sameSlot: strip.firstElementChild === window.oldTabSlot };
+      });
+      report.cases.push({ kind: 'replace-file-tree-tab', waiting, committed });
+      if (!baseline) {
+        for (const frame of waiting) assert.deepEqual(frame, {
+          paths: ['Alpha.md'], selected: 'Alpha.md', breadcrumb: 'Alpha.md', path: 'Alpha.md', shown: true, actionX: before,
+        }, 'each waiting frame keeps the same tab, actions and visible note');
+        assert.deepEqual(committed, { paths: ['Beta.md'], sameSlot: true }, 'ordinary file click replaces the original slot in place');
+      }
+    } finally { finishRead(); await page.unroute(replacement); }
 
     for (const view of ['live', 'source', 'reading']) {
       assert(await open('Alpha.md')); await mode(view); assert(await open('Beta.md')); await nextPaint();
@@ -158,6 +204,7 @@ async function main() {
       const wait = new Promise(resolve => { release = resolve; });
       await page.route(asset, async route => { await wait; await route.continue().catch(() => {}); });
       const name = `Picture-${view}.md`;
+      const tabCount = await page.locator('[data-role="note-tabs"] > [role="tab"]').count();
       const initiated = page.evaluate(name => {
         window.framesForHandoff = [];
         const start = performance.now();
@@ -166,6 +213,7 @@ async function main() {
           const line = [...host.querySelectorAll('.cm-line, p')].find(line => line.textContent.startsWith('POSITION '));
           const image = host.querySelector('img[alt="Layout"]');
           framesForHandoff.push({ path: CanvasNoteWorkspace.currentPath, ms: performance.now() - start,
+            tabCount: document.querySelector('[data-role="note-tabs"]').childElementCount,
             y: line?.getBoundingClientRect().top, reserved: image?.getBoundingClientRect().height, visible: getComputedStyle(host).visibility });
           if (window.captureNoteHandoff) requestAnimationFrame(sample);
         }
@@ -187,6 +235,7 @@ async function main() {
         report.cases.push({ view, kind: 'cold-image', drift, frames });
         if (!baseline) {
           assert(frames.every(frame => ['Beta.md', name].includes(frame.path) && frame.visible === 'visible'), 'only the preceding or correctly committed note is visible');
+          assert(frames.every(frame => frame.tabCount === tabCount + Number(frame.path === name)), 'Ctrl+click adds exactly one tab on commit');
           assert(Math.abs(target[0].reserved - target.at(-1).reserved) <= 1, 'first target frame already reserves the decoded height at this width');
           assert(drift <= 2, 'decoded image keeps text within 2 CSS px');
         }
@@ -194,6 +243,18 @@ async function main() {
     }
 
     if (!baseline) {
+      await page.emulateMedia({ reducedMotion: 'no-preference' });
+      const transitions = await page.evaluate(() => {
+        RelatumNoteSystem.update({ animations: true });
+        const tab = document.querySelector('.note-tab.active');
+        return ['default', 'claude', 'sky', 'apple'].map(theme => {
+          RelatumNoteTheme.apply(theme);
+          return getComputedStyle(tab).transitionDuration;
+        });
+      });
+      assert.deepEqual(transitions, ['0s', '0s', '0s', '0s'], 'selection colors switch immediately in every note theme');
+      await page.evaluate(() => RelatumNoteTheme.apply('default'));
+      await page.emulateMedia({ reducedMotion: 'reduce' });
       await mode('live'); assert(await open('Gamma.md'));
       let release, started;
       const gate = new Promise(resolve => { release = resolve; }), read = new Promise(resolve => { started = resolve; });
@@ -201,7 +262,8 @@ async function main() {
       await page.route(race, async route => { started(); await gate; await route.continue(); });
       const pending = open('Race.md');
       await read;
-      assert(await page.locator('[data-note-tab-path="Race.md"]').getAttribute('aria-busy') === 'true');
+      assert.equal(await page.locator('[data-role="note-tabs"]').getAttribute('aria-busy'), 'true');
+      assert.equal(await page.locator('[data-note-tab-path="Race.md"]').count(), 0, 'an unfinished open has no tab slot');
       assert.equal(await page.evaluate(() => CanvasNoteWorkspace.currentPath), 'Gamma.md');
       assert(await open('Beta.md')); release(); assert.equal(await pending, false);
       assert.equal(await page.evaluate(() => CanvasNoteWorkspace.currentPath), 'Beta.md');
@@ -210,7 +272,7 @@ async function main() {
         route => route.fulfill({ status: 500, json: { error: 'isolated test failure' } }));
       assert.equal(await open('Failure.md'), false);
       assert.equal(await page.evaluate(() => CanvasNoteWorkspace.currentPath), 'Beta.md');
-      assert.equal(await page.locator('[data-note-surface="preparing"], .note-tab[aria-busy="true"]').count(), 0);
+      assert.equal(await page.locator('[data-note-surface="preparing"], [data-role="note-tabs"][aria-busy="true"], .note-tab[aria-busy="true"], [data-note-tab-path="Failure.md"]').count(), 0);
       assert.equal(await page.locator('[data-note-surface="active"]').getAttribute('inert'), null);
 
       const cdp = await page.context().newCDPSession(page);
