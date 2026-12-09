@@ -380,7 +380,7 @@ async function run(browser, minimal) {
           const metrics = node => Object.fromEntries(props.map(key => [key, getComputedStyle(node)[key]]));
           const rect = node => { const r = node.getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map(n => Math.round(n * 100) / 100); };
           const text = document.querySelector(mode === 'reading' ? '.note-reading-content' : '.note-live-editor-host > .cm-editor');
-          const title = document.querySelector('.note-inline-title');
+          const title = document.querySelector('[data-role="note-inline-title"]');
           return { text: metrics(text), title: metrics(title), titleBox: rect(title),
             pane: rect(document.querySelector('.note-document-pane')), body: rect(document.querySelector('.note-document-body')),
             width: Math.round(text.getBoundingClientRect().width * 100) / 100 };

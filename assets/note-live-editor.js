@@ -3408,6 +3408,7 @@
   function cancelViewportRestore(scroller) { viewportRestores.get(scroller)?.cancel(); }
   function scheduleViewportRestore(scroller) { viewportRestores.get(scroller)?.schedule(); }
   function alignViewportNow(scroller) { viewportRestores.get(scroller)?.measure(); }
+  function viewportAligned(scroller) { return viewportRestores.get(scroller)?.aligned() ?? true; }
   function startViewportRestore(scroller, anchor, options) {
     cancelViewportRestore(scroller);
     if (!anchor) return null;
@@ -3415,9 +3416,23 @@
     let frame = 0, corrections = 0, expectedTop, measured = false;
     const current = () => viewportRestores.get(scroller) === control && scroller.isConnected
       && !document.hidden && document.documentElement.dataset.desktopMinimized !== '1' && options.isCurrent();
+    const preparing = () => scroller.closest('[data-note-surface="preparing"]');
+    const read = () => {
+      if (!current()) return null;
+      if (anchor.edge === 'start') return -scroller.scrollTop;
+      const bottom = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+      if (anchor.edge === 'end') return bottom - scroller.scrollTop;
+      const delta = options.read();
+      return Number.isFinite(delta) ? Math.max(-scroller.scrollTop, Math.min(bottom - scroller.scrollTop, delta)) : null;
+    };
     const control = { anchor,
       get pending() { return !measured; },
       current,
+      aligned() {
+        if (frame || !measured || !current()) return false;
+        const delta = read();
+        return Number.isFinite(delta) && Math.abs(delta) <= .5;
+      },
       cancel() {
         if (viewportRestores.get(scroller) !== control) return;
         viewportRestores.delete(scroller); cancelAnimationFrame(frame); frame = 0;
@@ -3432,12 +3447,6 @@
         if (frame) cancelAnimationFrame(frame);
         frame = 0;
         if (!current() || !scroller.clientHeight) { control.cancel(); return; }
-        const read = () => {
-          if (!current()) return null;
-          if (anchor.edge) return anchor.edge === 'start' ? -scroller.scrollTop
-            : scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
-          return options.read();
-        };
         const write = delta => {
           if (!current() || delta == null || !Number.isFinite(delta)) return;
           measured = true;
@@ -3448,7 +3457,7 @@
             if (Math.abs(scroller.scrollTop - before) > .5 && ++corrections < 8) control.schedule();
           } else { corrections = 0; expectedTop = scroller.scrollTop; }
         };
-        if (options.measure) options.measure({ key: control, read, write });
+        if (options.measure && anchor.edge !== 'start') options.measure({ key: control, read, write });
         else write(read());
       },
       schedule() {
@@ -3459,7 +3468,11 @@
     const cancel = () => control.cancel(), schedule = () => { corrections = 0; control.schedule(); };
     // Also respect native scrollbar drags and programmatic navigation. A viewport
     // update can already have queued a measure before its scroll event arrives.
-    const scroll = () => { if (measured && !frame && Math.abs(scroller.scrollTop - expectedTop) > 1) control.cancel(); };
+    const scroll = () => {
+      if (measured && !frame && Math.abs(scroller.scrollTop - expectedTop) > 1) {
+        if (preparing()) control.schedule(); else control.cancel();
+      }
+    };
     const visibility = () => { if (!current()) control.cancel(); };
     viewportRestores.set(scroller, control);
     for (const name of ['wheel', 'pointerdown', 'touchstart', 'keydown', 'beforeinput']) scroller.addEventListener(name, cancel, { capture: true, passive: true });
@@ -4776,7 +4789,7 @@
         document.fonts?.addEventListener('loadingdone', this.onFonts);
         this.schedule();
       }
-      foreground() { return !this.disposed && this.pageActive && isActive() && noteRenderForeground(this.view); }
+      foreground() { return !this.disposed && this.pageActive && isActive() && noteRenderForeground(this.view, true); }
       update(update) {
         if (update.geometryChanged || update.docChanged || update.transactions.some(tr => tr.effects.some(effect =>
           effect.is(inputReconcileEffect) || effect.is(viewportParseRequestEffect)))) this.schedule();
@@ -7948,9 +7961,9 @@
       destroy() { this.mathColors.clear(); }
     }, { decorations: value => value.decorations });
     const renderInput = { pending: inputPending, settled: whenInputSettled };
-    const viewportParsePlugin = createViewportParsePlugin(blockField,
-      () => highlightActive || !!host.closest('[data-note-surface="preparing"]'), renderInput);
-    const blockLayoutPlugin = createBlockLayoutPlugin(coordinator, () => highlightActive, renderInput);
+    const layoutActive = () => highlightActive || !!host.closest('[data-note-surface="preparing"]');
+    const viewportParsePlugin = createViewportParsePlugin(blockField, layoutActive, renderInput);
+    const blockLayoutPlugin = createBlockLayoutPlugin(coordinator, layoutActive, renderInput);
     const livePreviewCompartment = new Compartment();
     const markdownCompartment = new Compartment();
     const editorLabelCompartment = new Compartment();
@@ -8989,7 +9002,10 @@
       const position = clamp(Math.round(anchor.from + (anchor.to - anchor.from) * anchor.ratio), 0, doc.length);
       // Address the virtual document by source position first. Restoring pixels
       // against its initial estimated height can mount an entirely different page.
-      view.dispatch({ effects: EditorView.scrollIntoView(anchor.edge === 'end' ? doc.length : anchor.edge === 'start' ? 0 : position,
+      // The start of the scroll container includes the filename above line 1.
+      // A CodeMirror line target would scroll that title away on its next measure.
+      if (anchor.edge === 'start') view.scrollDOM.scrollTop = 0;
+      else view.dispatch({ effects: EditorView.scrollIntoView(anchor.edge === 'end' ? doc.length : position,
         { y: 'start', yMargin: Math.max(0, anchor.offset) }) });
       return startViewportRestore(view.scrollDOM, anchor, {
         immediate: options.immediate,
@@ -9584,6 +9600,7 @@
       captureViewport, restoreViewport, cancelViewportRestore() { cancelViewportRestore(view.scrollDOM); scrollRestoreSeq++; },
       prepareViewport() {
         const parsed = sourceMode || view.plugin(viewportParsePlugin)?.parseViewport(true);
+        coordinator.layout.schedule();
         view.requestMeasure();
         return !!parsed;
       },
@@ -9690,7 +9707,7 @@
     quizFence, renderFence: noteFence, attachCards: attachNoteCards, attachQuiz: attachNoteQuiz,
     remapQuiz(source, destination) { quizSession?.remap(source, destination); } });
   window.RelatumNoteLiveEditor.releaseReadingDocument = releaseReadingDocument;
-  Object.assign(window.RelatumNoteLiveEditor, { normalizeViewportAnchor, captureReadingViewport, restoreReadingViewport, cancelViewportRestore, alignViewportNow,
+  Object.assign(window.RelatumNoteLiveEditor, { normalizeViewportAnchor, captureReadingViewport, restoreReadingViewport, cancelViewportRestore, alignViewportNow, viewportAligned,
     syncReadingDocument(host) { host?.__relatumReadingCode?.sync?.(); },
     renderSectionFragment, revealReadingHeading(host, position) { host?.__relatumReadingHeadingFolds?.reveal(position); } });
 })();

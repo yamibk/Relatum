@@ -46,14 +46,13 @@
   let fallbackEditor = $('[data-role="note-editor-fallback"]');
   let readingHost = $('[data-role="note-reading-view"]');
   const documentSurfaceTemplate = editorHost.parentElement.cloneNode(true);
-  const surfaceRoles = ['note-editor', 'note-editor-fallback', 'note-reading-view'];
+  const surfaceRoles = ['note-editor', 'note-editor-fallback', 'note-reading-view', 'note-inline-title-shell', 'note-inline-title'];
   let documentSurface, spareSurface, preparingSurface, documentFontRevision = 0;
   const FIRST_PAINT_BUDGET = 120;
   const SURFACE_CACHE_CHARS = 256 * 1024;
   const SURFACE_CACHE_ELEMENTS = 2500;
   const empty = $('[data-role="note-empty"]');
-  const inlineTitleShell = $('[data-role="note-inline-title-shell"]');
-  const inlineTitleEl = $('[data-role="note-inline-title"]');
+  const inlineTitleTemplate = $('[data-role="note-inline-title-template"]');
   const focusToggle = $('[data-note-action="toggle-focus"]');
   const expandAllButton = $('[data-note-action="toggle-all-folders"]');
   const viewToggle = $('[data-role="note-view-toggle"]');
@@ -454,6 +453,7 @@
     }
     if (noteBrowser) noteBrowser.showDocument();
     if (key !== previousTab) {
+      if (options?.closeFrom === previousTab) removeOpenTab(previousTab);
       state.activeTab = key;
       clearCurrent({ keepTabs: true, keepActiveTab: true, keepCache: true });
     } else syncAttachmentTab();
@@ -597,9 +597,11 @@
       await loadNoteGraph();
       if (!(await prepareNoteGraph())) return false;
       if (navigation !== noteNavigationSequence || sequence !== noteGraphIntentSequence || !noteWorkspaceVisible() || scope !== state.notebookRoot
-          || state.activeTab !== previousTab || state.current !== previousDocument) return false;
+          || state.activeTab !== previousTab || state.current !== previousDocument
+          || options?.closeFrom && !state.tabs.includes(GRAPH_TAB)) return false;
       if (noteBrowser) noteBrowser.showDocument();
       if (!state.tabs.includes(GRAPH_TAB)) state.tabs.push(GRAPH_TAB);
+      if (options?.closeFrom === previousTab) removeOpenTab(previousTab);
       state.activeTab = GRAPH_TAB;
       clearCurrent({ keepTabs: true, keepActiveTab: true, keepCache: true });
       await resumeNoteGraph();
@@ -2070,16 +2072,16 @@
     return liveEditor.view && liveEditor.view.scrollDOM || fallbackEditor;
   }
 
-  function mountInlineTitle() {
-    const scroller = editorScrollElement();
-    const host = scroller === fallbackEditor ? documentBody : scroller;
-    if (inlineTitleShell && host && inlineTitleShell.parentNode !== host) host.prepend(inlineTitleShell);
+  function mountInlineTitle(surface = documentSurface, mode = state.viewMode) {
+    const scroller = surfaceScroller(surface, mode);
+    const host = scroller === surface.fallbackEditor ? surface.container : scroller;
+    if (surface.titleShell.parentNode !== host) host.prepend(surface.titleShell);
   }
 
-  function syncFallbackTitleScroll() {
-    if (state.viewMode === 'reading' || !inlineTitleShell) return;
+  function syncFallbackTitleScroll(surface = documentSurface) {
+    if (surface.editor || surface.titleShell.parentNode !== surface.container) return;
     // A textarea scrolls its text internally and cannot contain the filename input.
-    inlineTitleShell.style.setProperty('--note-fallback-title-scroll', Math.max(0, fallbackEditor.scrollTop) + 'px');
+    surface.titleShell.style.setProperty('--note-fallback-title-scroll', Math.max(0, surface.fallbackEditor.scrollTop) + 'px');
   }
 
   function updateFocusToggle() {
@@ -2122,7 +2124,7 @@
     closeContextMenu();
     if (!documentState) {
       cancelStatistics();
-      if (window.RelatumNoteLiveEditor) window.RelatumNoteLiveEditor.releaseReadingDocument(readingHost, inlineTitleShell);
+      window.RelatumNoteLiveEditor?.releaseReadingDocument(readingHost, documentSurface.titleShell);
     }
     const payload = {
       value: documentState && documentState.content || '',
@@ -2151,9 +2153,9 @@
     else liveEditor.focus();
   }
   function focusInlineTitle() {
-    if (!inlineTitleEl || !state.current) { focusEditor(); return; }
-    inlineTitleEl.focus();
-    inlineTitleEl.select();
+    if (!state.current) { focusEditor(); return; }
+    documentSurface.title.focus();
+    documentSurface.title.select();
   }
   function replaceEditorSelection(text) {
     if (liveEditor) { liveEditor.replaceSelection(text); return; }
@@ -2674,7 +2676,7 @@
     if (window.RelatumNoteLiveEditor && typeof window.RelatumNoteLiveEditor.renderMarkdown === 'function') {
       window.RelatumNoteLiveEditor.renderMarkdown(readingHost, documentState.value || '', documentState.notePath || '', {
         calloutSession: editor?.calloutSession, headingFolding: headingFoldArrows !== 'never', headingSession: editor?.headingSession,
-        onOpenExternal: openMarkdownTarget, ...surface.embeds, preserveElement: preparation ? null : inlineTitleShell,
+        onOpenExternal: openMarkdownTarget, ...surface.embeds, preserveElement: surface.titleShell,
       });
     } else {
       const result = window.MarkdownMini && window.MarkdownMini.renderResult
@@ -2742,24 +2744,46 @@
 
   function initializeEditor() {
     for (const name of ['wheel', 'pointerdown', 'touchstart', 'keydown']) documentBody?.addEventListener(name, cancelDocumentViewportRestore, { capture: true, passive: true });
+    for (const name of ['beforeinput', 'compositionstart']) documentBody.addEventListener(name, () => {
+      if (noteOpenAttempt?.preparing) cancelNoteOpen();
+    }, true);
     documentSurface = createDocumentSurface(editorHost.parentElement, [editorHost, fallbackEditor, readingHost]);
     liveEditor = documentSurface.editor;
-    mountInlineTitle();
+  }
+
+  function bindInlineTitle(surface) {
+    const { title } = surface;
     // Chromium's single-line text input does not chain vertical wheel scrolling.
-    inlineTitleEl?.addEventListener('wheel', (event) => {
+    title.addEventListener('wheel', (event) => {
       if (!event.cancelable || event.defaultPrevented || event.ctrlKey || event.metaKey || event.shiftKey) return;
       const mode = event.deltaMode, delta = event.deltaY;
       if (!delta || Math.abs(event.deltaX) > Math.abs(delta)) return;
-      const scroller = editorScrollElement();
+      const scroller = surfaceScroller(surface, state.viewMode);
       const unit = mode === 2 ? scroller.clientHeight : mode === 1 ? parseFloat(getComputedStyle(scroller).lineHeight) || 24 : 1;
       event.preventDefault();
       scroller.scrollBy(0, delta * unit);
     }, { passive: false });
+    title.addEventListener('input', () => title.classList.remove('is-invalid'));
+    title.addEventListener('blur', () => { if (surface === documentSurface) commitInlineTitle(surface); });
+    title.addEventListener('keydown', (event) => {
+      if (surface !== documentSurface || event.isComposing || event.keyCode === 229) return;
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        commitInlineTitle(surface).then(ok => { if (ok && surface === documentSurface) focusEditor(); });
+      } else if (event.key === 'Escape') {
+        event.preventDefault();
+        renderInlineTitle(state.current?.path, true, surface);
+        focusEditor();
+      }
+    });
   }
 
   function createDocumentSurface(container, hosts) {
     const [editorHost, fallbackEditor, readingHost] = hosts;
-    const surface = { container, hosts, editorHost, fallbackEditor, readingHost, mounts: new Set(), editor: null };
+    const titleShell = inlineTitleTemplate.content.firstElementChild.cloneNode(true), title = titleShell.firstElementChild;
+    const surface = { container, hosts, editorHost, fallbackEditor, readingHost, titleShell, title, mounts: new Set(), editor: null };
+    setSurfaceRoles(surface, container.dataset.noteSurface === 'active');
+    bindInlineTitle(surface);
     surface.mount = (element, start, kind) => {
       const mount = () => {
         delete element.dataset.noteDeferred;
@@ -2806,7 +2830,8 @@
         if (container.dataset.noteSurface === 'active') showSaveError(language() === 'en' ? 'Live Preview failed to start; source editor is active.' : '实时预览启动失败，已启用源码编辑器。');
       }
     }
-    if (!surface.editor) fallbackEditor.addEventListener('scroll', () => { if (active()) syncFallbackTitleScroll(); }, { passive: true });
+    mountInlineTitle(surface);
+    if (!surface.editor) fallbackEditor.addEventListener('scroll', () => syncFallbackTitleScroll(surface), { passive: true });
     if (readingHost) {
       readingHost.addEventListener('contextmenu', (event) => {
         if (event.target.closest('.note-section-reference')) return;
@@ -4103,60 +4128,55 @@
     persistTabs();
     renderTabs();
   }
-  function renderInlineTitle(path, force) {
-    if (!inlineTitleEl || !inlineTitleShell) return;
+  function renderInlineTitle(path, force, surface = documentSurface) {
+    const { titleShell, title } = surface;
     const titlePath = path || '';
-    inlineTitleShell.hidden = !titlePath;
-    inlineTitleEl.dataset.notePath = titlePath;
-    if (!titlePath) {
-      inlineTitleEl.value = '';
-      inlineTitleEl.classList.remove('is-invalid');
-      return;
-    }
-    if (force || document.activeElement !== inlineTitleEl) {
-      inlineTitleEl.value = noteTitle(titlePath);
-      inlineTitleEl.classList.remove('is-invalid');
+    titleShell.hidden = !titlePath;
+    title.dataset.notePath = titlePath;
+    if (force || !titlePath || document.activeElement !== title) {
+      title.value = titlePath ? noteTitle(titlePath) : '';
+      title.classList.remove('is-invalid');
     }
   }
-  async function commitInlineTitle() {
-    if (!inlineTitleEl || !state.current) return true;
+  async function commitInlineTitle(surface = documentSurface) {
+    const title = surface.title, documentState = state.current;
+    if (surface !== documentSurface || !documentState || title.dataset.notePath !== documentState.path) return true;
     if (state.titleRenamePromise) return state.titleRenamePromise;
-    const source = inlineTitleEl.dataset.notePath || state.current.path;
-    if (!source) return true;
-    const rawValue = inlineTitleEl.value.trim().replace(/\.md$/i, '').trim();
+    const source = documentState.path;
+    const rawValue = title.value.trim().replace(/\.md$/i, '').trim();
     if (!rawValue) {
-      inlineTitleEl.classList.add('is-invalid');
+      title.classList.add('is-invalid');
       showToast(tr('titleRequired'), 'error');
       return false;
     }
     if (rawValue === noteTitle(source)) {
-      renderInlineTitle(source, true);
+      renderInlineTitle(source, true, surface);
       return true;
     }
     const destination = joinPath(parentPath(source), rawValue + '.md');
-    inlineTitleEl.disabled = true;
+    title.disabled = true;
     const operation = (async () => {
       const ok = await movePath(source, destination, true);
       if (ok) {
-        renderInlineTitle(destination, true);
+        if (surface === documentSurface && state.current === documentState) renderInlineTitle(documentState.path, true, surface);
         return true;
       }
-      if ((inlineTitleEl.dataset.notePath || '') === source) {
-        inlineTitleEl.disabled = false;
-        inlineTitleEl.classList.add('is-invalid');
+      if (surface === documentSurface && state.current === documentState && documentState.path === source) {
+        title.disabled = false;
+        title.classList.add('is-invalid');
         showToast(state.lastMoveCode === 'exists' ? tr('duplicateTitle') : state.lastMoveError || tr('moveFailed'), 'error');
       }
       return false;
     })();
     state.titleRenamePromise = operation.finally(() => {
       state.titleRenamePromise = null;
-      inlineTitleEl.disabled = false;
+      title.disabled = false;
     });
     return state.titleRenamePromise;
   }
   async function finishInlineTitle() {
     if (state.titleRenamePromise) return state.titleRenamePromise;
-    if (inlineTitleEl && document.activeElement === inlineTitleEl) return commitInlineTitle();
+    if (documentSurface?.title === document.activeElement) return commitInlineTitle();
     return true;
   }
   async function openBlankTab(options) {
@@ -4191,16 +4211,33 @@
       if (noteBrowser) noteBrowser.showDocument();
       const previous = state.current;
       if (previous && editorInputPending()) await whenEditorInputSettled();
-      if (navigation !== noteNavigationSequence) return false;
+      if (navigation !== noteNavigationSequence || !state.tabs.includes(tabPath)) return false;
       rememberEditorState(previous);
       if (previous && !(options && options.skipSave)) flushSave(previous);
+      if (options?.closeFrom === state.activeTab) removeOpenTab(state.activeTab);
       state.activeTab = tabPath;
       persistTabs();
       clearCurrent({ keepTabs: true, keepActiveTab: true, keepCache: true });
       return true;
     }
-    return openNote(tabPath, { reuseActiveTab: false, skipSave: !!(options && options.skipSave), noFocus: !!(options && options.noFocus), preserveNotebook: !!options?.preserveNotebook });
+    return openNote(tabPath, { reuseActiveTab: false, skipSave: !!options?.skipSave, noFocus: !!options?.noFocus,
+      preserveNotebook: !!options?.preserveNotebook, closeFrom: options?.closeFrom });
   }
+
+  function removeOpenTab(tabPath) {
+    const index = state.tabs.indexOf(tabPath);
+    if (index < 0) return;
+    tabCloseMotionPending = true;
+    state.tabs.splice(index, 1);
+    dropSpareSurface(tabPath);
+    if (state.openingPath === tabPath) cancelNoteOpen();
+    attachmentTabs.delete(tabPath);
+    noteDatabase?.clear(tabPath);
+    if (isGraphTab(tabPath)) {
+      noteGraphIntentSequence++; noteGraph?.deactivate({ clearCache: true }); backgroundTargetChanged(true);
+    }
+  }
+
   async function closeTab(tabPath, options) {
     if (noteMovePromise) tabPath = await waitForNoteMove(tabPath);
     if (!(await flushCanvases())) return false;
@@ -4214,22 +4251,20 @@
     const index = state.tabs.indexOf(tabPath);
     if (index < 0) return false;
     const active = state.activeTab === tabPath;
-    tabCloseMotionPending = true;
-    state.tabs.splice(index, 1);
-    dropSpareSurface(tabPath);
-    if (state.openingPath === tabPath) cancelNoteOpen();
-    attachmentTabs.delete(tabPath);
-    noteDatabase?.clear(tabPath);
-    if (isGraphTab(tabPath)) {
-      noteGraphIntentSequence++; noteGraph?.deactivate({ clearCache: true }); backgroundTargetChanged(true);
+    const nextPath = state.tabs[index + 1] || state.tabs[index - 1] || '';
+    const ownsViewer = isGraphTab(tabPath) || isAttachmentTab(tabPath);
+    if (active && nextPath && !ownsViewer) {
+      return activateTab(nextPath, { noFocus: !!options?.noFocus, closeFrom: tabPath });
     }
+    removeOpenTab(tabPath);
     persistTabs();
     renderTabs();
     if (!active) return true;
-    // Release the closed panel even if opening the next note fails.
-    if (isGraphTab(tabPath) || isAttachmentTab(tabPath)) clearCurrent({ keepTabs: true, keepCache: true });
-    const nextPath = state.tabs[Math.min(index, state.tabs.length - 1)] || state.tabs[index - 1] || '';
-    if (nextPath) return activateTab(nextPath, { noFocus: !!(options && options.noFocus) });
+    // Closing an attachment or graph releases its viewer, even if the next tab fails to open.
+    if (nextPath) {
+      clearCurrent({ keepTabs: true, keepCache: true });
+      return activateTab(nextPath, { noFocus: !!options?.noFocus });
+    }
     state.activeTab = '';
     clearCurrent({ keepTabs: true });
     return true;
@@ -5015,7 +5050,6 @@
     setGraphPresentation(graphEnabled() && state.initialized && isGraphTab(state.activeTab) && !browserResultsActive());
     const hasNote = !!state.current;
     empty.hidden = hasNote;
-    if (inlineTitleShell) inlineTitleShell.hidden = !hasNote;
     if (documentStatusEl) documentStatusEl.hidden = !hasNote;
     editorHost.hidden = !hasNote || !liveEditor || state.viewMode === 'reading';
     fallbackEditor.hidden = !hasNote || state.viewMode === 'reading' || !!liveEditor;
@@ -5041,8 +5075,6 @@
   }
   function setDocumentSwitchPending(active) {
     root.classList.toggle('note-document-switch-pending', !!active);
-    documentSurface?.container.toggleAttribute('inert', !!active);
-    inlineTitleShell?.toggleAttribute('inert', !!active);
   }
   function setNoteMoveInputLocked(locked) {
     $('.note-document-body')?.toggleAttribute('inert', locked || root.classList.contains('note-browser-showing-results'));
@@ -5081,12 +5113,25 @@
 
   function stopPreparingSurface() {
     if (!preparingSurface) return;
-    destroyDocumentSurface(preparingSurface);
+    const surface = preparingSurface;
     preparingSurface = null;
+    destroyDocumentSurface(surface);
   }
 
   function surfaceScroller(surface, mode) {
     return mode === 'reading' ? surface.readingHost : surface.editor?.view.scrollDOM || surface.fallbackEditor;
+  }
+
+  function restoreSurfacePixels(scroller, payload) {
+    scroller.scrollTop = payload.viewport?.edge === 'start' ? 0
+      : payload.viewport?.edge === 'end' ? scroller.scrollHeight - scroller.clientHeight : payload.scrollTop;
+  }
+
+  function setSurfaceRoles(surface, active) {
+    [...surface.hosts, surface.titleShell, surface.title].forEach((host, index) => {
+      if (active) host.dataset.role = surfaceRoles[index];
+      else host.removeAttribute('data-role');
+    });
   }
 
   function surfaceLayoutKey(scroller, mode) {
@@ -5161,14 +5206,14 @@
     container.dataset.noteSurface = 'preparing';
     container.inert = true;
     const hosts = [...container.children];
-    hosts.forEach(host => host.removeAttribute('data-role'));
-    const headHeight = $('.note-document-head').offsetHeight || 48;
-    documentBody.style.setProperty('--note-document-prepare-top', `${tabBar.offsetHeight + headHeight}px`);
     documentBody.append(container);
     const surface = preparingSurface = createDocumentSurface(container, hosts);
+    renderInlineTitle(documentState.path, true, surface);
     surface.controller = new AbortController();
     const { signal } = surface.controller;
+    const visibility = noteVisibilityEpoch;
     const valid = () => !signal.aborted && noteWorkspaceVisible() && state.viewMode === mode && documentState.editGeneration === generation
+      && visibility === noteVisibilityEpoch
       && (surface === documentSurface ? state.current === documentState : preparingSurface === surface && current());
     surface.editorHost.hidden = !surface.editor || mode === 'reading';
     surface.fallbackEditor.hidden = !!surface.editor || mode === 'reading';
@@ -5184,22 +5229,27 @@
     surface.editor?.setDocument(payload);
     if (mode === 'reading') renderReadingDocumentNow(payload, surface, valid);
     else if (!surface.editor) {
-      scroller.value = payload.value; scroller.setSelectionRange(payload.anchor, payload.head); scroller.scrollTop = payload.scrollTop;
+      scroller.value = payload.value;
+      scroller.setSelectionRange(payload.anchor, payload.head);
+      restoreSurfacePixels(scroller, payload);
+      syncFallbackTitleScroll(surface);
     }
-    if (surface.editor && mode !== 'reading') {
+    async function prepareVisibleLines() {
+      if (!surface.editor || mode === 'reading') return valid();
       // CodeMirror needs its viewport around the restored source position before
       // measuring the projections again at the same size.
       let parsedSize = '';
       while (true) {
-        if (!await nextNoteFrame(signal) || !valid()) return null;
-        if (!scroller.clientWidth || !scroller.clientHeight) { stopPreparingSurface(); return null; }
+        if (!await nextNoteFrame(signal) || !valid() || !scroller.clientWidth || !scroller.clientHeight) return false;
         const size = scroller.clientWidth + 'x' + scroller.clientHeight;
         const parsed = surface.editor.prepareViewport();
-        if (parsed && parsedSize === size) break;
+        if (parsed && parsedSize === size) return true;
         parsedSize = parsed ? size : '';
       }
     }
-    if (!valid()) return null;
+    if (!await prepareVisibleLines()) return null;
+    const geometry = () => scroller.clientWidth + 'x' + scroller.clientHeight + ':' + documentFontRevision;
+    let measuredGeometry = geometry();
     const resources = visibleNoteResources(scroller);
     const deadline = performance.now() + FIRST_PAINT_BUDGET;
     if (resources.images.length) {
@@ -5212,32 +5262,44 @@
     surface.imageLayoutController?.abort();
     surface.imageLayoutController = null;
     resources.placeholder();
-    window.RelatumNoteLiveEditor?.alignViewportNow(scroller);
+    const renderer = window.RelatumNoteLiveEditor;
+    let checksLeft = 8;
+    while (checksLeft) {
+      if (measuredGeometry !== geometry()) {
+        if (!await prepareVisibleLines()) return null;
+        measuredGeometry = geometry();
+        checksLeft = 8;
+      }
+      renderer?.alignViewportNow(scroller);
+      // CodeMirror can write its own scroll target after a custom measurement
+      // callback. Read back the position after that whole cycle has finished.
+      if (!await nextNoteFrame(signal) || !valid() || !scroller.clientWidth || !scroller.clientHeight) return null;
+      if (measuredGeometry !== geometry()) continue;
+      if (!renderer || renderer.viewportAligned(scroller)) return surface;
+      checksLeft--;
+    }
+    // A removed or unmeasurable block can make a legacy bookmark unresolvable.
+    // Use its saved pixels rather than exposing an intermediate line target.
+    renderer?.cancelViewportRestore(scroller);
+    restoreSurfacePixels(scroller, payload);
+    syncFallbackTitleScroll(surface);
     return surface;
   }
 
   function showPreparedSurface(surface, previous) {
     const outgoing = documentSurface;
-    const incomingScroller = surfaceScroller(surface, state.viewMode);
-    const scrollTop = incomingScroller.scrollTop;
     outgoing.editor?.cancelViewportRestore();
     outgoing.editor?.setExtensionsActive(false);
     window.RelatumNoteLiveEditor?.cancelViewportRestore(outgoing.readingHost);
-    outgoing.hosts.forEach(host => host.removeAttribute('data-role'));
+    setSurfaceRoles(outgoing, false);
     outgoing.container.dataset.noteSurface = 'parked'; outgoing.container.inert = true;
     window.RelatumNoteLiveEditor?.syncReadingDocument(outgoing.readingHost);
     preparingSurface = null;
     documentSurface = surface;
     ({ editor: liveEditor, editorHost, fallbackEditor, readingHost } = surface);
-    surface.hosts.forEach((host, index) => { host.dataset.role = surfaceRoles[index]; });
+    setSurfaceRoles(surface, true);
     surface.container.dataset.noteSurface = 'active'; surface.container.inert = false;
     window.RelatumNoteLiveEditor?.syncReadingDocument(readingHost);
-    if (surface.container.previousElementSibling === outgoing.container) {
-      if (documentBody.moveBefore) documentBody.moveBefore(surface.container, outgoing.container);
-      else documentBody.insertBefore(surface.container, outgoing.container);
-    }
-    mountInlineTitle();
-    if (Math.abs(incomingScroller.scrollTop - scrollTop) > .5) incomingScroller.scrollTop = scrollTop;
     surface.mounts.forEach(entry => { if (entry.element.isConnected && !entry.dispose) entry.dispose = entry.mount(); });
     const scroller = surfaceScroller(outgoing, state.viewMode);
     const canPark = previous && state.tabs.includes(previous.path) && previous.content.length <= SURFACE_CACHE_CHARS
@@ -5270,11 +5332,14 @@
       viewportRestoreSequence++; deferredViewportDocument = null;
       showPreparedSurface(options.surface, previous);
       noteOutline?.documentChanged();
-    } else setEditorDocument(documentState);
+    } else {
+      renderInlineTitle(documentState.path, true);
+      setEditorDocument(documentState);
+    }
     setDocumentSwitchPending(false);
     renderCurrentPath(documentState.path);
     if (!state.rootTargeted) { state.selectedPath = documentState.path; state.selectedFolder = parentPath(documentState.path); }
-    renderInlineTitle(documentState.path, true); updateDocumentStats(null, documentState.characterCount, documentState.wordCount); renderTabs();
+    updateDocumentStats(null, documentState.characterCount, documentState.wordCount); renderTabs();
     const treeExpanded = state.notebookRoot === notebookRootForPath(documentState.path) && expandTreePath(documentState.path, false);
     clearSaveError(); desktopDirty(hasPendingEdits(documentState));
     try { localStorage.setItem(ACTIVE_PATH_KEY, documentState.path); } catch (error) {}
@@ -5338,6 +5403,10 @@
       try {
         const result = await post('/api/note-save', { path, content, revision: target.revision, language: language() });
         target.revision = result.revision || target.revision;
+        if (spareSurface?.document === target && spareSurface.path === path
+            && spareSurface.generation === generation && target.editGeneration === generation) {
+          spareSurface.revision = target.revision;
+        }
         target.databaseBaseline = content;
         target.savedDatabaseIds = null;
         recordRecent(path); if (noteBrowser) noteBrowser.invalidate(); noteGraph?.invalidate(notebookRootForPath(path));
@@ -5414,7 +5483,8 @@
     const graphValid = () => (!options?.graphGuard || options.graphGuard()) && (!fromGraph ||
       (graphPresentation && state.notebookRoot === graphRoot && noteGraphIntentSequence === graphIntent));
     const current = () => noteOpenAttempt === attempt && attempt.sequence === state.openSeq
-      && attempt.navigation === noteNavigationSequence && graphValid();
+      && attempt.navigation === noteNavigationSequence && graphValid()
+      && (!options?.closeFrom || state.activeTab === options.closeFrom && state.tabs.includes(path));
     if (noteMovePromise) path = await waitForNoteMove(path);
     if (!current() || !path) return false;
     if (state.openingPath !== path) {
@@ -5436,6 +5506,7 @@
     if (!current()) return false;
     const commitSelection = () => {
       state.openingPath = '';
+      if (options?.closeFrom) removeOpenTab(options.closeFrom);
       selectNoteTab(path, !(options && options.reuseActiveTab === false));
       if (fromGraph) setGraphPresentation(false);
       if (noteBrowser) noteBrowser.showDocument({ keepAction: !!options?.browserAction });
@@ -5444,7 +5515,10 @@
     };
     if (state.current?.path === path && !options?.force) { commitSelection(); state.openingPath = ''; setDocumentSwitchPending(false); updateTreeSelection(); renderTabs(); updateEditorVisibility(); if (!options?.noRecent) recordRecent(path); return true; }
     cancelLinksRefresh();
-    const previous = state.current; rememberEditorState(previous);
+    const previous = state.current;
+    const wasVisible = noteWorkspaceVisible(), generation = previous?.editGeneration;
+    let restoreEditorFocus = false;
+    attempt.preparing = true;
     setDocumentSwitchPending(true);
     if (!(options && options.skipSave) && previous) flushSave(previous);
     try {
@@ -5455,15 +5529,21 @@
       if (!current()) return false;
       if (!shown || (!hasPendingEdits(shown) && shown.revision !== data.revision)) {
         const documentState = documentForPresentation(data, { preserveViewState: !!shown });
-        const surface = !shown && await prepareDocumentSurface(documentState, current);
-        if (!current()) return false;
+        const needsSurface = noteWorkspaceVisible();
+        if (wasVisible && !needsSurface) return false;
+        const surface = needsSurface ? await prepareDocumentSurface(documentState, current) : null;
+        if (!current() || needsSurface && !surface || state.current !== previous || previous?.editGeneration !== generation
+            || options?.preserveEditorFocus && documentSurface.title === document.activeElement
+            || editorInputPending() || state.titleRenamePromise) return false;
+        restoreEditorFocus = !!options?.preserveEditorFocus && documentSurface.container.contains(document.activeElement);
+        rememberEditorState(previous);
         commitSelection();
         applyDocument(documentState, { surface });
         if (previous && previous.path !== path) window.RelatumNoteCanvas?.releaseNote(previous.path)?.catch(() => {});
       }
       else { commitSelection(); state.openingPath = ''; setDocumentSwitchPending(false); updateTreeSelection(); renderTabs(); resumeLinksRefresh(); }
       if (!(options && (options.noRecent || options.force))) recordRecent(path);
-      if (!options?.noFocus && noteWorkspaceVisible() && state.current?.path === path) focusEditor();
+      if ((!options?.noFocus || restoreEditorFocus) && noteWorkspaceVisible() && state.current?.path === path) focusEditor();
       return true;
     } catch (error) {
       if (!current()) return false;
@@ -7518,12 +7598,15 @@
     if (!entry) return true;
     const metadataChanged = previousModifiedNs !== entry.modifiedNs || previousSize !== entry.size || entry.revision && entry.revision !== revision;
     if (settings.metadataOnly && !metadataChanged) return true;
-    if (state.saveRunning || hasPendingEdits() || window.RelatumNoteCanvas?.dirty) return true;
+    const inputInUse = () => editorInputPending() || documentSurface.title === document.activeElement || state.titleRenamePromise;
+    if (state.saveRunning || hasPendingEdits() || window.RelatumNoteCanvas?.dirty || inputInUse()) return true;
     try {
       const disk = await request('/api/note?path=' + encodeURIComponent(path));
       if (!current() || !openUnchanged() || state.imageTextBusy || !state.current || state.current.path !== path
-          || state.editGeneration !== generation || state.current.revision !== revision || hasPendingEdits()) return true;
-      if (disk.revision !== revision) applyDocument(disk, { preserveViewState: true });
+          || state.editGeneration !== generation || state.current.revision !== revision || hasPendingEdits() || inputInUse()) return true;
+      if (disk.revision !== revision) {
+        await openNote(path, { data: disk, force: true, skipSave: true, noFocus: true, noRecent: true, preserveNotebook: true, preserveEditorFocus: true });
+      }
       else {
         state.current.treeModifiedNs = entry.modifiedNs || 0;
         state.current.treeSize = entry.size || 0;
@@ -7690,7 +7773,7 @@
     }
     if (root.hidden) { cancelNoteOpen(); dropSpareSurface(); cancelDocumentViewportRestore(); closeNoteModal(); wikiOpenTask = null; noteGraphIntentSequence++; noteGraph?.deactivate(); cancelSideClose(); clearClosedNotebookTree(); }
     else if (state.active && graphPresentation) resumeNoteGraph();
-    if (root.hidden && !state.active && window.RelatumNoteLiveEditor) window.RelatumNoteLiveEditor.releaseReadingDocument(readingHost, inlineTitleShell);
+    if (root.hidden && !state.active) window.RelatumNoteLiveEditor?.releaseReadingDocument(readingHost, documentSurface.titleShell);
   }).observe(root, { attributes: true, attributeFilter: ['hidden'] });
 
   async function handleWorkspaceClick(event) {
@@ -7836,14 +7919,6 @@
       : (index + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length;
     buttons[next].focus();
   });
-  if (inlineTitleEl) {
-    inlineTitleEl.addEventListener('input', () => inlineTitleEl.classList.remove('is-invalid'));
-    inlineTitleEl.addEventListener('blur', () => commitInlineTitle());
-    inlineTitleEl.addEventListener('keydown', (event) => {
-      if (event.key === 'Enter') { event.preventDefault(); commitInlineTitle().then((ok) => { if (ok) focusEditor(); }); }
-      else if (event.key === 'Escape') { event.preventDefault(); renderInlineTitle(state.current && state.current.path || '', true); focusEditor(); }
-    });
-  }
   if (tabsEl) {
     tabsEl.addEventListener('pointerover', event => {
       const tab = event.target.closest('[data-note-tab-path]');

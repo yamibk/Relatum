@@ -332,7 +332,7 @@ function paintedSection() {
         await page.evaluate(() => {
           window.nativeTypeset = MathJax.typesetPromise; window.heldTypesets = [];
           MathJax.typesetPromise = function (nodes) {
-            if ([...nodes].some(node => node.closest('[data-role="note-reading-view"]'))) return new Promise((resolve, reject) => {
+            if ([...nodes].some(node => node.closest('.note-reading-view'))) return new Promise((resolve, reject) => {
               heldTypesets.push(() => nativeTypeset.call(MathJax, nodes).then(resolve, reject));
             });
             return nativeTypeset.call(this, nodes);

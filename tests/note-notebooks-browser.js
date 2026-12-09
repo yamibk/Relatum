@@ -385,7 +385,7 @@ async function freePort() {
     assert(fs.statSync(path.join(container, 'New', 'Folder')).isDirectory());
     await page.locator('.note-tree-pane [data-note-action="new-note"]').click();
     await page.waitForFunction(() => CanvasNoteWorkspace.currentPath.startsWith('CustomNotebook/New/Folder/'));
-    await page.locator('.note-inline-title').press('Escape');
+    await page.locator('[data-role="note-inline-title"]').press('Escape');
     await page.locator('.cm-content').click();
     await page.keyboard.type('Notebook saved content');
     await page.evaluate(() => CanvasNoteWorkspace.flushSave());

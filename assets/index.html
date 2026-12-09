@@ -1494,10 +1494,12 @@
       <section class="note-browser-results" data-role="note-browser-results" aria-label="笔记结果" hidden inert></section>
       <div class="note-document-body">
         <div class="note-error-bar" data-role="note-error" role="status" hidden></div>
-        <div class="note-inline-title-shell" data-role="note-inline-title-shell" hidden>
-          <input class="note-inline-title" data-role="note-inline-title" type="text"
-            autocomplete="off" spellcheck="false" aria-label="笔记文件名" />
-        </div>
+        <template data-role="note-inline-title-template">
+          <div class="note-inline-title-shell" data-role="note-inline-title-shell" hidden>
+            <input class="note-inline-title" data-role="note-inline-title" type="text"
+              autocomplete="off" spellcheck="false" aria-label="笔记文件名" />
+          </div>
+        </template>
         <div class="note-empty-state" data-role="note-empty">
           <h2>从第一行开始</h2>
           <p>笔记就是 notes/ 里的 Markdown 文件。</p>

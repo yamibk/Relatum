@@ -57,7 +57,7 @@ async function run(browser, mode) {
     }, { value, commit });
     await open();
     await statsReady();
-    assert.equal(await dialog.locator('nav button').last().textContent(), '系统');
+    assert.equal(await dialog.locator('nav [data-settings-category="system"]').textContent(), '系统');
     assert.equal(await dialog.locator('.note-system-settings details, .note-system-settings summary').count(), 0, 'all controls remain expanded');
     assert((await dialog.locator('[data-system-field="animations"]').locator('..').textContent()).includes('取消勾选后关闭交互动效'));
     assert.equal(await dialog.locator('[data-system-cache]').count(), mode === 'minimal' ? 1 : 4);
@@ -170,7 +170,7 @@ async function run(browser, mode) {
     await dialog.locator('.note-system-overview').scrollIntoViewIfNeeded();
     await page.screenshot({ path: path.join(artifacts, mode + '-zh-overview.png') });
     await page.evaluate(() => RelatumI18n.setLanguage('en'));
-    assert.equal(await dialog.locator('nav button').last().textContent(), 'System');
+    assert.equal(await dialog.locator('nav [data-settings-category="system"]').textContent(), 'System');
     for (const [theme, width] of [['light', 1440], ['dark', 560]]) {
       await page.setViewportSize({ width, height: 980 }); await page.evaluate(theme => { document.body.dataset.startTheme = theme; }, theme);
       await dialog.locator('.note-system-overview').scrollIntoViewIfNeeded();

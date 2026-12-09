@@ -23,7 +23,7 @@ function metrics() {
   const text = T.state.viewMode === 'reading' ? area.querySelector('.note-reading-content') : T.editor.view.contentDOM;
   const rect = area.getBoundingClientRect(), body = document.querySelector('.note-document-body').getBoundingClientRect();
   const pane = document.querySelector('.note-document-pane').getBoundingClientRect(), textRect = text.getBoundingClientRect();
-  const title = document.querySelector('.note-inline-title-shell');
+  const title = document.querySelector('[data-role="note-inline-title-shell"]');
   return { left: rect.left, right: rect.right, top: rect.top, height: rect.height, bodyRight: body.right,
     paneRight: pane.right, textLeft: textRect.left, textWidth: textRect.width, scroll: area.scrollTop,
     scrollHeight: area.scrollHeight, clientHeight: area.clientHeight, clientWidth: area.clientWidth,
@@ -32,7 +32,7 @@ function metrics() {
 }
 
 async function checkTitleScroll(page, mode) {
-  const title = page.locator('.note-inline-title');
+  const title = page.locator('[data-role="note-inline-title"]');
   const samples = await title.evaluate((input, mode) => {
     const shell = input.parentElement;
     const reading = mode === 'reading';
@@ -58,10 +58,10 @@ async function checkTitleScroll(page, mode) {
   assert.equal(hit, 'note-inline-title', `${mode} wheel starts over the filename input`);
   await page.mouse.move(point.x, point.y);
   await page.mouse.wheel(0, 12);
-  await page.waitForFunction(() => document.querySelector('.note-inline-title-shell').parentElement.scrollTop > 0, null, { timeout: 2000 })
+  await page.waitForFunction(() => document.querySelector('[data-role="note-inline-title-shell"]').parentElement.scrollTop > 0, null, { timeout: 2000 })
     .catch(error => { throw new Error(`${mode} wheel over the filename did not scroll`, { cause: error }); });
   await page.mouse.wheel(0, -64);
-  await page.waitForFunction(() => document.querySelector('.note-inline-title-shell').parentElement.scrollTop === 0);
+  await page.waitForFunction(() => document.querySelector('[data-role="note-inline-title-shell"]').parentElement.scrollTop === 0);
 }
 
 (async () => {
@@ -106,7 +106,7 @@ async function checkTitleScroll(page, mode) {
           await page.waitForTimeout(350);
           if (width === 1920 || width === 760) await checkTitleScroll(page, mode);
           if (width === 1920 && mode === 'reading') {
-            const title = page.locator('.note-inline-title');
+            const title = page.locator('[data-role="note-inline-title"]');
             const preserved = await title.evaluate(input => {
               input.focus(); input.value = 'Uncommitted filename'; input.setSelectionRange(2, 7);
               T.renderReadingDocument();
@@ -212,17 +212,39 @@ async function checkTitleScroll(page, mode) {
         await fallback.waitFor({ state: 'visible' });
         await page.waitForFunction(() => T.state.current?.path === 'Long.md' && T.state.active);
         await fallback.evaluate(area => { area.scrollTop = 0; });
-        const title = page.locator('.note-inline-title');
+        const title = page.locator('[data-role="note-inline-title"]');
         const titleBox = await title.boundingBox();
         await page.mouse.move(titleBox.x + 25, titleBox.y + titleBox.height / 2);
         await page.mouse.wheel(0, 12);
         await page.waitForFunction(() => {
           const offset = document.querySelector('[data-role="note-editor-fallback"]').scrollTop;
-          const shell = document.querySelector('.note-inline-title-shell');
+          const shell = document.querySelector('[data-role="note-inline-title-shell"]');
           return offset > 0 && Math.abs(new DOMMatrix(getComputedStyle(shell).transform).m42 + offset) <= 1;
         });
         await page.mouse.wheel(0, -64);
         await page.waitForFunction(() => document.querySelector('[data-role="note-editor-fallback"]').scrollTop === 0);
+        const fallbackHandoff = await page.evaluate(async () => {
+          const area = () => document.querySelector('[data-role="note-editor-fallback"]');
+          const filename = () => document.querySelector('[data-role="note-inline-title"]');
+          area().scrollTop = 250;
+          const saved = area().scrollTop;
+          const opening = T.openNote('Short.md', { reuseActiveTab: false });
+          let first;
+          for (let frame = 0; !first && frame < 120; frame++) {
+            await new Promise(requestAnimationFrame);
+            if (T.state.current?.path === 'Short.md') {
+              first = { title: filename().value, text: area().value, top: area().scrollTop,
+                visible: filename().getBoundingClientRect().top >= area().getBoundingClientRect().top };
+            }
+          }
+          await opening;
+          await T.openNote('Long.md', { reuseActiveTab: false });
+          const restored = area().scrollTop;
+          area().scrollTop = 0;
+          return { first, saved, restored };
+        });
+        assert.deepEqual(fallbackHandoff.first, { title: 'Short', text: '短文', top: 0, visible: true });
+        assert.equal(fallbackHandoff.restored, fallbackHandoff.saved, 'fallback revisits retain the saved scroll position');
         for (const width of [1920, 1121]) {
           await page.setViewportSize({ width, height: 900 });
           for (const open of [false, true]) {
