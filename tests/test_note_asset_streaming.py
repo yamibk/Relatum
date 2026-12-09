@@ -66,6 +66,25 @@ class NoteAssetStreamingTests(unittest.TestCase):
         with response:
             return response.status, json.load(response)
 
+    def test_asset_layout_is_ordered_bounded_and_uses_the_note_sandbox(self):
+        svg = self.store.upload_image(self.note, 'layout.svg',
+            b'<svg xmlns="http://www.w3.org/2000/svg" width="600" height="400"/>', 'image/svg+xml')
+        images = [{'src': source, 'syntax': 'markdown'} for source in
+            (self.source, 'missing.png', '../../outside.png', svg['path'], self.source)]
+
+        def layout(note, targets):
+            request = urllib.request.Request(self.url + '/api/note-asset-layout',
+                data=json.dumps({'path': note, 'images': targets}).encode(), headers={'Content-Type': 'application/json'})
+            with urllib.request.urlopen(request, timeout=5) as response:
+                return json.load(response)['sizes']
+
+        self.assertEqual(layout(self.note, images), [[1, 1], None, None, [600, 400], [1, 1]])
+        self.assertEqual(layout('absent.md', images), [None] * len(images))
+        with self.assertRaises(urllib.error.HTTPError) as raised:
+            layout(self.note, [images[0]] * 13)
+        with raised.exception as response:
+            self.assertEqual(response.code, 400)
+
     def test_note_response_does_not_block_other_reads_and_saves(self):
         original = self.store.load(self.note)
         other = self.store.create('', 'Other', 'note', content='# Other')

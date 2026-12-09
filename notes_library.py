@@ -76,10 +76,10 @@ NOTE_IMAGE_TYPES = {
 }
 
 
-def _check_note_image_content(content: bytes, media_type: str) -> None:
+def _check_note_image_content(content: bytes, media_type: str, *, size_hint: bool = False) -> tuple[int, int] | None:
     if media_type == 'image/svg+xml':
         try:
-            validate_svg(content)
+            return validate_svg(content, size_hint=size_hint)
         except SvgImageError as error:
             raise NotesError(str(error), status=413 if error.too_large else 400,
                              code='too_large' if error.too_large else 'invalid_image') from error
@@ -2328,16 +2328,28 @@ class NotesStore:
         return []
 
     def resolve_image(self, note: object, source: object, *, syntax: str = 'markdown') -> tuple[Path, str]:
+        target = self._resolve_image_path(note, source, syntax)
+        return target, self._validate_resolved_image(target)
+
+    def _resolve_image_path(self, note, source, syntax, *, wiki_fallback=True):
         self.checked_note_path(note)
-        candidates = self._image_candidates(note, source, syntax)
+        candidates = self._image_candidates(note, source, syntax, wiki_fallback=wiki_fallback)
         if len(candidates) > 1:
             raise NotesError('图片文件名不唯一，请使用库内完整路径', status=409, code='ambiguous_image')
         if not candidates:
             raise NotesError("图片不存在", status=404, code="not_found")
-        target = candidates[0]
-        return target, self._validate_resolved_image(target)
+        return candidates[0]
+
+    def image_layout(self, note, source, syntax):
+        # An opportunistic lookup must not scan the vault for a bare Wiki alias.
+        target = self._resolve_image_path(note, source, syntax, wiki_fallback=False)
+        _, dimensions = self._read_image_header(target, size_hint=True)
+        return dimensions if dimensions and min(dimensions) > 0 else None
 
     def _validate_resolved_image(self, target: Path) -> str:
+        return self._read_image_header(target)[0]
+
+    def _read_image_header(self, target: Path, *, size_hint=False):
         media_type = NOTE_IMAGE_TYPES[target.suffix.casefold()]
         if _is_reparse(target):
             raise NotesError("图片不能是链接或重解析点", status=403, code="unsafe_path")
@@ -2345,13 +2357,20 @@ class NotesStore:
             raise NotesError("图片过大（上限 40MB）", status=413, code="too_large")
         with target.open("rb") as image:
             if media_type == 'image/svg+xml':
-                _check_note_image_content(image.read(MAX_SVG_BYTES + 1), media_type)
-            else:
-                header = image.read(32)
-                if _sniff_image_media_type(header) in ("image/jpeg", "image/webp") and _image_dimensions(header) is None:
-                    header += image.read(_IMAGE_HEADER_BYTES - len(header))
-                _check_image_dimensions(header)
-        return media_type
+                budget = 128 * 1024 if size_hint else MAX_SVG_BYTES
+                content = image.read(budget + 1)
+                if size_hint and len(content) > budget:
+                    return media_type, None
+                return media_type, _check_note_image_content(content, media_type, size_hint=size_hint)
+            header = image.read(32)
+            detected = _sniff_image_media_type(header)
+            if detected in ("image/jpeg", "image/webp") and _image_dimensions(header) is None:
+                header += image.read(_IMAGE_HEADER_BYTES - len(header))
+            _check_image_dimensions(header)
+            # The decoder is authoritative for EXIF-oriented images.
+            dimensions = _image_dimensions(header) if size_hint and not (detected in ('image/jpeg', 'image/webp')
+                and (b'Exif\x00\x00' in header or b'EXIF' in header)) else None
+        return media_type, dimensions
 
     def resolve_link_target(self, note: object, source: object) -> Path:
         """Resolve a Markdown file link relative to its note, within the vault."""

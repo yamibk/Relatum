@@ -62,7 +62,7 @@ def _check_css(value: str) -> None:
         offset = end + 1
 
 
-def _check_dimensions(attributes: dict[str, str]) -> None:
+def _check_dimensions(attributes: dict[str, str]) -> tuple[int, int] | None:
     dimensions = {}
     for name in ('width', 'height'):
         value = attributes.get(name, '').strip()
@@ -89,9 +89,11 @@ def _check_dimensions(attributes: dict[str, str]) -> None:
         # viewBox coordinates are drawing units, not raster pixel dimensions.
         if len(values) != 4 or not all(math.isfinite(value) for value in values) or min(values[2:]) <= 0:
             raise SvgImageError('SVG 的 viewBox 无效')
+    if 'width' in dimensions and 'height' in dimensions and 'style' not in attributes:
+        return round(dimensions['width']), round(dimensions['height'])
 
 
-def validate_svg(content: bytes) -> None:
+def validate_svg(content: bytes, *, size_hint: bool = False) -> tuple[int, int] | None:
     if len(content) > MAX_SVG_BYTES:
         raise SvgImageError('SVG 图片过大（上限 4MiB）', too_large=True)
     parser = expat.ParserCreate(namespace_separator='}')
@@ -99,9 +101,10 @@ def validate_svg(content: bytes) -> None:
     stack = []
     elements = 0
     style = None
+    dimensions = None
 
     def start(name, attributes):
-        nonlocal elements, style
+        nonlocal elements, style, dimensions
         namespace, _, local = name.rpartition('}')
         if not stack and name != SVG_NAMESPACE + '}svg':
             raise SvgImageError('图片内容不是有效的 SVG')
@@ -122,7 +125,9 @@ def validate_svg(content: bytes) -> None:
             if attribute in _CSS_ATTRIBUTES:
                 _check_css(value)
         if not stack:
-            _check_dimensions(attributes)
+            dimensions = _check_dimensions(attributes)
+        if name == SVG_NAMESPACE + '}style':
+            dimensions = None
         stack.append(name)
         if name == SVG_NAMESPACE + '}style':
             if style is not None:
@@ -156,3 +161,4 @@ def validate_svg(content: bytes) -> None:
         raise
     except (expat.ExpatError, LookupError, ValueError) as error:
         raise SvgImageError('SVG 文件内容无效或不完整') from error
+    return dimensions if size_hint else None

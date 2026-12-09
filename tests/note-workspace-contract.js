@@ -62,8 +62,8 @@ assert(notes.includes('state.openingPath = liveEntry.path'), 'tree selection fee
 assert(notes.includes('updateTreeSelection(); openNote(liveEntry.path'), 'opening a note must not wait before updating its tree row');
 const openNoteSource = notes.slice(notes.indexOf('async function openNote'), notes.indexOf('async function createEntry'));
 assert(!openNoteSource.includes('await flushSave'), 'note loading must not wait for the previous autosave chain');
-assert(openNoteSource.includes('if (cached && !(options && options.force))'), 'cached notes must switch without another disk read');
-assert(openNoteSource.includes('const loadPromise = fetchDocument(path);\n    if (!(options && options.skipSave) && previous) flushSave(previous)'), 'an uncached read must start before the previous note is flushed');
+assert(openNoteSource.includes('cached) ? null : fetchDocument(path)'), 'cached notes must switch without another disk read');
+assert(openNoteSource.indexOf('fetchDocument(path)') < openNoteSource.indexOf('flushSave(previous)'), 'an uncached read must start before the previous note is flushed');
 assert(notes.includes('webkitGetAsEntry'), 'external directory drops must preserve their hierarchy');
 assert(notes.includes('note-tree-rename'), 'renames must use an inline tree editor');
 assert(notes.includes('renameCommitPromise'), 'inline rename completion must be shared with the next tree click');
@@ -143,7 +143,7 @@ assert(html.indexOf('<section class="note-image-text-tools note-side-popover') >
 assert(notes.includes("setSideOpen(!root.classList.contains('links-overlay-open'))")
   && notes.includes("button.hidden = selectedMode !== 'notebooks'"), 'one toggle restores the last view while notebook-only actions follow the visible view');
 assert(notes.includes('RelatumNoteLiveEditor.create'), 'workspace must create the Live Preview adapter');
-assert(notes.includes('onImageSelectionChange: (selection) => updateImageTextTools(selection)')
+assert(notes.includes('onImageSelectionChange: (selection) => { if (active()) updateImageTextTools(selection); }')
   && notes.includes('liveEditor.setImageTextMode') && notes.includes('liveEditor.imageTextCommand'),
   'the workspace must drive image text through the editor selection contract');
 assert(notes.includes('toggleSeq: 0, toggleIntent: null')
@@ -165,7 +165,8 @@ assert(notes.includes('function visibleNoteSource(value)') && notes.includes('Ma
   'the Note status bar must count decoded visible image text rather than metadata encoding');
 assert(notes.includes('editorSnapshot()') && notes.includes('setEditorDocument'), 'workspace save/load must use editor snapshots');
 const applyDocumentSource = notes.slice(notes.indexOf('function applyDocument'), notes.indexOf('function clearCurrent'));
-assert(applyDocumentSource.includes('options.preserveViewState') && applyDocumentSource.includes('editorSnapshot(true)'),
+const presentationSource = notes.slice(notes.indexOf('function documentForPresentation'), notes.indexOf('function destroyDocumentSurface'));
+assert(applyDocumentSource.includes('documentForPresentation(data, options)') && presentationSource.includes('options.preserveViewState') && presentationSource.includes('editorSnapshot(true)'),
   'external document refreshes must be able to carry the current editor view state');
 assert(!applyDocumentSource.includes('selectNotebook(') && openNoteSource.includes('!options?.preserveNotebook')
   && notes.includes('noFocus: true, preserveNotebook: true'), 'background refresh and automatic tab reconciliation cannot select a notebook');
@@ -181,7 +182,7 @@ assert(recycleSource.indexOf('renderTree();') < recycleSource.indexOf('await flu
   'Recycle Bin actions must remove the tree row before waiting for saves or the backend');
 assert(recycleSource.includes('const rollback = () =>') && recycleSource.includes('state.entries = previousEntries'),
   'a failed Recycle Bin action must restore the optimistic tree removal');
-assert(notes.includes('onDocChanged: (meta) => markChanged(meta)'), 'Live Preview edits must report metadata rather than cloning the full document');
+assert(notes.includes('onDocChanged: (meta) => { if (active()) markChanged(meta); }'), 'only the presented editor reports edit metadata');
 assert(notes.includes("OPEN_TABS_KEY = 'canvas:noteOpenTabs:v1'"), 'open Markdown tabs must survive a local restart');
 assert(notes.includes('function renderTabs()') && notes.includes('async function closeTab'), 'tabs need open, close, reorder, and switch behavior');
 const renderTabsSource = notes.slice(notes.indexOf('function renderTabs()'), notes.indexOf('function remapTabs'));
@@ -255,7 +256,7 @@ assert(compositionStart.includes('inputSession.begin(view)') && !compositionStar
 assert(notes.includes('function whenEditorInputSettled()')
   && notes.includes('function editorInputPending()')
   && notes.includes('if (target && target === state.current && editorInputPending()) await whenEditorInputSettled()')
-  && notes.includes('if (state.current && state.current.path !== path && editorInputPending()) await whenEditorInputSettled()'),
+  && openNoteSource.includes('const settled = await whenEditorInputSettled()'),
   'saving and document switches must wait for committed IME input');
 assert(!live.includes('defaultHighlightStyle') && live.includes('scope: (nodeType) => !markdownHighlightScope(nodeType)'), 'Relatum source roles must replace CodeMirror default heading/link decoration');
 assert(live.includes("kind: 'callout'") && live.includes("kind === 'callout'"), 'Obsidian-style Callout blocks must have a stable projection');

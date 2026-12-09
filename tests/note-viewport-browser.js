@@ -133,6 +133,8 @@ function paintedSection() {
     }
     async function imageSizeHints() {
       const file = path.join(root, 'notes', 'measured.png');
+      const omitMetadata = route => route.fulfill({ json: { sizes: [] } });
+      await page.route('**/api/note-asset-layout', omitMetadata);
       await page.waitForFunction(() => T.state.entryIndex.has('Images.md') && T.state.entryIndex.has('Other.md'));
       await page.waitForLoadState('networkidle');
       await page.evaluate(() => {
@@ -225,6 +227,7 @@ function paintedSection() {
       assert.equal(restored.before.hint, false, 'a failed image request evicts its hint');
       assert.equal(fs.readFileSync(path.join(root, 'notes', 'Images.md'), 'utf8'), imageNote);
       await page.evaluate(() => { window.restoreImageFixtureSrc(); delete window.restoreImageFixtureSrc; });
+      await page.unroute('**/api/note-asset-layout', omitMetadata);
       results.push({ scenario: 'image-size-hints', cold, warm, live, replaced, missing, restored });
     }
     if (imageHintsOnly) {

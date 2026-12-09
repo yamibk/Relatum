@@ -49,7 +49,7 @@ async function freePort() {
     let source = fs.readFileSync(path.join(repo, 'assets', 'note-workspace.js'), 'utf8');
     // Expose internals only in the intercepted test response; production has no debug API.
     source = source.replace('  window.CanvasNoteWorkspace = {',
-      '  window.__noteViewTest = {state, openNote, closeAllTabs, createEntry, movePath, recycleEntry, setViewMode, flushSave, checkExternalChanges, stopExternalSync, stopDocumentPrefetch, snapshot: editorSnapshot, editor: liveEditor, rememberViewState, persistViewStates};\n  window.CanvasNoteWorkspace = {');
+      '  window.__noteViewTest = {state, openNote, closeAllTabs, createEntry, movePath, recycleEntry, setViewMode, flushSave, checkExternalChanges, stopExternalSync, stopDocumentPrefetch, snapshot: editorSnapshot, get editor() { return liveEditor; }, rememberViewState, persistViewStates};\n  window.CanvasNoteWorkspace = {');
     async function prepare(target) {
       const page = await target.newPage();
       page.on('pageerror', error => errors.push(error.message));

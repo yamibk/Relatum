@@ -50,7 +50,7 @@ async function freePort() {
     page.on('pageerror', error => errors.push(error.message));
     let source = fs.readFileSync(path.join(repo, 'assets', 'note-workspace.js'), 'utf8');
     source = source.replace('  window.CanvasNoteWorkspace = {',
-      '  window.__notebooksTest = {state, editor: liveEditor, flushNotebookSettings, triggerExternalSync, treeRowIndexes};\n  window.CanvasNoteWorkspace = {');
+      '  window.__notebooksTest = {state, get editor() { return liveEditor; }, flushNotebookSettings, triggerExternalSync, treeRowIndexes};\n  window.CanvasNoteWorkspace = {');
     await page.route('**/note-workspace.js*', route => route.fulfill({ contentType: 'text/javascript', body: source }));
     let treeRequests = 0, settingRequests = 0, creationRequests = 0;
     page.on('request', request => {

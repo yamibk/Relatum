@@ -2045,9 +2045,20 @@ body.start-page.note-focus-mode .note-library-focus-button .note-focus-icon-rest
   display: grid;
   grid-template-rows: minmax(0, 1fr);
   background: var(--bg);
-  transition: opacity 140ms ease;
 }
 .note-document-switch-pending .note-document-body { cursor: progress; }
+.note-document-surface { position: absolute; inset: 0; display: grid; grid-template-rows: minmax(0, 1fr); min-width: 0; }
+.note-document-surface:not([data-note-surface="active"]) { visibility: hidden; pointer-events: none; }
+.note-tab[aria-busy="true"] .note-tab-label { text-decoration: underline dotted; text-underline-offset: 4px; }
+.note-tab-close[hidden] { display: none; }
+.note-document-surface [data-note-deferred="database"] { min-height: 72px; }
+.note-document-surface [data-note-deferred="section"] { min-height: 48px; }
+.note-document-surface [data-note-deferred="attachment"] { min-height: calc(var(--note-html-height, 0px) + 42px); }
+.note-document-surface [data-note-pending-math]:not(.is-failed, [data-note-math-ready], :has(mjx-container)) {
+  color: transparent;
+  background: color-mix(in srgb, var(--text-secondary) 6%, transparent);
+  border-radius: 5px;
+}
 
 /* Note discovery uses the existing sidebar and document stage. */
 .note-workspace, .note-link-completion, .note-search-popover {
@@ -30005,6 +30016,13 @@ html.dark-semantic-ui {
 .note-graph-active .note-document-body,
 .note-graph-active .note-document-status,
 .note-html-tab-active :is(.note-document-head, .note-document-body, .note-document-status) { display: none; }
+:is(.note-graph-active, .note-html-tab-active, .note-browser-showing-results) .note-document-body:has(> [data-note-surface="preparing"]) {
+  position: absolute;
+  inset: var(--note-document-prepare-top, 86px) 0 0;
+  display: grid;
+  visibility: hidden;
+  pointer-events: none;
+}
 .note-html-tab-panel { position: relative; flex: 1 1 auto; min-width: 0; min-height: 0; overflow: clip; border-radius: var(--note-theme-paper-radius, 0px); }
 .note-html-tab-panel[hidden] { display: none; }
 .note-html-tab-panel:focus { outline: none; }

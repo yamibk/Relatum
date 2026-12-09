@@ -10084,6 +10084,7 @@ POST_WITHOUT_DATA_LOCK = {
     "/api/note-reveal",
     "/api/note-reveal-assets",
     "/api/note-query",
+    "/api/note-asset-layout",
     "/api/note-index-activity",
     "/api/note-database/chart",
     "/api/note-database/attachment/download",
@@ -10888,6 +10889,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if path == "/api/note-database/chart" and raw_length.isdigit() and int(raw_length) > 64 * 1024:
             self.close_connection = True
             return self._send_json(413, {"error": "图表请求超过 64 KiB", "code": "body-limit"})
+        if path == "/api/note-asset-layout" and raw_length.isdigit() and int(raw_length) > 32 * 1024:
+            self.close_connection = True
+            return self._send_json(413, {"error": "图片尺寸请求超过 32 KiB", "code": "body-limit"})
         if path == "/api/note-ai/chat" and raw_length.isdigit() and int(raw_length) > 8 * 1024 * 1024:
             self.close_connection = True
             return self._send_json(413, {"error": "聊天请求超过 8 MiB，请减少图片或文字", "code": "body-limit"})
@@ -11073,6 +11077,21 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 return self._send_json(err.status, {"error": str(err), "code": err.code})
             except (sqlite3.Error, RuntimeError) as err:
                 return self._send_json(503, {'error': str(err), 'code': 'index_unavailable'})
+        if path == "/api/note-asset-layout":
+            images = body.get('images')
+            if not isinstance(images, list) or len(images) > 12:
+                return self._send_json(400, {"error": "最多查询 12 张图片", "code": "invalid_images"})
+            sizes = []
+            for item in images:
+                hint = None
+                if isinstance(item, dict) and item.get('syntax') in ('wiki', 'markdown'):
+                    try:
+                        with NOTES_MUTATION_LOCK:
+                            hint = NOTES_STORE.image_layout(body.get('path'), item.get('src'), item['syntax'])
+                    except (NotesError, OSError):
+                        pass
+                sizes.append(hint)
+            return self._send_json(200, {'sizes': sizes})
         if path == '/api/note-index-activity':
             NOTES_STORE.graph_index_enabled = self.launch_profile.enabled('notes.graph')
             NOTES_STORE.sync.activity(body.get('visible') is True)

@@ -170,7 +170,7 @@ function renderHarness() {
     tab.querySelector = selector => selector === '.note-tab-label' ? label : selector === '.note-tab-close' ? close
       : selector === '.note-tab-graph-icon' && tab.graphIcon ? icon : null;
     tab.insertBefore = () => { tab.graphIcon = true; };
-    tab.setAttribute = tab.removeAttribute = () => {};
+    tab.setAttribute = tab.removeAttribute = tab.toggleAttribute = () => {};
     tab.remove = () => { s.tabsEl.children.splice(s.tabsEl.children.indexOf(tab), 1); tab.isConnected = false; layout(); };
     tab.scrollIntoView = () => scrolls.push(tab.dataset.noteTabPath);
   }
@@ -181,7 +181,7 @@ function renderHarness() {
   s.tabsEl.querySelector = () => s.tabsEl.children.find(tab => tab.className.split(' ').includes('active'));
   Object.assign(s, { language: () => 'en', tr: key => key, isGraphTab: tab => tab === GRAPH_TAB,
     isBlankTab: tab => tab.startsWith('blank:'), isHtmlTab: tab => tab.startsWith('html:'),
-    htmlTabs: new Map(), noteTitle: name => name, noteIcon: () => ({}),
+    attachmentTabs: new Map(), isAttachmentTab: () => false, noteTitle: name => name, noteIcon: () => ({}),
     newTabButton: null, closeAllTabsButton: null });
   s.state.activeTab = s.state.renderedActiveTab = 'a';
   s.state.notebookRoot = '';
@@ -286,7 +286,8 @@ function closeHarness() {
   const state = { tabs: ['a', 'b', 'c'], activeTab: 'c', current: documents.get('c'), documentCache: documents };
   const renders = [], releases = [], saved = [];
   const sandbox = { state, tabCloseMotionPending: false, noteMovePromise: null, noteGraphIntentSequence: 0, noteDatabase: null,
-    htmlTabs: new Map(), isHtmlTab: tab => tab.startsWith('html:'),
+    attachmentTabs: new Map(), isAttachmentTab: () => false, flushPdfAnnotations: async () => true,
+    dropSpareSurface() {}, cancelNoteOpen() {},
     noteGraph: { deactivate(options) { releases.push(options); } },
     flushCanvases: async () => true, flushSave: async document => { saved.push(document.path); return true; },
     isSpecialTab: tab => tab === GRAPH_TAB || tab.startsWith('blank:'), isGraphTab: tab => tab === GRAPH_TAB,
@@ -300,6 +301,7 @@ function closeHarness() {
 function attachCloseToRenderer(h) {
   const s = h.sandbox;
   Object.assign(s, { noteMovePromise: null, noteDatabase: null, flushCanvases: async () => true, flushSave: async () => true,
+    flushPdfAnnotations: async () => true, dropSpareSurface() {}, cancelNoteOpen() {},
     isSpecialTab: tab => tab === GRAPH_TAB || tab.startsWith('blank:'), persistTabs() {}, backgroundTargetChanged() {},
     clearCurrent(options) {
       s.state.current = null;

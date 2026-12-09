@@ -686,14 +686,19 @@
       frame.style.cssText = `display:block;width:${width}px;max-width:100%;aspect-ratio:${width}/${height};border-radius:7px`;
       frame.classList.toggle('is-selected', !!this.selected);
       decorateNestedCalloutWidget(wrap, view, this.spec, this.coordinator);
-      const holder = { widget: this, destroyed: false, observer: null }; wrap.__canvasWidget = holder;
-      holder.observer = new IntersectionObserver(entries => {
-        if (!entries.some(entry => entry.isIntersecting) || holder.destroyed) return;
-        holder.observer.disconnect();
-        loadCanvasRuntime().then(runtime => {
-          if (!holder.destroyed && wrap.isConnected) { holder.adapter = runtime.mount(frame, holder.widget.configuration(view, frame)); }
-        }).catch(error => { if (!holder.destroyed) { frame.textContent = error.message; view.requestMeasure(); } });
-      }); holder.observer.observe(wrap);
+      const holder = { widget: this, destroyed: false }; wrap.__canvasWidget = holder;
+      const mount = () => {
+        const observer = new IntersectionObserver(entries => {
+          if (!entries.some(entry => entry.isIntersecting) || holder.destroyed) return;
+          observer.disconnect();
+          loadCanvasRuntime().then(runtime => {
+            if (!holder.destroyed && wrap.isConnected) { holder.adapter = runtime.mount(frame, holder.widget.configuration(view, frame)); }
+          }).catch(error => { if (!holder.destroyed) { frame.textContent = error.message; view.requestMeasure(); } });
+        });
+        observer.observe(wrap);
+        return () => observer.disconnect();
+      };
+      holder.dispose = this.options.mountWhenPresented ? this.options.mountWhenPresented(wrap, mount) : mount();
       return wrap;
     }
     updateDOM(wrap, view) {
@@ -705,7 +710,7 @@
       decorateNestedCalloutWidget(wrap, view, this.spec, this.coordinator);
       wrap.firstChild.classList.toggle('is-selected', !!this.selected); return true;
     }
-    destroy(wrap) { const holder = wrap?.__canvasWidget; if (holder) { holder.destroyed = true; holder.observer.disconnect(); holder.adapter?.destroy(); } }
+    destroy(wrap) { const holder = wrap?.__canvasWidget; if (holder) { holder.destroyed = true; holder.dispose?.(); holder.adapter?.destroy(); } }
     ignoreEvent() { return true; }
   }
 
@@ -2705,15 +2710,22 @@
       rememberImageSizeHint(url, width, height);
       if (svg) applySvgSize(width, height);
     };
+    const reserve = (width, height) => {
+      if (frame.classList.contains('has-explicit-box')) return false;
+      image.setAttribute('data-note-image-size-hint', '');
+      image.style.setProperty('--note-image-hint-width', width + 'px');
+      image.style.setProperty('--note-image-hint-ratio', width / height);
+      if (svg) applySvgSize(width, height);
+      return true;
+    };
     const hint = imageSizeHints.get(url);
-    if (hint && !frame.classList.contains('has-explicit-box')) {
+    if (hint && reserve(hint.width, hint.height)) {
       imageSizeHints.delete(url);
       imageSizeHints.set(url, hint);
-      image.setAttribute('data-note-image-size-hint', '');
-      image.style.setProperty('--note-image-hint-width', hint.width + 'px');
-      image.style.setProperty('--note-image-hint-ratio', hint.width / hint.height);
-      if (svg) applySvgSize(hint.width, hint.height);
     }
+    image.__noteReserveSize = (width, height) => current() && !image.naturalWidth
+      && !frame.classList.contains('is-failed') && Number.isFinite(width) && width > 0
+      && Number.isFinite(height) && height > 0 && reserve(width, height);
     image.addEventListener('load', loaded);
     const foreground = () => !document.hidden && document.documentElement.dataset.desktopMinimized !== '1'
       && !frame.closest('[hidden]') && (!frame.closest('.note-workspace') || document.body.dataset.startWorkspace === 'notes');
@@ -2755,7 +2767,10 @@
     };
     function cleanup() {
       disposed = true; cancelProbe?.(); clearReservation(); image.removeEventListener('error', failed); image.removeEventListener('load', loaded);
-      if (image.__noteImageCleanup === cleanup) delete image.__noteImageCleanup;
+      if (image.__noteImageCleanup === cleanup) {
+        delete image.__noteImageCleanup;
+        delete image.__noteReserveSize;
+      }
     }
     image.__noteImageCleanup = cleanup;
     image.addEventListener('error', failed, { once: true });
@@ -3392,6 +3407,7 @@
   }
   function cancelViewportRestore(scroller) { viewportRestores.get(scroller)?.cancel(); }
   function scheduleViewportRestore(scroller) { viewportRestores.get(scroller)?.schedule(); }
+  function alignViewportNow(scroller) { viewportRestores.get(scroller)?.measure(); }
   function startViewportRestore(scroller, anchor, options) {
     cancelViewportRestore(scroller);
     if (!anchor) return null;
@@ -3412,31 +3428,32 @@
         window.removeEventListener('resize', schedule);
         document.removeEventListener('visibilitychange', visibility); document.fonts?.removeEventListener('loadingdone', schedule);
       },
+      measure() {
+        if (frame) cancelAnimationFrame(frame);
+        frame = 0;
+        if (!current() || !scroller.clientHeight) { control.cancel(); return; }
+        const read = () => {
+          if (!current()) return null;
+          if (anchor.edge) return anchor.edge === 'start' ? -scroller.scrollTop
+            : scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
+          return options.read();
+        };
+        const write = delta => {
+          if (!current() || delta == null || !Number.isFinite(delta)) return;
+          measured = true;
+          if (Math.abs(delta) > .5) {
+            const before = scroller.scrollTop;
+            scroller.scrollTop += delta;
+            expectedTop = scroller.scrollTop;
+            if (Math.abs(scroller.scrollTop - before) > .5 && ++corrections < 8) control.schedule();
+          } else { corrections = 0; expectedTop = scroller.scrollTop; }
+        };
+        if (options.measure) options.measure({ key: control, read, write });
+        else write(read());
+      },
       schedule() {
         if (!current()) { control.cancel(); return; }
-        if (frame) return;
-        frame = requestAnimationFrame(() => {
-          frame = 0;
-          if (!current() || !scroller.clientHeight) { control.cancel(); return; }
-          const read = () => {
-            if (!current()) return null;
-            if (anchor.edge) return anchor.edge === 'start' ? -scroller.scrollTop
-              : scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
-            return options.read();
-          };
-          const write = delta => {
-            if (!current() || delta == null || !Number.isFinite(delta)) return;
-            measured = true;
-            if (Math.abs(delta) > .5) {
-              const before = scroller.scrollTop;
-              scroller.scrollTop += delta;
-              expectedTop = scroller.scrollTop;
-              if (Math.abs(scroller.scrollTop - before) > .5 && ++corrections < 8) control.schedule();
-            } else { corrections = 0; expectedTop = scroller.scrollTop; }
-          };
-          if (options.measure) options.measure({ key: control, read, write });
-          else write(read());
-        });
+        if (!frame) frame = requestAnimationFrame(control.measure);
       },
     };
     const cancel = () => control.cancel(), schedule = () => { corrections = 0; control.schedule(); };
@@ -3450,7 +3467,8 @@
     window.addEventListener('pagehide', cancel); window.addEventListener('canvasdesktop:visibility', visibility);
     window.addEventListener('resize', schedule);
     document.addEventListener('visibilitychange', visibility); document.fonts?.addEventListener('loadingdone', schedule);
-    control.schedule(); return control;
+    if (options.immediate) control.measure(); else control.schedule();
+    return control;
   }
   function readingPositionIndex(host, content) {
     const byElement = new WeakMap(), entries = [];
@@ -3498,6 +3516,7 @@
     let record = index.source[Math.max(0, lo - 1)];
     while (record?.parent && (record.to < position || record.element.closest('[hidden]'))) record = record.parent;
     return startViewportRestore(host, anchor, {
+      immediate: options.immediate,
       isCurrent: () => host.__relatumReadingPosition === index && (!options.isCurrent || options.isCurrent()),
       read() {
         if (!record) return null;
@@ -3528,7 +3547,7 @@
     if (host.__relatumReadingCode) host.__relatumReadingCode.destroy();
     delete host.__relatumReadingCode;
     host.querySelectorAll('[data-canvas-source]').forEach(frame => frame.__noteCanvas?.destroy());
-    host.querySelectorAll('.note-live-image-frame').forEach(frame => frame.__canvasObserver?.disconnect());
+    host.querySelectorAll('.note-live-image-frame').forEach(frame => frame.__noteCanvasMount?.());
     host.dataset.noteReadingEpoch = String((Number(host.dataset.noteReadingEpoch) || 0) + 1);
     if (window.MathJax && typeof window.MathJax.typesetClear === 'function') {
       try { window.MathJax.typesetClear([host]); } catch (error) {}
@@ -3699,13 +3718,18 @@
         prior.replaceWith(frame);
         const target = window.MarkdownMini.canvasTarget(notePath, ref.parsed.target);
         const ordinal = canvasRefs.slice(0, Number(placeholder[1])).filter(item => window.MarkdownMini.canvasTarget(notePath, item.parsed.target).toLowerCase() === target.toLowerCase()).length;
-        const observer = new IntersectionObserver(entries => {
-          if (!entries.some(entry => entry.isIntersecting)) return;
-          observer.disconnect();
-          loadCanvasRuntime().then(runtime => {
-            if (host.dataset.noteReadingEpoch === epoch && frame.isConnected) runtime.mount(frame, { note: notePath, parsed: ref.parsed, ordinal, readOnly: true, source: original.slice(ref.from, ref.to) });
-          }).catch(() => {});
-        }); observer.observe(frame); frame.__canvasObserver = observer;
+        const mount = () => {
+          const observer = new IntersectionObserver(entries => {
+            if (!entries.some(entry => entry.isIntersecting)) return;
+            observer.disconnect();
+            loadCanvasRuntime().then(runtime => {
+              if (host.dataset.noteReadingEpoch === epoch && frame.isConnected) runtime.mount(frame, { note: notePath, parsed: ref.parsed, ordinal, readOnly: true, source: original.slice(ref.from, ref.to) });
+            }).catch(() => {});
+          });
+          observer.observe(frame);
+          return () => observer.disconnect();
+        };
+        frame.__noteCanvasMount = safeOptions.mountWhenPresented ? safeOptions.mountWhenPresented(frame, mount) : mount();
         return;
       }
       const frame = image.closest('.md-local-image');
@@ -3745,8 +3769,8 @@
     readingPositionIndex(host, content);
     content.addEventListener('load', readingLayout, true);
     host.classList.toggle('is-failed', !!result.error);
-    const current = () => host.dataset.noteReadingEpoch === epoch && content.isConnected;
-    function readingLayout() { if (current()) scheduleViewportRestore(host); }
+    const current = () => host.dataset.noteReadingEpoch === epoch && content.isConnected && !host.closest('[data-note-surface="parked"]');
+    function readingLayout() { if (current()) alignViewportNow(host); }
     let mathQueue = Promise.resolve();
     function typesetVisibleMath() {
       if (!result.features?.math || !current() || host.closest('[hidden]')) return;
@@ -4445,7 +4469,7 @@
     };
     document.addEventListener('visibilitychange', visibility);
     window.addEventListener('canvasdesktop:visibility', visibility); window.addEventListener('pagehide', destroy);
-    schedule(); return { destroy };
+    schedule(); return { destroy, sync: visibility };
   }
 
   function activeBlockIds(specs, state, focused, composing, previous) {
@@ -4607,10 +4631,20 @@
     return source.length.toString(36) + '.' + (a >>> 0).toString(36) + '.' + (b >>> 0).toString(36);
   }
 
-  function createBlockLayoutMemory() {
-    const entries = new Map();
+  const workspaceBlockHeights = { entries: new Map(), bytes: 0, fontRevision: 0 };
+  function clearWorkspaceBlockHeights() {
+    workspaceBlockHeights.entries.clear(); workspaceBlockHeights.bytes = 0;
+  }
+  window.document?.fonts?.addEventListener('loadingdone', () => { workspaceBlockHeights.fontRevision++; clearWorkspaceBlockHeights(); });
+  window.addEventListener?.('pagehide', clearWorkspaceBlockHeights);
+  window.addEventListener?.('relatum:note-system', event => { if (event.detail.clear) clearWorkspaceBlockHeights(); });
+
+  function createBlockLayoutMemory(forWorkspace) {
+    const cache = forWorkspace ? workspaceBlockHeights : { entries: new Map(), bytes: 0, fontRevision: 0 };
+    const { entries } = cache;
     let fingerprints = new WeakMap();
-    return { signature: '', fontRevision: 0, bytes: 0, restoring: false, mounts: new Map(), schedule() {},
+    return { signature: '', get bytes() { return cache.bytes; }, get fontRevision() { return cache.fontRevision; }, restoring: false, mounts: new Map(), schedule() {},
+      fontsChanged() { if (!forWorkspace) cache.fontRevision++; },
       key(spec, path, signature = this.signature) {
         // A mounted spec is queried by widgets and measurements repeatedly.
         // Keep the exact existing key, hashing its content once per identity.
@@ -4631,16 +4665,27 @@
       remember(key, height, width = 0, imageHeight = 0) {
         const previous = entries.get(key);
         if (previous && Math.abs(previous.height - height) < .5 && previous.width === width && previous.imageHeight === imageHeight) return false;
-        if (previous) { entries.delete(key); this.bytes -= previous.bytes; }
+        if (previous) { entries.delete(key); cache.bytes -= previous.bytes; }
         const bytes = key.length * 2 + 48;
-        entries.set(key, { height, width, imageHeight, bytes }); this.bytes += bytes;
-        while (entries.size > 2048 || this.bytes > 256 * 1024) {
-          const first = entries.keys().next().value; this.bytes -= entries.get(first).bytes; entries.delete(first);
+        entries.set(key, { height, width, imageHeight, bytes }); cache.bytes += bytes;
+        while (entries.size > 2048 || cache.bytes > 256 * 1024) {
+          const first = entries.keys().next().value; cache.bytes -= entries.get(first).bytes; entries.delete(first);
         }
         return true;
       },
-      clear() { entries.clear(); fingerprints = new WeakMap(); this.bytes = 0; this.mounts.clear(); this.signature = ''; },
+      clear() {
+        if (!forWorkspace) { entries.clear(); cache.bytes = 0; }
+        fingerprints = new WeakMap(); this.mounts.clear(); this.signature = '';
+      },
     };
+  }
+
+  function blockLayoutSignature(view, memory) {
+    const style = getComputedStyle(view.contentDOM);
+    return JSON.stringify([view.contentDOM.clientWidth, style.paddingLeft, style.paddingRight,
+      style.fontFamily, style.fontSize, style.fontWeight, style.lineHeight, style.letterSpacing,
+      style.getPropertyValue('--note-font-mono'), document.documentElement.dataset.noteTheme,
+      document.body.dataset.startTheme, window.innerHeight, memory.fontRevision]);
   }
 
   // Keep the existing widget/controller alive when only its height estimate
@@ -4720,7 +4765,7 @@
           view.requestMeasure({ key: this, read: () => this.read(), write: result => this.write(result) });
         };
         memory.schedule = this.schedule;
-        this.onFonts = () => { memory.fontRevision++; this.schedule(); };
+        this.onFonts = () => { memory.fontsChanged(); this.schedule(); };
         this.unwatch = watchNoteRenderLifecycle(event => {
           if (event.type === 'pagehide') this.pageActive = false;
           if (event.type === 'pageshow') this.pageActive = true;
@@ -4739,11 +4784,7 @@
       read() {
         const view = this.view;
         if (this.disposed || !this.foreground() || compositionActive(view) || deferNoteRenderInput(this, input)) return null;
-        const style = getComputedStyle(view.contentDOM);
-        const signature = JSON.stringify([view.contentDOM.clientWidth, style.paddingLeft, style.paddingRight,
-          style.fontFamily, style.fontSize, style.fontWeight, style.lineHeight, style.letterSpacing,
-          style.getPropertyValue('--note-font-mono'), document.documentElement.dataset.noteTheme,
-          document.body.dataset.startTheme, window.innerHeight, memory.fontRevision]);
+        const signature = blockLayoutSignature(view, memory);
         const entries = [];
         memory.mounts.forEach((entry, dom) => {
           const widget = entry.widget, inner = widget.inner, spec = coordinator.spec(view, inner.spec.id);
@@ -5891,9 +5932,10 @@
     return plugin;
   }
 
-  function noteRenderForeground(view) {
+  function noteRenderForeground(view, allowPreparation = false) {
+    const preparing = allowPreparation && view.dom.closest('[data-note-surface="preparing"]');
     return view.dom.isConnected && !document.hidden && document.documentElement.dataset.desktopMinimized !== '1'
-      && !view.dom.closest('[hidden], [inert]')
+      && !view.dom.closest(preparing ? '[hidden]' : '[hidden], [inert]')
       && (!view.dom.closest('.note-workspace') || document.body.dataset.startWorkspace === 'notes');
   }
 
@@ -5966,6 +6008,7 @@
       }
       schedule() {
         if (this.stopped || !this.foreground()) return;
+        if (this.view.dom.closest('[data-note-surface="preparing"]')) return;
         this.cancelPrepare();
         if (deferNoteRenderInput(this, input)) return;
         // Replacing a source table/formula with a widget can move the blocks below
@@ -5987,12 +6030,12 @@
           if (this.rerun) this.queueFrame();
         });
       }
-      parseViewport() {
+      parseViewport(preparing = false) {
         const view = this.view;
-        if (this.stopped || !this.foreground()) return;
+        if (this.stopped || !this.foreground() || !view.scrollDOM.clientHeight) return false;
         // compositionend explicitly schedules a fresh pass. Do not force the
         // parser or replace DOM while Windows is still editing a candidate.
-        if (compositionActive(view) || deferNoteRenderInput(this, input)) return;
+        if (compositionActive(view) || deferNoteRenderInput(this, input)) return false;
         // Address the screen first, rather than holding it behind speculative
         // parsing of the virtual viewport and another 32 KiB of source.
         const box = view.scrollDOM.getBoundingClientRect(), top = box.top - view.documentTop;
@@ -6007,16 +6050,17 @@
         const complete = typeof forceParsing !== 'function' || forceParsing(view, target, VIEWPORT_PARSE_SLICE);
         if (!complete) {
           this.rerun = true;
-          return;
+          return false;
         }
         this.scan([{ from: Math.max(0, visible.from - BLOCK_MATH_LIMIT), to: target }]);
+        if (preparing) return true;
         if (this.settlePasses > 0) {
           this.settlePasses -= 1;
           this.rerun = true;
         }
         if (!this.rerun) this.prepare();
       }
-      foreground() { return !this.stopped && this.pageActive && isActive() && noteRenderForeground(this.view); }
+      foreground() { return !this.stopped && this.pageActive && isActive() && noteRenderForeground(this.view, true); }
       scan(ranges) {
         const view = this.view, tree = syntaxTree(view.state), key = ranges.map(range => range.from + ':' + range.to).join(',');
         if (!this.scanCache.shouldScan(view.state.doc, tree, key)) return;
@@ -6950,7 +6994,8 @@
         quizRememberedDocument = view.state.doc; quizRememberedPath = currentPath;
       }
     }
-    const coordinator = { epoch: 1, field: null, folds: new Map(), foldPositions: new Map(), records: [], layout: createBlockLayoutMemory(), spec() { return null; } };
+    const coordinator = { epoch: 1, field: null, folds: new Map(), foldPositions: new Map(), records: [],
+      layout: createBlockLayoutMemory(!!host.closest('.note-workspace')), spec() { return null; } };
     // A pointer leaving display math owns one short-lived scroll target. Use
     // CM's scroll effect in the selection transaction, before its normal top
     // anchor compensation, and again only when that projection finishes math.
@@ -7903,7 +7948,8 @@
       destroy() { this.mathColors.clear(); }
     }, { decorations: value => value.decorations });
     const renderInput = { pending: inputPending, settled: whenInputSettled };
-    const viewportParsePlugin = createViewportParsePlugin(blockField, () => highlightActive, renderInput);
+    const viewportParsePlugin = createViewportParsePlugin(blockField,
+      () => highlightActive || !!host.closest('[data-note-surface="preparing"]'), renderInput);
     const blockLayoutPlugin = createBlockLayoutPlugin(coordinator, () => highlightActive, renderInput);
     const livePreviewCompartment = new Compartment();
     const markdownCompartment = new Compartment();
@@ -8302,7 +8348,7 @@
                 || update.transactions.some(transaction => transaction.effects.some(effect => effect.is(focusEffect) && !effect.value))) cancelMathPointerScroll();
           }
           if (update.docChanged) imagePreviewPointer = null;
-          if (update.docChanged) cancelViewportRestore(update.view.scrollDOM);
+          if (update.docChanged || update.transactions.some(transaction => transaction.scrollIntoView)) cancelViewportRestore(update.view.scrollDOM);
           else if (update.geometryChanged) scheduleViewportRestore(update.view.scrollDOM);
           if (update.geometryChanged && !inputSession.pending()) host.querySelectorAll('.note-cards-block, .note-live-cards-preview').forEach(dom => {
             const entry = dom.__relatumMermaidBlock || dom.__relatumMermaidPreview;
@@ -8937,7 +8983,7 @@
       const anchor = normalizeViewportAnchor(value);
       cancelViewportRestore(view.scrollDOM);
       if (!anchor || destroyed) return null;
-      coordinator.layout.restoring = true;
+      coordinator.layout.restoring = !options.immediate;
       scrollRestoreSeq++;
       const doc = view.state.doc, path = currentPath, mode = sourceMode;
       const position = clamp(Math.round(anchor.from + (anchor.to - anchor.from) * anchor.ratio), 0, doc.length);
@@ -8946,6 +8992,7 @@
       view.dispatch({ effects: EditorView.scrollIntoView(anchor.edge === 'end' ? doc.length : anchor.edge === 'start' ? 0 : position,
         { y: 'start', yMargin: Math.max(0, anchor.offset) }) });
       return startViewportRestore(view.scrollDOM, anchor, {
+        immediate: options.immediate,
         onCancel: () => { coordinator.layout.restoring = false; },
         isCurrent: () => !destroyed && doc === view.state.doc && path === currentPath && mode === sourceMode
           && !inputPending() && (!options.isCurrent || options.isCurrent()),
@@ -9011,7 +9058,8 @@
       const value = documentState && typeof documentState.value === 'string' ? documentState.value : '';
       stopHeadingIndex(); headingIndexDirty = true;
       savedHeadingFolds = documentState?.headingFolds || [];
-      coordinator.layout.restoring = !!normalizeViewportAnchor(documentState?.viewport);
+      coordinator.layout.restoring = !documentState?.beforePaint && !!normalizeViewportAnchor(documentState?.viewport);
+      if (documentState?.beforePaint) coordinator.layout.signature = blockLayoutSignature(view, coordinator.layout);
       canvasHistoryPresent = /\.canvas/i.test(value);
       currentPath = String(documentState && documentState.notePath || '');
       const end = value.length;
@@ -9028,18 +9076,22 @@
       host.classList.toggle('is-source-mode', sourceMode);
       syncImageSelectionClass(view);
       if (view.hasFocus) view.dispatch({ effects: focusEffect.of(true) });
-      requestAnimationFrame(() => {
+      const restoreDocumentScroll = () => {
         if (destroyed || seq !== documentSetSeq || !view.dom.isConnected) return;
         if (scrollSeq === scrollRestoreSeq) {
-          if (normalizeViewportAnchor(documentState?.viewport)) restoreViewport(documentState.viewport, { isCurrent: documentState.viewportCurrent });
+          if (normalizeViewportAnchor(documentState?.viewport)) restoreViewport(documentState.viewport,
+            { isCurrent: documentState.viewportCurrent, immediate: documentState.beforePaint });
           else view.scrollDOM.scrollTop = Math.max(0, Number(documentState && documentState.scrollTop) || 0);
         }
         view.requestMeasure();
+        if (documentState?.beforePaint) return;
         requestAnimationFrame(() => {
           if (destroyed || seq !== documentSetSeq || !view.dom.isConnected) return;
           view.dispatch({ effects: viewportParseRequestEffect.of(true) });
         });
-      });
+      };
+      if (documentState?.beforePaint) restoreDocumentScroll();
+      else requestAnimationFrame(restoreDocumentScroll);
     }
 
     function pathRewriteChanges(value) {
@@ -9530,6 +9582,11 @@
     return {
       setDocument, setNotePath, setSourceMode, setShortcutBindings, setSelectionMatchHighlight, setImageTextMode, imageTextCommand, snapshot, replaceSelection, revealPosition,
       captureViewport, restoreViewport, cancelViewportRestore() { cancelViewportRestore(view.scrollDOM); scrollRestoreSeq++; },
+      prepareViewport() {
+        const parsed = sourceMode || view.plugin(viewportParsePlugin)?.parseViewport(true);
+        view.requestMeasure();
+        return !!parsed;
+      },
       headingSession: {
         index: setHeadingIndex,
         positions: () => [...view.state.field(sectionField).collapsed],
@@ -9633,6 +9690,7 @@
     quizFence, renderFence: noteFence, attachCards: attachNoteCards, attachQuiz: attachNoteQuiz,
     remapQuiz(source, destination) { quizSession?.remap(source, destination); } });
   window.RelatumNoteLiveEditor.releaseReadingDocument = releaseReadingDocument;
-  Object.assign(window.RelatumNoteLiveEditor, { normalizeViewportAnchor, captureReadingViewport, restoreReadingViewport, cancelViewportRestore,
+  Object.assign(window.RelatumNoteLiveEditor, { normalizeViewportAnchor, captureReadingViewport, restoreReadingViewport, cancelViewportRestore, alignViewportNow,
+    syncReadingDocument(host) { host?.__relatumReadingCode?.sync?.(); },
     renderSectionFragment, revealReadingHeading(host, position) { host?.__relatumReadingHeadingFolds?.reveal(position); } });
 })();

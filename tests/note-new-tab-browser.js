@@ -170,7 +170,7 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
     await reader.getByText('跳到目标', { exact: true }).click();
     await page.waitForFunction(() => {
       const host = document.querySelector('[data-role="note-reading-view"]');
-      const target = [...host.querySelectorAll('h2[data-note-heading-from]')].find(node => node.textContent === '缩进标题');
+      const target = [...host.querySelectorAll('h2[data-note-heading-from]')].find(node => node.getAttribute('aria-label') === '缩进标题' || node.textContent === '缩进标题');
       const bounds = target?.getBoundingClientRect(), viewport = host.getBoundingClientRect();
       return host.scrollTop > 300 && bounds && bounds.top >= viewport.top - 2 && bounds.bottom <= viewport.bottom;
     });

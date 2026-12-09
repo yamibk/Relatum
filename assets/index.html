@@ -1503,12 +1503,14 @@
           <p>笔记就是 notes/ 里的 Markdown 文件。</p>
           <button type="button" class="btn btn-primary" data-note-action="new-note">新建笔记</button>
         </div>
-        <div class="note-live-editor-host" data-role="note-editor" hidden></div>
-        <textarea class="note-source-editor note-editor-fallback" data-role="note-editor-fallback" hidden
-          spellcheck="false" aria-label="Markdown 源码编辑器"
-          placeholder="开始书写 Markdown…"></textarea>
-        <div class="note-reading-view" data-role="note-reading-view" tabindex="0"
-          aria-label="Markdown 阅读模式" hidden></div>
+        <div class="note-document-surface" data-note-surface="active">
+          <div class="note-live-editor-host" data-role="note-editor" hidden></div>
+          <textarea class="note-source-editor note-editor-fallback" data-role="note-editor-fallback" hidden
+            spellcheck="false" aria-label="Markdown 源码编辑器"
+            placeholder="开始书写 Markdown…"></textarea>
+          <div class="note-reading-view" data-role="note-reading-view" tabindex="0"
+            aria-label="Markdown 阅读模式" hidden></div>
+        </div>
       </div>
       <footer class="note-document-status" data-role="note-document-status" hidden>
         <span data-role="note-word-count">0 个词</span>
