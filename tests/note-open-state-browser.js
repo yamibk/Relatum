@@ -162,8 +162,8 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
       target: document.querySelector('[data-role="note-tree"] .note-tree-row.opening').dataset.notePath,
       confirmed: document.querySelector('[data-role="note-tree"] [aria-current="page"]').dataset.notePath,
       tabs: document.querySelector('[data-role="note-tabs"]').childElementCount,
-    })), { opacity: '1', breadcrumb: 'C.md', tab: 'C.md', inert: true, target: 'A.md', confirmed: 'C.md', tabs: 1 },
-    'during a cold read the selected tree row acknowledges the click while the old note stays visually stable');
+    })), { opacity: '1', breadcrumb: 'C.md', tab: 'C.md', inert: false, target: 'A.md', confirmed: 'C.md', tabs: 1 },
+    'during a cold read the tree acknowledges the click while the old note stays visible and editable');
     await failedRead.release();
     assert.equal(await completed(failedOpen), false);
     await expectReleased('C.md'); await expectTabWorks();
@@ -229,7 +229,7 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
       opening: T.state.openingPath,
       inert: !!document.querySelector('[data-role="note-editor"]').closest('[inert]'),
       text: T.editor.snapshot().value,
-    })), { path: 'C.md', opening: 'A.md', inert: true, text: priorText });
+    })), { path: 'C.md', opening: 'A.md', inert: false, text: priorText });
     await delayedOpen.release();
     assert.equal(await completed(pendingOpen), false);
     await expectReleased('C.md');

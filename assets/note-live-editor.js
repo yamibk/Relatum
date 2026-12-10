@@ -1104,9 +1104,11 @@
     const button = document.createElement('button');
     button.type = 'button'; button.className = 'note-heading-fold';
     updateHeadingFoldButton(button, collapsed);
-    button.innerHTML = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="m4 2 4 4-4 4"/></svg>';
-    button.addEventListener('mousedown', event => event.preventDefault());
-    button.addEventListener('click', event => { event.stopPropagation(); toggle(); });
+    if (toggle) {
+      button.innerHTML = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="m4 2 4 4-4 4"/></svg>';
+      button.addEventListener('mousedown', event => event.preventDefault());
+      button.addEventListener('click', event => { event.stopPropagation(); toggle(); });
+    }
     return button;
   }
 
@@ -3572,20 +3574,14 @@
     } else host.replaceChildren();
   }
 
-  function renderMarkdown(host, source, notePath, options) {
-    if (!host) throw new Error('Markdown reading host is required');
-    const safeOptions = Object.assign({
-      imageUrl(path, target, syntax) {
-        return '/api/note-asset?note=' + encodeURIComponent(path || '') + '&src=' + encodeURIComponent(target || '') + '&syntax=' + encodeURIComponent(syntax || 'markdown');
-      },
-    }, options || {});
+  function readingMarkdownKey(options) {
+    return [document.documentElement.lang, canvasEnabled(), mermaidEnabled(), quizEnabled(), !!window.RelatumNoteCards,
+      !!options.print, !!options.database, !!options.htmlEmbed, !!options.pdfEmbed, !!options.sectionEmbed].join('|');
+  }
+
+  function prepareReadingMarkdown(source, safeOptions = {}) {
     const printing = safeOptions.print === true;
-    releaseReadingDocument(host, safeOptions.preserveElement);
-    const epoch = host.dataset.noteReadingEpoch;
-    const imageTextSizer = createImageTextSizer();
-    host.__relatumImageTextSizer = imageTextSizer;
     const original = window.MarkdownMini.structure.normalizeSource(source);
-    if (!printing) quizSession?.enterDocument(notePath, original);
     const canvasRefs = printing || canvasEnabled() ? window.MarkdownMini.canvasReferences(original) : [];
     let renderedSource = original;
     canvasRefs.slice().reverse().forEach((ref, index) => {
@@ -3653,13 +3649,36 @@
         return printing && block.language === 'quiz' ? null : noteFence(block);
       },
     });
+    const footnoteUses = readingSyntax.uses.map(({ from, number }) => ({ from: noteSourcePosition(from), number }));
+    const sections = headingSections(sourceHeadings, original.length);
+    return { original, result, canvasRefs, databasePositions, htmlPositions, pdfPositions, references, sections, footnoteUses };
+  }
+
+  function renderMarkdown(host, source, notePath, options) {
+    if (!host) throw new Error('Markdown reading host is required');
+    return mountReadingMarkdown(host, prepareReadingMarkdown(source, options || {}), notePath, options);
+  }
+
+  function mountReadingMarkdown(host, projection, notePath, options) {
+    const safeOptions = Object.assign({
+      imageUrl(path, target, syntax) {
+        return '/api/note-asset?note=' + encodeURIComponent(path || '') + '&src=' + encodeURIComponent(target || '') + '&syntax=' + encodeURIComponent(syntax || 'markdown');
+      },
+    }, options || {});
+    const printing = safeOptions.print === true;
+    const { original, result, canvasRefs, databasePositions, htmlPositions, pdfPositions, references, sections, footnoteUses } = projection;
+    releaseReadingDocument(host, safeOptions.preserveElement);
+    const epoch = host.dataset.noteReadingEpoch;
+    const imageTextSizer = createImageTextSizer();
+    host.__relatumImageTextSizer = imageTextSizer;
+    if (!printing) quizSession?.enterDocument(notePath, original);
     const content = document.createElement('article');
     content.className = 'note-reading-content node-text';
     content.innerHTML = result.html;
     const jumpTarget = position => {
       let target = content.querySelector('[data-note-heading-from="' + position + '"], [data-note-definition-from="' + position + '"], [data-note-source-from="' + position + '"]');
       if (!target) {
-        const use = readingSyntax.uses.find(item => noteSourcePosition(item.from) === position);
+        const use = footnoteUses.find(item => item.from === position);
         if (use) target = content.querySelector('[data-note-footnote-ref^="' + use.number + '-"]');
       }
       return target;
@@ -3764,14 +3783,13 @@
       }
     });
     content.querySelectorAll('input.md-task-box').forEach((box) => { box.disabled = true; });
-    host.append(content);
     if (printing) {
+      host.append(content);
       return { ...result, content, measureImages() {
         content.querySelectorAll('.md-local-image.has-image-text').forEach(imageTextSizer.update);
       } };
     }
     if (safeOptions.headingSession && safeOptions.headingFolding) {
-      const sections = headingSections(sourceHeadings, original.length);
       safeOptions.headingSession.index(sections);
       host.__relatumReadingHeadingFolds = bindReadingHeadingFolds(content, sections, safeOptions.headingSession, () => {
         readingPositionIndex(host, content);
@@ -3779,6 +3797,7 @@
         safeOptions.sectionEmbed?.sync(); typesetVisibleMath(); readingLayout();
       });
     }
+    host.append(content);
     readingPositionIndex(host, content);
     content.addEventListener('load', readingLayout, true);
     host.classList.toggle('is-failed', !!result.error);
@@ -3836,8 +3855,8 @@
 
   function bindReadingHeadingFolds(content, sections, session, onLayout) {
     const byPosition = new Map(sections.map(heading => [heading.from, heading]));
-    const nodes = Array.from(content.children), records = [], parents = [];
-    for (const node of nodes) {
+    const records = [], parents = [], byButton = new WeakMap();
+    for (const node of content.children) {
       const heading = node.hasAttribute('data-note-heading-from') && byPosition.get(Number(node.dataset.noteHeadingFrom));
       if (heading) while (parents.length && parents[parents.length - 1].heading.level >= heading.level) parents.pop();
       const record = { node, owner: parents[parents.length - 1], heading, originallyHidden: node.hidden };
@@ -3850,25 +3869,45 @@
     const sync = () => {
       const folded = new Set(session.positions());
       for (const record of records) {
-        record.hidden = !!record.owner && (record.owner.hidden || folded.has(record.owner.heading.from));
-        record.node.hidden = record.originallyHidden || record.hidden;
-        record.node.toggleAttribute('data-note-heading-hidden', record.hidden);
+        const hidden = !!record.owner && (record.owner.hidden || folded.has(record.owner.heading.from));
+        if (record.hidden !== hidden) {
+          record.hidden = hidden;
+          record.node.hidden = record.originallyHidden || hidden;
+          record.node.toggleAttribute('data-note-heading-hidden', hidden);
+        }
         if (record.button) {
           const collapsed = folded.has(record.heading.from);
+          if (record.collapsed === collapsed) continue;
+          record.collapsed = collapsed;
           updateHeadingFoldButton(record.button, collapsed);
-          record.ellipsis.hidden = !collapsed;
+          if (collapsed) {
+            record.ellipsis ||= headingEllipsis();
+            record.node.append(record.ellipsis);
+          } else record.ellipsis?.remove();
         }
       }
     };
+    let buttonTemplate;
     for (const record of records) {
       if (!record.heading || !record.hasBody) continue;
-      record.button = headingFoldButton(false, () => { session.toggle(record.heading.from); sync(); onLayout(); });
-      record.ellipsis = headingEllipsis();
+      buttonTemplate ||= headingFoldButton(false);
+      record.button = buttonTemplate.cloneNode(true);
+      record.collapsed = record.hidden = false;
+      byButton.set(record.button, record);
       record.node.setAttribute('aria-label', record.heading.label);
       record.node.prepend(record.button);
-      record.node.append(record.ellipsis);
     }
-    sync();
+    if (buttonTemplate) {
+      const foldAt = event => byButton.get(event.target.closest('.note-heading-fold'));
+      content.addEventListener('mousedown', event => { if (foldAt(event)) event.preventDefault(); });
+      content.addEventListener('click', event => {
+        const record = foldAt(event);
+        if (!record) return;
+        event.stopPropagation();
+        session.toggle(record.heading.from); sync(); onLayout();
+      });
+      if (session.positions().length) sync();
+    }
     return { reveal(position) { if (session.reveal(position)) { sync(); onLayout(); } } };
   }
 
@@ -9607,6 +9646,11 @@
       headingSession: {
         index: setHeadingIndex,
         positions: () => [...view.state.field(sectionField).collapsed],
+        restore(positions) {
+          const { collapsed } = view.state.field(sectionField);
+          const next = new Set(positions);
+          if (next.size !== collapsed.size || [...next].some(position => !collapsed.has(position))) applyHeadingFolds(next);
+        },
         reveal: revealHeadingSection,
         toggle(position) { toggleHeading(view, position); },
         setEnabled(enabled) {
@@ -9707,7 +9751,8 @@
     quizFence, renderFence: noteFence, attachCards: attachNoteCards, attachQuiz: attachNoteQuiz,
     remapQuiz(source, destination) { quizSession?.remap(source, destination); } });
   window.RelatumNoteLiveEditor.releaseReadingDocument = releaseReadingDocument;
-  Object.assign(window.RelatumNoteLiveEditor, { normalizeViewportAnchor, captureReadingViewport, restoreReadingViewport, cancelViewportRestore, alignViewportNow, viewportAligned,
+  Object.assign(window.RelatumNoteLiveEditor, { readingMarkdownKey, prepareReadingMarkdown, mountReadingMarkdown,
+    normalizeViewportAnchor, captureReadingViewport, restoreReadingViewport, cancelViewportRestore, alignViewportNow, viewportAligned,
     syncReadingDocument(host) { host?.__relatumReadingCode?.sync?.(); },
     renderSectionFragment, revealReadingHeading(host, position) { host?.__relatumReadingHeadingFolds?.reveal(position); } });
 })();

@@ -36143,8 +36143,7 @@ html[data-countdown-wallpaper="1"] .countdown-flip[data-length="5"] { font-size:
   .countdown-flip.go .countdown-flap-bottom { animation-duration: 0.001s !important; animation-delay: 0s !important; }
 }
 
-/* 起步页是应用工作台，默认禁止双击文字产生浏览器蓝色选区；
-   输入控件、日记与便签编辑区、日期间隔计算结果保留文字选择。 */
+/* 起步页默认禁选，输入控件和阅读正文沿用原生文字选择。 */
 body.start-page,
 body.start-page * {
   -webkit-user-select: none;
@@ -36152,9 +36151,14 @@ body.start-page * {
 }
 body.start-page input,
 body.start-page textarea,
-body.start-page [contenteditable]:not([contenteditable="false"]){
+body.start-page [contenteditable]:not([contenteditable="false"]),
+body.start-page :where(.note-reading-content) {
   -webkit-user-select: text;
   user-select: text;
+}
+body.start-page :where(.note-reading-content *) {
+  -webkit-user-select: auto;
+  user-select: auto;
 }
 
 /* ── 独立 Markdown 表格对象 / 通用二维网格编辑器 ─────────────────── */

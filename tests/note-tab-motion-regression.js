@@ -7,7 +7,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '../assets/note-workspace.js'), 'utf8');
 const motionSource = source.slice(source.indexOf('  function releaseTabCloseClip()'), source.indexOf('  function renderTabs()'));
-const closeSource = source.slice(source.indexOf('  async function closeTab('), source.indexOf('  function switchTab('));
+const closeSource = source.slice(source.indexOf('  function removeOpenTab('), source.indexOf('  function switchTab('));
 const GRAPH_TAB = source.match(/const GRAPH_TAB = '([^']+)'/)[1];
 assert(motionSource && closeSource, 'production entry points must be available');
 
@@ -289,11 +289,17 @@ function closeHarness() {
   const renders = [], releases = [], saved = [];
   const sandbox = { state, tabCloseMotionPending: false, noteMovePromise: null, noteGraphIntentSequence: 0, noteDatabase: null,
     attachmentTabs: new Map(), isAttachmentTab: () => false, flushPdfAnnotations: async () => true,
-    dropSpareSurface() {}, cancelNoteOpen() {},
+    dropParkedSurfaces() {}, cancelNoteOpen() {},
     noteGraph: { deactivate(options) { releases.push(options); } },
     flushCanvases: async () => true, flushSave: async document => { saved.push(document.path); return true; },
     isSpecialTab: tab => tab === GRAPH_TAB || tab.startsWith('blank:'), isGraphTab: tab => tab === GRAPH_TAB,
-    persistTabs() {}, backgroundTargetChanged() {}, activateTab: async () => true,
+    persistTabs() {}, backgroundTargetChanged() {},
+    async activateTab(tab, options) {
+      if (options?.closeFrom === state.activeTab) sandbox.removeOpenTab(state.activeTab);
+      state.activeTab = tab;
+      sandbox.renderTabs();
+      return true;
+    },
     renderTabs() { renders.push({ tabs: state.tabs.slice(), motion: sandbox.tabCloseMotionPending }); sandbox.tabCloseMotionPending = false; },
     clearCurrent() { state.current = null; sandbox.renderTabs(); } };
   vm.createContext(sandbox);
@@ -303,14 +309,19 @@ function closeHarness() {
 function attachCloseToRenderer(h) {
   const s = h.sandbox;
   Object.assign(s, { noteMovePromise: null, noteDatabase: null, flushCanvases: async () => true, flushSave: async () => true,
-    flushPdfAnnotations: async () => true, dropSpareSurface() {}, cancelNoteOpen() {},
+    flushPdfAnnotations: async () => true, dropParkedSurfaces() {}, cancelNoteOpen() {},
     isSpecialTab: tab => tab === GRAPH_TAB || tab.startsWith('blank:'), persistTabs() {}, backgroundTargetChanged() {},
     clearCurrent(options) {
       s.state.current = null;
       if (!options?.keepActiveTab) s.state.activeTab = '';
       s.render(); s.present(s.state.activeTab === GRAPH_TAB);
     },
-    async activateTab(tab) { s.state.activeTab = tab; s.clearCurrent({ keepActiveTab: true }); return true; } });
+    async activateTab(tab, options) {
+      if (options?.closeFrom === s.state.activeTab) s.removeOpenTab(s.state.activeTab);
+      s.state.activeTab = tab;
+      s.clearCurrent({ keepActiveTab: true });
+      return true;
+    } });
   s.state.documentCache = new Map(); s.state.current = null;
   vm.runInContext(closeSource + '\nglobalThis.close = { one: closeTab, all: closeAllTabs };', s);
   return s.close;
@@ -367,7 +378,9 @@ function attachCloseToRenderer(h) {
   {
     const h = closeHarness(); h.sandbox.activateTab = async () => false;
     assert.equal(await h.close.one('c'), false);
-    assert.deepEqual(h.renders[0].tabs, ['a', 'b'], 'the closed tab disappears before a failed next-note read');
+    assert.deepEqual(h.state.tabs, ['a', 'b', 'c'], 'a failed next-note read preserves the original tab');
+    assert.equal(h.state.activeTab, 'c');
+    assert.equal(h.renders.length, 0);
   }
   for (const tab of ['a', 'blank:1', GRAPH_TAB]) {
     const h = closeHarness(); h.state.tabs = [tab]; h.state.activeTab = tab;

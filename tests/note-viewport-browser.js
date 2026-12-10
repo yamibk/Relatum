@@ -52,7 +52,7 @@ function source(file) {
     { cwd: repo, encoding: 'utf8', windowsHide: true, maxBuffer: 12 * 1024 * 1024 }) : fs.readFileSync(path.join(repo, file), 'utf8');
 }
 function visiblePosition() {
-  const reading = T.state.viewMode === 'reading', view = T.editor.view;
+  const reading = T.state.viewMode === 'reading', view = T.editor?.view;
   const area = reading ? document.querySelector('[data-role="note-reading-view"]') : view.scrollDOM;
   const box = area.getBoundingClientRect(); let text, top, from, nearby;
   if (reading) {
@@ -73,7 +73,8 @@ function visiblePosition() {
   const match = /(?:Section |Para )(\d+)/.exec(text || '');
   return { mode: T.state.viewMode, section: match ? Number(match[1]) : null, text: text?.slice(0, 90), from, y: top,
     scroll: area.scrollTop, height: area.scrollHeight, client: area.clientHeight, ...(nearby ? { nearby } : {}),
-    anchor: view.state.selection.main.anchor, head: view.state.selection.main.head };
+    anchor: reading ? T.state.current.selectionStart : view.state.selection.main.anchor,
+    head: reading ? T.state.current.selectionEnd : view.state.selection.main.head };
 }
 function paintedSection() {
   const reading = T.state.viewMode === 'reading', area = reading ? document.querySelector('[data-role="note-reading-view"]') : T.editor.view.scrollDOM;

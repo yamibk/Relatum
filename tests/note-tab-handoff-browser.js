@@ -9,16 +9,22 @@ const native = process.argv.includes('--webview2');
 const realIme = native && process.argv.includes('--real-ime');
 const captureFrames = process.argv.includes('--capture-frames');
 const baseline = process.argv.find(arg => arg.startsWith('--baseline='))?.slice(11);
+const longReading = process.argv.includes('--long-reading');
+const baselineDirectory = longReading && process.argv.find(arg => arg.startsWith('--baseline-dir='))?.slice('--baseline-dir='.length);
 const repository = path.resolve(__dirname, '..');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'relatum-note-handoff-'));
 const notes = path.join(root, 'notes');
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
-const report = { baseline, native, realIme, cases: [] };
+const report = { baseline: baseline || baselineDirectory || undefined, native, realIme, cases: [] };
 const fixture = (name, size = 1) => Array.from({ length: size }, (_, index) =>
   `## ${name} ${index}\n\n${'这是一段用来检查正文行位置、分页和滚动的文字。'.repeat(16)}\n\n`).join('');
 fs.mkdirSync(notes);
-for (const name of ['Alpha', 'Beta', 'Gamma', 'Failure', 'Race', 'Close-target', 'Close-active', 'Minimize', 'Undo']) {
+for (const name of ['Alpha', 'Beta', 'Gamma', 'Delta', 'Failure', 'Race', 'Close-target', 'Close-active', 'Minimize', 'Undo']) {
   fs.writeFileSync(path.join(notes, `${name}.md`), fixture(name, 32));
+}
+for (const suffix of ['A', 'B']) {
+  fs.writeFileSync(path.join(notes, `Cache-characters-${suffix}.md`), ('abcdefghij '.repeat(12) + '\n').repeat(1200));
+  fs.writeFileSync(path.join(notes, `Cache-elements-${suffix}.md`), 'A paragraph with **bold** and *italic*.\n\n'.repeat(460));
 }
 for (const mode of ['live', 'reading']) {
   fs.writeFileSync(path.join(notes, `Picture-${mode}.md`), `## 图前标题\n\n![Layout](slow.svg)\n\nPOSITION ${mode}\n`);
@@ -29,10 +35,149 @@ for (const mode of ['live', 'source', 'reading']) {
 }
 fs.writeFileSync(path.join(notes, 'slow.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="600" height="400"><rect width="600" height="400" fill="#a9c2b8"/></svg>');
 
+const readingFixtures = [['Alpha.md', 32], ['Reading-medium.md', 370], ['Reading-large.md', 1100]];
+if (longReading) {
+  for (const [name, sections] of readingFixtures.slice(1)) fs.writeFileSync(path.join(notes, name), fixture(name, sections));
+  fs.writeFileSync(path.join(notes, 'Reading-state.md'), '## First heading\n\nFolding this section hides this paragraph.\n\n'
+    + '## Second heading\n\n> [!note]+ Example\n>\n> Callout content.\n\nA footnote[^first].\n\n'
+    + fixture('Scrollable text', 30) + '## Last heading\n\nUnique footer marker.\n\n[^first]: A note at the bottom.\n');
+}
+
 async function source(file) {
+  if (baselineDirectory) {
+    const snapshot = path.join(baselineDirectory, file);
+    if (fs.existsSync(snapshot)) return fs.promises.readFile(snapshot, 'utf8');
+  }
   return baseline ? execFileSync('git', ['show', baseline + ':assets/' + file],
     { cwd: repository, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, windowsHide: true })
     : fs.promises.readFile(path.join(repository, 'assets', file), 'utf8');
+}
+
+async function measureReading(page, open, mode, nextPaint) {
+  await mode('reading');
+  for (const [name] of readingFixtures) {
+    const samples = await page.evaluate(async name => {
+      const timings = [];
+      const renderer = window.RelatumNoteLiveEditor, prepare = renderer.prepareReadingMarkdown;
+      let compilations = 0;
+      if (prepare) renderer.prepareReadingMarkdown = function (...args) { compilations++; return prepare.apply(this, args); };
+      const frame = () => new Promise(requestAnimationFrame);
+      try {
+        for (const cold of [true, false]) {
+          for (let i = 0; i < 9; i++) {
+            if (!await H.openNote('Delta.md', { reuseActiveTab: false })) throw Error('Cannot open comparison note');
+            H.dropParkedViews();
+            if (cold) H.state.documentCache.delete(name);
+            await frame();
+            compilations = 0;
+            const started = performance.now();
+            if (!await H.openNote(name, { reuseActiveTab: false })) throw Error(`Cannot open ${name}`);
+            await frame();
+            const area = document.querySelector('[data-role="note-reading-view"]');
+            const height = area.scrollHeight, top = area.scrollTop;
+            timings.push({ cold, ms: performance.now() - started, compilations, editor: !!H.editor, height, top });
+          }
+        }
+      } finally { if (prepare) renderer.prepareReadingMarkdown = prepare; }
+      return timings;
+    }, name);
+    const p50 = cold => {
+      const times = samples.filter(sample => sample.cold === cold).slice(1).map(sample => sample.ms).sort((a, b) => a - b);
+      return (times[3] + times[4]) / 2;
+    };
+    const timings = { kind: 'reading-latency', name, bytes: fs.statSync(path.join(notes, name)).size, coldMs: p50(true), reopenMs: p50(false), samples };
+    report.cases.push(timings);
+    assert(samples.every(sample => sample.height > 0 && sample.top === 0), 'the first target frame is laid out at the saved start');
+    if (!baseline && !baselineDirectory) {
+      assert(samples.every(sample => !sample.editor), 'opening Markdown in reading does not create an editor');
+      const expected = Number(name === 'Alpha.md');
+      assert(samples.filter(sample => !sample.cold).every(sample => sample.compilations === expected), 'only a retained long projection skips compilation');
+    }
+  }
+  if (baseline || baselineDirectory) return;
+
+  const editorTimings = await page.evaluate(async () => {
+    const name = 'Reading-large.md', frame = () => new Promise(requestAnimationFrame);
+    const fromReading = [], direct = [];
+    for (let i = 0; i < 7; i++) {
+      await H.setViewMode('reading');
+      await H.openNote('Delta.md', { reuseActiveTab: false }); H.dropParkedViews();
+      await H.openNote(name, { reuseActiveTab: false }); await frame();
+      let started = performance.now();
+      await H.setViewMode('live'); await frame();
+      fromReading.push(performance.now() - started);
+      if (H.editor?.view.state.doc.length !== H.state.current.content.length) throw Error('Deferred editor must load the whole document');
+      await H.openNote('Delta.md', { reuseActiveTab: false }); H.dropParkedViews(); await frame();
+      H.state.documentCache.delete(name);
+      started = performance.now();
+      await H.openNote(name, { reuseActiveTab: false }); await frame();
+      direct.push(performance.now() - started);
+    }
+    const p50 = values => values.slice().sort((a, b) => a - b)[3];
+    return { fromReading, direct, fromReadingMs: p50(fromReading), directMs: p50(direct) };
+  });
+  report.cases.push({ kind: 'first-edit', ...editorTimings });
+
+  await mode('reading');
+  assert(await open('Reading-state.md'));
+  const paragraph = page.locator('[data-role="note-reading-view"] .note-reading-content > p').first();
+  const drag = await paragraph.boundingBox();
+  assert(drag);
+  await page.mouse.move(drag.x + 3, drag.y + drag.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(drag.x + 215, drag.y + drag.height / 2, { steps: 8 });
+  await page.mouse.up();
+  assert((await page.evaluate(() => window.getSelection().toString())).includes('Folding this section'), 'real mouse input selects reading text');
+  const reader = await page.evaluate(() => {
+    const article = document.querySelector('[data-role="note-reading-view"] .note-reading-content');
+    const headings = [...article.children].filter(element => element.matches('h2'));
+    const first = headings[0], callout = article.querySelector('.note-block[data-fold]');
+    const selection = window.getSelection(), range = document.createRange();
+    const firstText = first.nextElementSibling.firstChild;
+    const lastText = [...article.querySelectorAll('p')].find(paragraph => paragraph.textContent === 'Unique footer marker.').firstChild;
+    range.setStart(firstText, 0); range.setEnd(lastText, lastText.length);
+    selection.removeAllRanges(); selection.addRange(range);
+    const text = selection.toString(); selection.removeAllRanges();
+    const found = window.find('Unique footer marker.'); selection.removeAllRanges();
+    const expandedCopy = text.includes('Folding this section') && text.includes('Unique footer marker.');
+    const jump = article.querySelector('a[data-note-jump]');
+    jump.click();
+    const footnote = article.contains(document.activeElement) && document.activeElement.classList.contains('note-footnote');
+    first.querySelector('.note-heading-fold').click();
+    callout.querySelector('.note-callout-fold').click();
+    return { lazy: !H.editor, expandedCopy, found, footnote,
+      heading: Number(first.dataset.noteHeadingFrom), headingFolded: first.nextElementSibling.hidden,
+      calloutFolded: callout.querySelector('.md-callout-body').hidden };
+  });
+  assert(reader.lazy && reader.expandedCopy && reader.found && reader.footnote && reader.headingFolded && reader.calloutFolded, JSON.stringify(reader));
+  await mode('live'); await nextPaint();
+  const folded = await page.evaluate(heading => {
+    const { editor } = H, view = editor.view;
+    window.readingTestEditor = editor;
+    const from = view.state.doc.toString().indexOf('> [!note]+');
+    return editor.headingSession.positions().includes(heading) && editor.calloutSession.get(from, false);
+  }, reader.heading);
+  assert(folded, 'the first editor receives both kinds of reading fold');
+  await page.evaluate(() => {
+    const { view } = H.editor;
+    window.readingBeforeEdit = view.state.doc.toString();
+    view.dispatch({ changes: { from: view.state.doc.length, insert: '\nUndo after reading' }, userEvent: 'input.type' });
+  });
+  await mode('reading'); await mode('live');
+  assert(await page.evaluate(() => H.editor === window.readingTestEditor), 'the existing editor survives a reading round trip');
+  await page.evaluate(() => H.editor.focus());
+  await page.keyboard.press('Control+z');
+  assert(await page.evaluate(() => H.editor.view.state.doc.toString() === window.readingBeforeEdit), 'undo survives a reading round trip');
+  await page.evaluate(() => H.flushSave());
+  await mode('reading');
+  await page.reload();
+  await page.waitForFunction(() => window.H?.state.active && H.state.current?.path === 'Reading-state.md' && H.state.viewMode === 'reading');
+  assert(await page.evaluate(() => {
+    const heading = document.querySelector('[data-role="note-reading-view"] h2');
+    return !H.editor && heading?.querySelector('.note-heading-fold')?.getAttribute('aria-expanded') === 'false'
+      && heading.nextElementSibling.hidden;
+  }), 'relaunch restores the saved heading fold directly in reading');
+  report.cases.push({ kind: 'reader-state', ...reader });
 }
 
 function typeIntoNativeNote(python, pid, keys) {
@@ -107,12 +252,19 @@ async function main() {
       localStorage.setItem('canvas:noteGraphPreload:v1', '0');
       localStorage.setItem('canvas:noteSystem:v1', JSON.stringify({ prefetch: false, cache: 'standard', animations: false }));
     });
-    const workspace = (await source('note-workspace.js')).replace('  window.CanvasNoteWorkspace = {',
-      '  window.H = { state, openNote, setViewMode, flushSave, get editor() { return liveEditor; } };\n  window.CanvasNoteWorkspace = {');
+    const workspace = (await source('note-workspace.js'))
+      .replace('  window.CanvasNoteWorkspace = {',
+        '  window.H = { state, openNote, setViewMode, flushSave, dropParkedViews: typeof dropParkedSurfaces === "function" ? dropParkedSurfaces : () => {}, get editor() { return liveEditor; } };\n  window.CanvasNoteWorkspace = {')
+      .replace('const parsed = surface.editor.prepareViewport();',
+        'const parsed = surface.editor.prepareViewport();\n        window.H.onPreparedViewport?.(documentState.path, parsed);');
     await page.route('**/note-workspace.js*', route => route.fulfill({ contentType: 'text/javascript', body: workspace }));
-    if (baseline) for (const [file, type] of [['styles.css', 'text/css'], ['note-live-editor.js', 'text/javascript']]) {
+    if (baseline || baselineDirectory) for (const [file, type] of [['styles.css', 'text/css'], ['note-live-editor.js', 'text/javascript']]) {
       const body = await source(file);
       await page.route('**/' + file + '*', route => route.fulfill({ contentType: type + ';charset=utf-8', body }));
+    }
+    if (baselineDirectory && fs.existsSync(path.join(baselineDirectory, 'note-theme.css'))) {
+      const body = await source('note-theme.css');
+      await page.route('**/note-theme.css*', route => route.fulfill({ contentType: 'text/css;charset=utf-8', body }));
     }
     if (baseline) {
       const index = await source('index.html');
@@ -135,6 +287,13 @@ async function main() {
     const mode = name => page.evaluate(name => H.setViewMode(name), name);
     const active = name => page.waitForFunction(name => window.CanvasNoteWorkspace.currentPath === name, name);
     const nextPaint = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+
+    if (longReading) {
+      await measureReading(page, open, mode, nextPaint);
+      assert.deepEqual(errors, []);
+      console.log(JSON.stringify(report.cases.map(({ samples, ...entry }) => entry)));
+      return;
+    }
 
     assert(await open('Alpha.md'));
     await mode('reading');
@@ -181,14 +340,14 @@ async function main() {
       }
     } finally { finishRead(); await page.unroute(replacement); }
 
-    for (const view of ['live', 'source', 'reading']) {
-      assert(await open('Alpha.md')); await mode(view); assert(await open('Beta.md')); await nextPaint();
+    async function sampleHotTabs(view, order, rounds, kind) {
       const reads = fileReads.length;
-      const samples = await page.evaluate(async () => {
-        const surfaces = new Set([H.editor]);
+      const samples = await page.evaluate(async ({ order, rounds }) => {
+        const activeSurface = () => document.querySelector('[data-note-surface="active"]') || H.editor;
+        const surfaces = new Set([activeSurface()]);
         const results = [];
-        for (let index = 0; index < 16; index++) {
-          const name = index % 2 ? 'Beta.md' : 'Alpha.md';
+        for (let index = 0; index < order.length * rounds; index++) {
+          const name = order[index % order.length];
           const started = performance.now();
           const tab = [...document.querySelectorAll('[data-note-tab-path]')].find(tab => tab.dataset.noteTabPath === name);
           tab.click();
@@ -196,18 +355,68 @@ async function main() {
           let frames = 0;
           do { await new Promise(requestAnimationFrame); frames++; }
           while (CanvasNoteWorkspace.currentPath !== name && frames < 120);
-          surfaces.add(H.editor);
-          results.push({ frames, ms: performance.now() - started, pending });
+          surfaces.add(activeSurface());
+          results.push({ frames, ms: performance.now() - started, pending, committed: CanvasNoteWorkspace.currentPath === name });
         }
         return { results, surfaces: surfaces.size };
-      });
+      }, { order, rounds });
       assert.equal(fileReads.length, reads, 'hot tabs perform no body reads');
       const p95Frames = samples.results.map(row => row.frames).sort((a, b) => a - b)[Math.ceil(samples.results.length * .95) - 1];
-      report.cases.push({ view, kind: 'hot', p95Frames, ...samples });
+      report.cases.push({ view, kind, p95Frames, ...samples });
       if (!baseline) {
-        assert.equal(samples.surfaces, 2, 'two alternating tabs reuse two editor surfaces');
-        assert(samples.results.every(sample => sample.pending), 'the click provides synchronous pending feedback');
-        assert(p95Frames <= 2, `${view} hot tab p95 stayed within two frames`);
+        assert.equal(samples.surfaces, order.length, `${kind}: each tab keeps its view`);
+        assert(samples.results.every(sample => sample.pending && sample.committed), 'every click provides immediate feedback and commits');
+        assert(p95Frames <= 2, `${view} ${kind} p95 stayed within two frames`);
+      }
+    }
+    for (const view of ['live', 'source', 'reading']) {
+      assert(await open('Alpha.md')); await mode(view); assert(await open('Beta.md')); await nextPaint();
+      await sampleHotTabs(view, ['Alpha.md', 'Beta.md'], 8, 'hot');
+      assert(await open('Gamma.md')); await nextPaint();
+      await sampleHotTabs(view, ['Alpha.md', 'Beta.md', 'Gamma.md'], 8, 'hot-three');
+    }
+
+    if (!baseline) {
+      await mode('source');
+      const eviction = await page.evaluate(async () => {
+        const rootFor = () => H.editor.view.dom.closest('[data-note-surface]');
+        const open = path => H.openNote(path, { reuseActiveTab: false });
+        const surfaces = [];
+        for (const name of ['Alpha', 'Beta', 'Gamma', 'Delta']) {
+          if (!await open(`${name}.md`)) throw Error(`Cannot open ${name}`);
+          surfaces.push(rootFor());
+        }
+        const states = surfaces.map(surface => surface.isConnected ? surface.dataset.noteSurface : 'released');
+        const inert = surfaces.slice(1, 3).every(surface => surface.inert);
+        const original = RelatumNoteSystem.read().cache;
+        RelatumNoteSystem.update({ cache: 'small' });
+        const trimmed = document.querySelectorAll('[data-note-surface="parked"]').length;
+        await open('Alpha.md');
+        const atSmall = document.querySelectorAll('[data-note-surface="parked"]').length;
+        RelatumNoteSystem.update({ cache: original });
+        return { states, inert, trimmed, atSmall };
+      });
+      assert.deepEqual(eviction, { states: ['released', 'parked', 'parked', 'active'], inert: true, trimmed: 0, atSmall: 0 });
+      report.cases.push({ kind: 'parked-limit', ...eviction });
+
+      for (const [view, kind] of [['source', 'characters'], ['reading', 'elements']]) {
+        await mode(view);
+        const budget = await page.evaluate(async kind => {
+          const open = path => H.openNote(path, { reuseActiveTab: false });
+          const surfaces = [];
+          for (const suffix of ['A', 'B']) {
+            if (!await open(`Cache-${kind}-${suffix}.md`)) throw Error(`Cannot open ${kind}-${suffix}`);
+            const surface = document.querySelector('[data-note-surface="active"]');
+            surfaces.push({ surface, chars: H.state.current.content.length, elements: surface.getElementsByTagName('*').length });
+          }
+          if (!await open('Delta.md')) throw Error('Cannot open Delta');
+          return surfaces.map(({ surface, ...costs }) => ({ ...costs, state: surface.isConnected ? surface.dataset.noteSurface : 'released' }));
+        }, kind);
+        const limit = kind === 'characters' ? 256 * 1024 : 2500, cost = kind === 'characters' ? 'chars' : 'elements';
+        assert(budget.every(row => row.chars <= 256 * 1024 && row.elements <= 2500), 'each fixture fits on its own');
+        assert(budget[0][cost] + budget[1][cost] > limit, 'the two fixtures exceed the shared budget');
+        assert.deepEqual(budget.map(row => row.state), ['released', 'parked'], 'the shared budget evicts the older surface');
+        report.cases.push({ kind: `parked-${kind}`, budget });
       }
     }
 
@@ -277,6 +486,24 @@ async function main() {
       await page.route(asset, async route => { await wait; await route.continue().catch(() => {}); });
       const name = `Picture-${view}.md`;
       const tabCount = await page.locator('[data-role="note-tabs"] > [role="tab"]').count();
+      if (!baseline) await page.evaluate(name => {
+        const fetchOriginal = window.fetch, requests = [];
+        let passes = 0;
+        H.onPreparedViewport = (path, parsed) => { if (path === name && parsed) passes++; };
+        window.fetch = function (input, options) {
+          if (input === '/api/note-asset-layout') {
+            const { path, images } = JSON.parse(options.body);
+            if (path === name) requests.push({ passes, images });
+          }
+          return fetchOriginal.call(this, input, options);
+        };
+        window.finishLayoutProbe = () => {
+          window.fetch = fetchOriginal;
+          delete H.onPreparedViewport;
+          delete window.finishLayoutProbe;
+          return { passes, requests };
+        };
+      }, name);
       const initiated = page.evaluate(name => {
         window.framesForHandoff = [];
         const start = performance.now();
@@ -306,12 +533,24 @@ async function main() {
         const drift = Math.max(...target.map(frame => Math.abs(frame.y - target[0].y)));
         report.cases.push({ view, kind: 'cold-image', drift, frames });
         if (!baseline) {
+          const layout = await page.evaluate(() => window.finishLayoutProbe());
+          assert.equal(layout.requests.length, 1, 'the confirmed viewport reuses the first image dimension request');
+          assert.deepEqual(layout.requests[0].images.map(image => image.src), ['slow.svg']);
+          if (view === 'live') {
+            assert.equal(layout.requests[0].passes, 1, 'request dimensions as soon as the first live viewport parses');
+            assert(layout.passes >= 2, 'continue to verify the parsed viewport before showing it');
+          }
+          report.cases.at(-1).layout = layout;
           assert(frames.every(frame => ['Beta.md', name].includes(frame.path) && frame.visible === 'visible'), 'only the preceding or correctly committed note is visible');
           assert(frames.every(frame => frame.tabCount === tabCount + Number(frame.path === name)), 'Ctrl+click adds exactly one tab on commit');
           assert(Math.abs(target[0].reserved - target.at(-1).reserved) <= 1, 'first target frame already reserves the decoded height at this width');
           assert(drift <= 2, 'decoded image keeps text within 2 CSS px');
         }
-      } finally { release(); await page.unroute(asset); }
+      } finally {
+        release();
+        await page.evaluate(() => window.finishLayoutProbe?.());
+        await page.unroute(asset);
+      }
     }
 
     if (!baseline) {
@@ -320,7 +559,7 @@ async function main() {
         const samples = await page.evaluate(async view => {
           const area = () => view === 'reading'
             ? document.querySelector('[data-role="note-reading-view"]') : H.editor.view.scrollDOM;
-          H.editor.cancelViewportRestore();
+          H.editor?.cancelViewportRestore();
           RelatumNoteLiveEditor.cancelViewportRestore(area());
           for (let frame = 0; frame < 4; frame++) {
             area().scrollTop = area().scrollHeight;
