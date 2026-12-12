@@ -2725,9 +2725,13 @@
       imageSizeHints.delete(url);
       imageSizeHints.set(url, hint);
     }
-    image.__noteReserveSize = (width, height) => current() && !image.naturalWidth
-      && !frame.classList.contains('is-failed') && Number.isFinite(width) && width > 0
-      && Number.isFinite(height) && height > 0 && reserve(width, height);
+    image.__noteReserveSize = (width, height) => {
+      if (!current() || image.naturalWidth || frame.classList.contains('is-failed')
+          || !Number.isFinite(width) || width <= 0 || !Number.isFinite(height) || height <= 0
+          || !reserve(width, height)) return false;
+      rememberImageSizeHint(url, width, height);
+      return true;
+    };
     image.addEventListener('load', loaded);
     const foreground = () => !document.hidden && document.documentElement.dataset.desktopMinimized !== '1'
       && !frame.closest('[hidden]') && (!frame.closest('.note-workspace') || document.body.dataset.startWorkspace === 'notes');

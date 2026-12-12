@@ -215,6 +215,10 @@ body.start-page[data-start-theme="dark"] .relatum-settings {
 .note-system-settings > p:first-child { margin-top: 0; }
 .note-system-current { font-size: 12px; }
 .note-system-controls { margin-top: 22px; }
+.note-switch-modes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 3px; padding: 3px; background: rgba(128,128,128,.12); border-radius: 10px; }
+.note-switch-modes button { padding: 8px 3px; border: 0; border-radius: 8px; color: inherit; background: transparent; font: inherit; font-size: 13px; cursor: pointer; overflow-wrap: anywhere; }
+.note-switch-modes button:hover { background: rgba(128,128,128,.14); }
+.note-switch-modes button[aria-pressed="true"] { color: var(--surface, Canvas); background: var(--text, CanvasText); font-weight: 600; }
 .note-system-toggle { display: flex; align-items: flex-start; gap: 10px; padding: 18px 0; }
 .note-system-toggle input { margin-top: 4px; accent-color: currentColor; }
 .note-system-toggle span, .note-system-range { display: grid; gap: 7px; }

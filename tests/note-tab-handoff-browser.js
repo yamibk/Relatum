@@ -19,12 +19,15 @@ const report = { baseline: baseline || baselineDirectory || undefined, native, r
 const fixture = (name, size = 1) => Array.from({ length: size }, (_, index) =>
   `## ${name} ${index}\n\n${'这是一段用来检查正文行位置、分页和滚动的文字。'.repeat(16)}\n\n`).join('');
 fs.mkdirSync(notes);
-for (const name of ['Alpha', 'Beta', 'Gamma', 'Delta', 'Failure', 'Race', 'Close-target', 'Close-active', 'Minimize', 'Undo']) {
+for (let i = 0; i < 36; i++) fs.writeFileSync(path.join(notes, 'Stress' + i + '.md'), fixture('Stress' + i, 8));
+fs.writeFileSync(path.join(notes, 'HD.md'), '# Screenshots\n\n' +
+  Array.from({ length: 3 }, (_, i) => '![Screenshot](HD-' + i + '.png)\n\nBelow ' + i).join('\n\n'));
+for (const name of ['Alpha', 'Beta', 'Gamma', 'Delta', 'Epsilon', 'Failure', 'Race', 'Close-target', 'Close-active', 'Minimize', 'Undo']) {
   fs.writeFileSync(path.join(notes, `${name}.md`), fixture(name, 32));
 }
 for (const suffix of ['A', 'B']) {
-  fs.writeFileSync(path.join(notes, `Cache-characters-${suffix}.md`), ('abcdefghij '.repeat(12) + '\n').repeat(1200));
-  fs.writeFileSync(path.join(notes, `Cache-elements-${suffix}.md`), 'A paragraph with **bold** and *italic*.\n\n'.repeat(460));
+  fs.writeFileSync(path.join(notes, `Cache-characters-${suffix}.md`), ('abcdefghij '.repeat(12) + '\n').repeat(1650));
+  fs.writeFileSync(path.join(notes, `Cache-elements-${suffix}.md`), 'A paragraph with **bold** and *italic*.\n\n'.repeat(670));
 }
 for (const mode of ['live', 'reading']) {
   fs.writeFileSync(path.join(notes, `Picture-${mode}.md`), `## 图前标题\n\n![Layout](slow.svg)\n\nPOSITION ${mode}\n`);
@@ -34,6 +37,9 @@ for (const mode of ['live', 'source', 'reading']) {
     'POSITION first paragraph\n\n$$\n\\frac{(z-1)^2}{(z-1)^3(z+i)^2}\n$$\n\n' + fixture('Additional content', 32));
 }
 fs.writeFileSync(path.join(notes, 'slow.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="600" height="400"><rect width="600" height="400" fill="#a9c2b8"/></svg>');
+for (const policy of ['fast', 'balanced', 'complete']) {
+  fs.writeFileSync(path.join(notes, policy + '.md'), '# Image policy\n\n![Delayed](slow.svg)\n\nAfter image');
+}
 
 const readingFixtures = [['Alpha.md', 32], ['Reading-medium.md', 370], ['Reading-large.md', 1100]];
 if (longReading) {
@@ -340,6 +346,40 @@ async function main() {
       }
     } finally { finishRead(); await page.unroute(replacement); }
 
+    await mode('live');
+    const treeSamples = await page.evaluate(async () => {
+      const results = [], surfaces = new Set();
+      for (let i = 0; i < 44; i++) {
+        const path = i % 2 ? 'Beta.md' : 'Alpha.md';
+        await new Promise(requestAnimationFrame);
+        const start = performance.now();
+        document.querySelector('[data-role="note-tree"] [data-note-path="' + path + '"]').click();
+        let frames = 0;
+        do { await new Promise(requestAnimationFrame); frames++; }
+        while (CanvasNoteWorkspace.currentPath !== path && frames < 120);
+        if (CanvasNoteWorkspace.currentPath !== path || H.state.tabs.length !== 1) throw Error('tree replacement failed');
+        if (i >= 4) {
+          surfaces.add(H.editor.view.dom);
+          const editor = H.editor.view;
+          const ms = performance.now() - start;
+          const top = editor.contentDOM.getBoundingClientRect().top;
+          const editable = editor.contentDOM.isContentEditable && !editor.dom.closest('[inert]');
+          await new Promise(requestAnimationFrame);
+          results.push({ path, frames, ms, editable, drift: Math.abs(editor.contentDOM.getBoundingClientRect().top - top),
+            heap: performance.memory?.usedJSHeapSize, nodes: document.querySelectorAll('[data-note-surface] *').length });
+        }
+      }
+      return { results, surfaces: surfaces.size };
+    });
+    const p95Frames = treeSamples.results.map(row => row.frames).sort((a,b) => a-b)[37];
+    const times = treeSamples.results.map(row => row.ms).sort((a,b) => a-b);
+    treeSamples.p50Ms = times[19]; treeSamples.p95Ms = times[37];
+    report.cases.push({ view: 'live', kind: 'tree-hot', p95Frames, ...treeSamples });
+    if (!baseline) {
+      assert.equal(treeSamples.surfaces, 2);
+      assert(treeSamples.results.every(row => row.editable && row.drift <= 2));
+      assert(p95Frames <= 2, 'reused file-tree slot switches in two frames');
+    }
     async function sampleHotTabs(view, order, rounds, kind) {
       const reads = fileReads.length;
       const samples = await page.evaluate(async ({ order, rounds }) => {
@@ -382,7 +422,7 @@ async function main() {
         const rootFor = () => H.editor.view.dom.closest('[data-note-surface]');
         const open = path => H.openNote(path, { reuseActiveTab: false });
         const surfaces = [];
-        for (const name of ['Alpha', 'Beta', 'Gamma', 'Delta']) {
+        for (const name of ['Alpha', 'Beta', 'Gamma', 'Epsilon', 'Delta']) {
           if (!await open(`${name}.md`)) throw Error(`Cannot open ${name}`);
           surfaces.push(rootFor());
         }
@@ -396,7 +436,7 @@ async function main() {
         RelatumNoteSystem.update({ cache: original });
         return { states, inert, trimmed, atSmall };
       });
-      assert.deepEqual(eviction, { states: ['released', 'parked', 'parked', 'active'], inert: true, trimmed: 0, atSmall: 0 });
+      assert.deepEqual(eviction, { states: ['released', 'parked', 'parked', 'parked', 'active'], inert: true, trimmed: 0, atSmall: 1 });
       report.cases.push({ kind: 'parked-limit', ...eviction });
 
       for (const [view, kind] of [['source', 'characters'], ['reading', 'elements']]) {
@@ -412,8 +452,8 @@ async function main() {
           if (!await open('Delta.md')) throw Error('Cannot open Delta');
           return surfaces.map(({ surface, ...costs }) => ({ ...costs, state: surface.isConnected ? surface.dataset.noteSurface : 'released' }));
         }, kind);
-        const limit = kind === 'characters' ? 256 * 1024 : 2500, cost = kind === 'characters' ? 'chars' : 'elements';
-        assert(budget.every(row => row.chars <= 256 * 1024 && row.elements <= 2500), 'each fixture fits on its own');
+        const limit = kind === 'characters' ? 384 * 1024 : 3750, cost = kind === 'characters' ? 'chars' : 'elements';
+        assert(budget.every(row => row.chars <= 384 * 1024 && row.elements <= 3750), 'each fixture fits on its own');
         assert(budget[0][cost] + budget[1][cost] > limit, 'the two fixtures exceed the shared budget');
         assert.deepEqual(budget.map(row => row.state), ['released', 'parked'], 'the shared budget evicts the older surface');
         report.cases.push({ kind: `parked-${kind}`, budget });
@@ -711,6 +751,119 @@ async function main() {
       assert.equal(fs.readFileSync(path.join(notes, 'Beta.md'), 'utf8'), '你好' + fixture('Beta', 32));
       assert.equal(fs.readFileSync(path.join(notes, 'Alpha.md'), 'utf8'), fixture('Alpha', 32));
       await cdp.detach();
+      await mode('live');
+      // Keep both the pixels and dimensions unavailable. No policy may
+      // wait indefinitely, and a late load must not replace the editor.
+      for (const policy of ['fast', 'balanced', 'complete']) {
+        const name = policy + '.md';
+        const match = url => url.pathname === '/api/note-asset' && url.searchParams.get('note') === name;
+        let release;
+        const gate = new Promise(resolve => { release = resolve; });
+        const delayed = async route => { await gate; await route.continue().catch(() => {}); };
+        await page.route(match, delayed);
+        await page.route('**/api/note-asset-layout', delayed);
+        try {
+          const result = await page.evaluate(async ({ name, policy }) => {
+            RelatumNoteSystem.update({ switchMode: policy });
+            let requested = 0;
+            const original = window.fetch;
+            window.fetch = function(input, options) {
+              if (input === '/api/note-asset-layout') requested = performance.now();
+              return original.call(this, input, options);
+            };
+            try {
+              if (!await H.openNote(name)) throw Error(name);
+              window.policyEditor = H.editor;
+              const image = H.editor.view.dom.querySelector('img[alt="Delayed"]');
+              return { requested, elapsed: performance.now() - requested, loaded: image.complete, src: image.src, height: image.clientHeight };
+            } finally { window.fetch = original; }
+          }, { name, policy });
+          assert(result.requested && !result.loaded && result.elapsed < 1500, JSON.stringify(result));
+          if (policy === 'fast') assert(result.elapsed < 120);
+          else assert(result.elapsed >= (policy === 'balanced' ? 115 : 295));
+          report.cases.push({ kind: 'delayed-' + policy, ...result });
+          release();
+          await page.waitForFunction(() => H.editor.view.dom.querySelector('img[alt="Delayed"]')?.naturalHeight === 400);
+          assert(await page.evaluate(() => H.editor === window.policyEditor));
+        } finally {
+          release();
+          await page.unroute(match, delayed);
+          await page.unroute('**/api/note-asset-layout', delayed);
+        }
+      }
+      await page.evaluate(() => {
+        RelatumNoteSystem.update({ prefetch: true, switchMode: 'balanced' });
+        H.dropParkedViews();
+        window.hoverRow = document.querySelector('[data-role="note-tree"] [data-note-path="Alpha.md"]');
+        hoverRow.dispatchEvent(new PointerEvent('pointerenter'));
+        hoverRow.dispatchEvent(new WheelEvent('wheel', { bubbles: true }));
+      });
+      await pause(400);
+      assert.equal(await page.locator('[data-note-surface="parked"]').count(), 0);
+      await page.evaluate(() => hoverRow.dispatchEvent(new PointerEvent('pointerenter')));
+      await page.waitForSelector('[data-note-surface="parked"]', { state: 'attached' });
+      assert(await page.evaluate(async () => {
+        const parked = document.querySelector('[data-note-surface="parked"]');
+        return CanvasNoteWorkspace.currentPath === 'complete.md' && parked.inert
+          && await H.openNote('Alpha.md') && parked.contains(H.editor.view.dom);
+      }), 'hover prepares a single inert view, click reuses it');
+      report.cases.push({ kind: 'hover-layout' });
+      const png = await page.evaluate(() => {
+        RelatumNoteSystem.update({ prefetch: false });
+        const canvas = document.createElement('canvas');
+        canvas.width = 1920; canvas.height = 1080;
+        const context = canvas.getContext('2d');
+        context.fillStyle = '#e1ebdf'; context.fillRect(0, 0, canvas.width, canvas.height);
+        return canvas.toDataURL().split(',')[1];
+      });
+      for (let i = 0; i < 3; i++) fs.writeFileSync(path.join(notes, 'HD-' + i + '.png'), Buffer.from(png, 'base64'));
+      assert(await open('HD.md'));
+      await page.waitForFunction(() => H.editor.view.dom.querySelector('img[alt="Screenshot"]')?.naturalWidth === 1920);
+      await open('Alpha.md');
+      const hd = url => url.pathname === '/api/note-asset' && url.searchParams.get('note') === 'HD.md';
+      await page.evaluate(() => {
+        // Keep the application's size hint key, force Edge to request fresh pixels.
+        const proto = HTMLImageElement.prototype, src = Object.getOwnPropertyDescriptor(proto, 'src');
+        window.restoreHD = () => Object.defineProperty(proto, 'src', src);
+        Object.defineProperty(proto, 'src', { ...src, set(value) {
+          const url = new URL(value, document.baseURI);
+          if (url.pathname === '/api/note-asset' && url.searchParams.get('note') === 'HD.md') {
+            url.searchParams.set('fixture', 'reopen');
+            value = url.href;
+          }
+          src.set.call(this, value);
+        } });
+      });
+      let releaseHD;
+      const hdGate = new Promise(resolve => { releaseHD = resolve; });
+      await page.route(hd, async route => { await hdGate; await route.continue().catch(() => {}); });
+      try {
+        assert(await open('HD.md'));
+        const sample = () => page.evaluate(() => {
+          const image = H.editor.view.dom.querySelector('img[alt="Screenshot"]');
+          return { bottom: image.getBoundingClientRect().bottom, width: image.naturalWidth };
+        });
+        const before = await sample();
+        releaseHD();
+        await page.waitForFunction(() => H.editor.view.dom.querySelector('img[alt="Screenshot"]')?.naturalWidth === 1920);
+        await nextPaint();
+        const after = await sample(), drift = Math.abs(before.bottom - after.bottom);
+        assert.equal(before.width, 0);
+        assert(drift <= 2, JSON.stringify({ before, after }));
+        report.cases.push({ kind: 'hd-reopen', drift });
+      } finally { releaseHD(); await page.unroute(hd); await page.evaluate(() => { restoreHD(); }); }
+      const usage = await page.evaluate(async () => {
+        const samples = [];
+        for (let i = 0; i < 36; i++) {
+          if (!await H.openNote('Stress' + i + '.md')) throw Error('Stress navigation ' + i);
+          const parked = document.querySelectorAll('[data-note-surface="parked"]');
+          samples.push({ heap: performance.memory?.usedJSHeapSize, count: parked.length,
+            elements: document.querySelectorAll('[data-note-surface="parked"] *').length, docs: H.state.documentCache.size });
+        }
+        return samples;
+      });
+      assert(usage.every(s => s.count <= 3 && s.elements <= 3750 && s.docs <= 24));
+      report.cases.push({ kind: 'bounded-tree-views', usage });
     }
     assert.deepEqual(errors, []);
     console.log(JSON.stringify(report.cases.map(({ view, kind, p95Frames, drift }) => ({ view, kind, p95Frames, drift }))));

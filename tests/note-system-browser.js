@@ -71,8 +71,15 @@ async function run(browser, mode) {
     assert.equal(await dialog.locator('[data-system-field="renderScale"]').count(), mode === 'minimal' ? 0 : 1);
     assert.equal(await dialog.locator('[data-role="note-graph-preload"]').count(), mode === 'minimal' ? 0 : 1);
     await page.evaluate(() => { window.keptView = T.editor.view; window.keptDoc = keptView.state.doc; window.keptCurrent = T.state.current; });
+    const selectedMode = () => dialog.locator('[data-switch-mode][aria-pressed="true"]').getAttribute('data-switch-mode');
+    assert.equal(await selectedMode(), 'balanced');
+    await dialog.locator('[data-system-preset="switching"]').click();
+    assert.equal(await selectedMode(), 'fast');
+    await dialog.locator('[data-switch-mode="complete"]').click();
+    assert.equal(await selectedMode(), 'complete');
+    assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('canvas:noteSystem:v1')).switchMode), 'complete');
     await dialog.locator('[data-system-preset="economy"]').click();
-    assert.deepEqual(await page.evaluate(() => RelatumNoteSystem.read()), { animations: false, prefetch: false, cache: 'small', renderScale: .75 });
+    assert.deepEqual(await page.evaluate(() => RelatumNoteSystem.read()), { animations: false, prefetch: false, switchMode: 'balanced', cache: 'small', renderScale: .75 });
     assert(await page.evaluate(() => RelatumNoteSystem.motion.matches));
     assert.equal(await dialog.evaluate(node => node.getAnimations({ subtree: true }).filter(a => a.playState === 'running').length), 0, 'disabling animations settles current settings motion');
     await dialog.locator('[data-system-field="prefetch"]').check();
@@ -81,6 +88,7 @@ async function run(browser, mode) {
     const levels = ['tiny', 'small', 'standard', 'large', 'xlarge'];
     for (const [index, key] of levels.entries()) {
       await setRange('cache', String(index)); await statsReady();
+      assert.equal(await page.evaluate(() => RelatumNoteSystem.surfaceBudget().count), [0, 1, 3, 5, 8][index]);
       const expected = [[3, 2, 4, 1], [6, 4, 8, 2], [24, 16, 32, 8], [48, 32, 64, 16], [96, 64, 128, 32]][index];
       assert.deepEqual(await page.evaluate(() => [RelatumNoteSystem.read().cache, ...['documents', 'graph', 'mermaid'].map(kind => RelatumNoteSystem.budget(kind))]),
         [key, { items: expected[0], bytes: expected[1] * 1024 * 1024 }, { items: expected[0], bytes: expected[1] * 1024 * 1024 }, { items: expected[2], bytes: expected[3] * 1024 * 1024 }]);
@@ -190,8 +198,10 @@ async function run(browser, mode) {
       await page.evaluate(() => T.setViewMode('live'));
     }
     if (mode !== 'minimal') {
-      await page.evaluate(() => T.openNote('Diagram.md'));
+      // Start the worker in the mode that will own it during the stats test.
+      // A previous live render may otherwise populate the cache and retire it.
       await page.evaluate(() => T.setViewMode('reading'));
+      await page.evaluate(() => T.openNote('Diagram.md'));
       const diagramStage = page.locator('[data-role="note-reading-view"] .note-mermaid-stage').first();
       await diagramStage.locator('svg').waitFor();
       const diagram = await diagramStage.boundingBox();

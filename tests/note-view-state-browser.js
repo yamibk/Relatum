@@ -146,6 +146,10 @@ async function freePort() {
           else if (cancellation === 'pagehide') await audit.evaluate(() => window.dispatchEvent(new Event('pageshow')));
           await audit.evaluate(() => __noteViewTest.stopExternalSync());
           if (['workspace', 'hidden', 'pagehide'].includes(cancellation)) {
+            // Activation sets active before the external tree refresh finishes.
+            // Wait for the response to reach the panel, then check for duplicates.
+            await audit.locator('[data-role="note-outgoing"] .note-link-card').filter({ hasText: target })
+              .first().waitFor({ state: 'visible', timeout: 3000 });
             await sleep(650);
             assert.deepEqual(requests.slice(resumed), [first], cancellation + ' resumes exactly one pending refresh when visible');
             assert(await audit.locator('[data-role="note-outgoing"] .note-link-card').filter({ hasText: target }).count(), cancellation + ' restores the saved link in the visible panel');

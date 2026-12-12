@@ -54,9 +54,9 @@
   const READING_PROJECTION_BYTES = 4 * 1024 * 1024;
   const FIRST_PAINT_BUDGET = 120;
   const IMAGE_LAYOUT_LIMIT = 12;
-  const SURFACE_CACHE_COUNT = 2;
-  const SURFACE_CACHE_CHARS = 256 * 1024;
-  const SURFACE_CACHE_ELEMENTS = 2500;
+  function surfaceBudget() {
+    return noteSystem?.surfaceBudget?.() ?? { count: 0, chars: 0, elements: 0 };
+  }
   const empty = $('[data-role="note-empty"]');
   const inlineTitleTemplate = $('[data-role="note-inline-title-template"]');
   const focusToggle = $('[data-note-action="toggle-focus"]');
@@ -4484,15 +4484,71 @@
     state.prefetchTimer = setTimeout(runDocumentPrefetch, 350);
   }
   function stopDocumentPrefetch() {
+    cancelHoverLayout();
     prefetchEpoch += 1; clearTimeout(state.prefetchTimer); clearTimeout(hoverPrefetchTimer);
     state.prefetchTimer = 0; hoverPrefetchTimer = 0; hoverPrefetchPath = '';
   }
+  let hoverLayout = null;
+  function cancelHoverLayout() {
+    const task = hoverLayout;
+    if (!task) return;
+    hoverLayout = null;
+    clearTimeout(task.timer);
+    if (task.idle != null) window.cancelIdleCallback?.(task.idle);
+    if (task.surface && task.surface === preparingSurface) stopPreparingSurface();
+  }
+  function queueHoverLayout(path) {
+    const task = hoverLayout = {};
+    const current = () => hoverLayout === task && !noteOpenAttempt && !state.openingPath
+      && noteWorkspaceVisible() && !noteMovePromise && !state.settingsOpen && !editorInputPending()
+      && state.current?.path !== path && surfaceBudget().count >= 3 && noteSystem?.read().prefetch !== false;
+    async function prepare() {
+      try {
+        if (!current() || parkedSurfaces.has(path) || preparingSurface) return;
+        const pending = state.loadPromises.get(path);
+        if (pending) await pending;
+        const doc = state.documentCache.get(path);
+        // Only speculate on inexpensive text. Interactive resources and
+        // attachments must never be started by moving the pointer.
+        if (!doc || !current() || preparingSurface || parkedSurfaces.has(path) || hasPendingEdits(doc)
+            || doc.content.length > 64 * 1024 || /[!$`~]|\\(?:\(|\[)|<\w/.test(doc.content)) return;
+        // Hover must not evict recently edited views or their undo histories.
+        for (const [key, cached] of parkedSurfaces) {
+          if (cached.speculative) dropParkedSurfaces(key);
+        }
+        if (parkedSurfaces.size >= surfaceBudget().count) return;
+        const valid = () => current() && state.documentCache.get(path) === doc;
+        const preparation = prepareDocumentSurface(documentForPresentation(doc), valid);
+        task.surface = preparingSurface;
+        const surface = await preparation;
+        if (!surface || !valid() || preparingSurface !== surface) return;
+        surface.previousSnapshot = surface.previousLayout = null;
+        surface.speculative = true;
+        surface.container.dataset.noteSurface = 'parked';
+        if (parkDocumentSurface(surface, doc, '')) preparingSurface = null;
+      } catch { /* A normal click retries using the regular open path. */ }
+      finally { if (hoverLayout === task) cancelHoverLayout(); }
+    }
+    task.timer = setTimeout(() => {
+      if (window.requestIdleCallback) task.idle = window.requestIdleCallback(prepare);
+      else prepare();
+    }, 250);
+  }
+  for (const type of ['beforeinput', 'compositionstart', 'keydown', 'wheel', 'pointerdown']) {
+    root.addEventListener(type, cancelHoverLayout, { capture: true, passive: true });
+  }
+  root.addEventListener('scroll', event => {
+    if (hoverLayout && !preparingSurface?.container.contains(event.target)) cancelHoverLayout();
+  }, { capture: true, passive: true });
   function queueDocumentHoverPrefetch(path) {
+    cancelHoverLayout();
     clearTimeout(hoverPrefetchTimer);
     hoverPrefetchPath = '';
     const entry = path && !isSpecialTab(path) && findEntry(path);
-    if (!entry || !noteWorkspaceVisible() || noteSystem?.read().prefetch === false
-        || state.documentCache.has(path) || Number(entry.size || 0) > 512 * 1024) return;
+    if (entry?.kind !== 'note' || !noteWorkspaceVisible() || noteSystem?.read().prefetch === false
+        || Number(entry.size || 0) > 512 * 1024) return;
+    if (path !== state.current?.path && !parkedSurfaces.has(path) && surfaceBudget().count >= 3) queueHoverLayout(path);
+    if (state.documentCache.has(path)) return;
     hoverPrefetchTimer = setTimeout(() => { hoverPrefetchPath = path; runDocumentPrefetch(); }, 150);
   }
   async function runDocumentPrefetch() {
@@ -5033,8 +5089,12 @@
   async function refreshTree(announce, options) {
     if (noteMovePromise) return false;
     const seq = ++state.refreshSeq; if (!state.initialized) treeEl.textContent = tr('loading');
+    // A paged tree snapshot may omit paths that were not pinned when it
+    // was requested. Never reconcile such a snapshot against a newer open.
+    const openSeq = state.openSeq;
     const current = () => seq === state.refreshSeq && !noteMovePromise
-      && (options?.externalSeq === undefined || options.externalSeq === state.externalSeq && noteWorkspaceVisible());
+      && (options?.externalSeq === undefined || options.externalSeq === state.externalSeq
+        && openSeq === state.openSeq && !noteOpenAttempt && noteWorkspaceVisible());
     const activeHtml = attachmentTabs.get(state.activeTab);
     const htmlOwnerWasPresent = activeHtml && !!findEntry(activeHtml.path);
     try {
@@ -5311,6 +5371,9 @@
     const pendingProjection = element => element.isConnected && !element.matches('.is-failed, .is-error, [data-note-math-ready]')
       && !element.querySelector('mjx-container, .note-mermaid-stage > svg, .is-error');
     return { hasImages: localImages.length > 0, images: images.filter(pendingImage),
+      decode() {
+        return Promise.allSettled(images.map(image => image.decode?.()));
+      },
       ready: () => !images.some(pendingImage) && !projections.some(pendingProjection),
       placeholder() {
         for (const element of projections) {
@@ -5355,10 +5418,12 @@
   async function prepareDocumentSurface(documentState, current) {
     if (!documentSurface || !noteWorkspaceVisible()) return null;
     const mode = state.viewMode, generation = documentState.editGeneration;
+    const policy = noteSystem?.read().switchMode || 'balanced';
     const parked = parkedSurfaces.get(documentState.path);
     if (parked?.document === documentState && parked.generation === generation && parked.revision === documentState.revision
         && parked.mode === mode && parked.layout === surfaceLayoutKey(surfaceScroller(parked, mode), mode)) {
       parkedSurfaces.delete(documentState.path);
+      parked.speculative = false;
       preparingSurface = parked;
       return parked;
     }
@@ -5393,7 +5458,7 @@
       // top-of-note handoff can carry it through the commit without relayout.
       const atTop = payload.viewport?.edge === 'start';
       const previousSnapshot = atTop && state.current ? editorSnapshot(true) : null;
-      const previousLayout = atTop && state.current?.content.length <= SURFACE_CACHE_CHARS
+      const previousLayout = atTop && state.current?.content.length <= surfaceBudget().chars
         ? surfaceLayoutKey(documentSurface.readingHost, mode) : '';
       if (renderReadingDocumentNow(payload, surface, valid, documentState)) {
         surface.previousSnapshot = previousSnapshot;
@@ -5426,6 +5491,11 @@
         const size = scroller.clientWidth + 'x' + scroller.clientHeight;
         const parsed = surface.editor.prepareViewport();
         if (parsed && onFirstParse) { onFirstParse(); onFirstParse = null; }
+        // At the origin there is no anchor to seek. Still read back after
+        // CodeMirror's measurement cycle; rich projections need both passes.
+        if (parsed && payload.viewport?.edge === 'start' && !scroller.scrollTop
+            && !surface.mounts.size && document.fonts?.status !== 'loading'
+            && !scroller.querySelector('img, .md-math-block, .mermaid-diagram, .note-cards, .note-quiz-carrier, table')) return true;
         if (parsed && parsedSize === size) return true;
         parsedSize = parsed ? size : '';
       }
@@ -5438,13 +5508,17 @@
     const geometry = () => scroller.clientWidth + 'x' + scroller.clientHeight + ':' + documentFontRevision;
     let measuredGeometry = geometry();
     const resources = visibleNoteResources(scroller);
-    const deadline = performance.now() + FIRST_PAINT_BUDGET;
+    const deadline = performance.now() + (policy === 'fast' ? 0 : policy === 'complete' ? 300 : FIRST_PAINT_BUDGET);
     requestLayouts(resources.images);
-    while (performance.now() < deadline && (!resources.ready() || document.fonts?.status === 'loading')) {
+    let decoded = policy !== 'complete' || !resources.hasImages;
+    if (!decoded) resources.decode().then(() => { decoded = true; });
+    while (performance.now() < deadline && (!decoded || !resources.ready() || document.fonts?.status === 'loading')) {
       if (!await nextNoteFrame(signal) || !valid()) return null;
     }
-    surface.imageLayoutController?.abort();
-    surface.imageLayoutController = null;
+    if (resources.ready()) {
+      surface.imageLayoutController?.abort();
+      surface.imageLayoutController = null;
+    }
     requestImageLayout = null;
     resources.placeholder();
     const renderer = window.RelatumNoteLiveEditor;
@@ -5471,30 +5545,37 @@
     return surface;
   }
 
-  function parkDocumentSurface(surface, documentState, layout) {
+  function parkDocumentSurface(surface, documentState, layout, replaced = false) {
+    const budget = surfaceBudget();
     const chars = documentState?.content.length;
     if (!documentState || state.documentCache.get(documentState.path) !== documentState
-        || !state.tabs.includes(documentState.path) || chars > SURFACE_CACHE_CHARS
-        || ['tiny', 'small'].includes(noteSystem?.read().cache) || surface.mounts.size) return false;
+        || (!replaced && !surface.speculative && !state.tabs.includes(documentState.path)) || chars > budget.chars
+        || !budget.count || surface.mounts.size) return false;
     const mode = state.viewMode, scroller = surfaceScroller(surface, mode);
     if (scroller.querySelector('.mermaid-diagram, .note-quiz-carrier, .note-cards')) return false;
     const elements = surface.container.getElementsByTagName('*').length;
-    if (elements > SURFACE_CACHE_ELEMENTS) return false;
+    if (elements > budget.elements) return false;
     const resources = visibleNoteResources(scroller);
     if (resources.hasImages || !resources.ready()) return false;
-
+    if (!surface.speculative) {
+      for (const [path, parked] of parkedSurfaces) {
+        if (parked.speculative) dropParkedSurfaces(path);
+      }
+    }
     dropParkedSurfaces(documentState.path);
-    Object.assign(surface, { document: documentState, revision: documentState.revision, generation: documentState.editGeneration,
-      mode, layout: layout || surfaceLayoutKey(scroller, mode), chars, elements });
-    // Leaving a view puts it at the newest end of the cache.
-    parkedSurfaces.set(documentState.path, surface);
-    let totalChars = 0, totalElements = 0;
+    let totalChars = chars, totalElements = elements;
     for (const parked of parkedSurfaces.values()) {
       totalChars += parked.chars;
       totalElements += parked.elements;
     }
+    if (surface.speculative && (parkedSurfaces.size >= budget.count
+        || totalChars > budget.chars || totalElements > budget.elements)) return false;
+    Object.assign(surface, { document: documentState, revision: documentState.revision, generation: documentState.editGeneration,
+      mode, layout: layout || surfaceLayoutKey(scroller, mode), chars, elements });
+    // Leaving a view puts it at the newest end of the cache.
+    parkedSurfaces.set(documentState.path, surface);
     for (const [path, parked] of parkedSurfaces) {
-      if (parkedSurfaces.size <= SURFACE_CACHE_COUNT && totalChars <= SURFACE_CACHE_CHARS && totalElements <= SURFACE_CACHE_ELEMENTS) break;
+      if (parkedSurfaces.size <= budget.count && totalChars <= budget.chars && totalElements <= budget.elements) break;
       totalChars -= parked.chars;
       totalElements -= parked.elements;
       parkedSurfaces.delete(path);
@@ -5520,7 +5601,8 @@
     surface.mounts.forEach(entry => { if (entry.element.isConnected && !entry.dispose) entry.dispose = entry.mount(); });
     const previousLayout = surface.previousLayout;
     surface.previousLayout = '';
-    if (!parkDocumentSurface(outgoing, previous, previousLayout)) destroyDocumentSurface(outgoing);
+    const replaced = state.tabReplacement?.from === previous?.path && state.tabReplacement?.to === state.current.path;
+    if (!parkDocumentSurface(outgoing, previous, previousLayout, replaced)) destroyDocumentSurface(outgoing);
   }
 
   function applyDocument(data, options) {
@@ -5638,6 +5720,7 @@
         if (isMissingError(error)) {
           target.persistedGeneration = target.editGeneration;
           state.documentCache.delete(path);
+          dropParkedSurfaces(path);
           clearTimeout(state.retryTimer);
           clearSaveError();
           await refreshTree(false, { silentErrors: true });
@@ -5663,6 +5746,7 @@
     if (document.activeElement === document.body && attempt.focus?.isConnected) attempt.focus.focus({ preventScroll: true });
   }
   function cancelNoteOpen() {
+    cancelHoverLayout();
     if (!noteOpenAttempt) return;
     stopPreparingSurface();
     clearNoteOpenPending(noteOpenAttempt);
@@ -5671,6 +5755,7 @@
   }
   async function openNote(path, options) {
     if (!path) return false;
+    cancelHoverLayout();
     stopPreparingSurface();
     const attempt = { sequence: ++state.openSeq, navigation: ++noteNavigationSequence,
       focus: documentBody.contains(document.activeElement) ? document.activeElement : noteOpenAttempt?.focus };
@@ -5947,7 +6032,9 @@
     catch (error) { showToast(error.message || tr('readFailed'), 'error'); }
     syncNoteDatabase(); noteDatabase?.refresh();
     if (result.rewritten) {
-      state.documentCache.forEach((cached, path) => { if (cached !== state.current && !hasPendingEdits(cached)) state.documentCache.delete(path); });
+      state.documentCache.forEach((cached, path) => {
+        if (cached !== state.current && !hasPendingEdits(cached)) { state.documentCache.delete(path); dropParkedSurfaces(path); }
+      });
     }
     fileColorHost?.instance?.invalidate();
     if (Object.prototype.hasOwnProperty.call(state.notebookColors, source)) {
@@ -6790,7 +6877,11 @@
         state.current.countedGeneration = 0;
         rememberEditorState(state.current);
       }
-      state.documentCache.forEach((cached, path) => { if (cached !== state.current && result.rewritten.includes(path) && !hasPendingEdits(cached)) state.documentCache.delete(path); });
+      state.documentCache.forEach((cached, path) => {
+        if (cached !== state.current && result.rewritten.includes(path) && !hasPendingEdits(cached)) {
+          state.documentCache.delete(path); dropParkedSurfaces(path);
+        }
+      });
       try { await syncMovedDocument(); }
       catch (error) { showToast(error.message || tr('readFailed'), 'error'); }
       if (noteBrowser) noteBrowser.invalidate();
@@ -7807,6 +7898,7 @@
     const previousModifiedNs = state.current && state.current.treeModifiedNs || 0;
     const previousSize = state.current && state.current.treeSize || 0;
     const refreshed = await refreshTree(announce, { silentErrors: !!settings.silentErrors, background: !!settings.background, externalSeq: seq });
+    if (current() && !openUnchanged()) return true;
     if (!refreshed || !current()) return false;
     await noteBrowser?.checkExternalCanvases();
     if (!current()) return false;
@@ -7872,6 +7964,7 @@
     let ran = false;
     const task = state.externalSyncChain.catch(() => false).then(async () => {
       if (visibilityEpoch !== noteVisibilityEpoch || !noteWorkspaceVisible() || state.imageTextBusy || state.assetCleanupBusy || noteMovePromise) return false;
+      if (noteOpenAttempt && settings.background) return false;
       ran = true;
       return checkExternalChanges(!!settings.announce, settings);
     });
@@ -8320,7 +8413,7 @@
     const { previous, value, clear } = event.detail;
     if (clear || !value.prefetch) stopDocumentPrefetch();
     else if (!previous.prefetch) scheduleDocumentPrefetch();
-    if (clear || previous.cache !== value.cache) { dropParkedSurfaces(); dropReadingProjection(); trimDocumentCache(clear); }
+    if (clear || previous.cache !== value.cache) { cancelHoverLayout(); dropParkedSurfaces(); dropReadingProjection(); trimDocumentCache(clear); }
   });
   document.fonts?.addEventListener('loadingdone', () => { documentFontRevision++; dropParkedSurfaces(); });
   document.addEventListener('relatum:languagechange', () => { dropReadingProjection(); closeContextMenu(); });

@@ -2,10 +2,10 @@
 (function () {
   'use strict';
   const KEY = 'canvas:noteSystem:v1';
-  const defaults = Object.freeze({ animations: true, prefetch: true, cache: 'standard', renderScale: 1 });
+  const defaults = Object.freeze({ animations: true, prefetch: true, switchMode: 'balanced', cache: 'standard', renderScale: 1 });
   const presets = Object.freeze({ balanced: defaults,
-    economy: { animations: false, prefetch: false, cache: 'small', renderScale: .75 },
-    switching: { animations: true, prefetch: true, cache: 'large', renderScale: 1 } });
+    economy: { ...defaults, animations: false, prefetch: false, cache: 'small', renderScale: .75 },
+    switching: { ...defaults, switchMode: 'fast', cache: 'large' } });
   const budgets = { tiny: { documents: [3, 2], graph: [3, 2], mermaid: [4, 1] },
     small: { documents: [6, 4], graph: [6, 4], mermaid: [8, 2] },
     standard: { documents: [24, 16], graph: [24, 16], mermaid: [32, 8] },
@@ -15,6 +15,7 @@
   function normalize(raw) {
     return Object.freeze({ animations: typeof raw?.animations === 'boolean' ? raw.animations : true,
       prefetch: typeof raw?.prefetch === 'boolean' ? raw.prefetch : true,
+      switchMode: ['fast', 'complete'].includes(raw?.switchMode) ? raw.switchMode : 'balanced',
       cache: Object.hasOwn(budgets, raw?.cache) ? raw.cache : 'standard',
       renderScale: renderScales.includes(raw?.renderScale) ? raw.renderScale : 1 });
   }
@@ -47,6 +48,10 @@
   function budget(kind) {
     const [items, mib] = budgets[value.cache][kind]; return { items, bytes: mib * 1024 * 1024 };
   }
+  function surfaceBudget(level = value.cache) {
+    const count = [0, 1, 3, 5, 8][cacheLevels.indexOf(level)] ?? 3;
+    return { count, chars: count * 128 * 1024, elements: count * 1250 };
+  }
   function preset() {
     return Object.keys(presets).find(id => Object.keys(defaults).every(key => presets[id][key] === value[key])) || 'custom';
   }
@@ -55,7 +60,7 @@
     const text = (zh, en) => options.language() === 'en' ? en : zh;
     const intro = document.createElement('p'), choices = document.createElement('div'); choices.className = 'note-system-presets';
     const names = { balanced: ['均衡', 'Balanced'], economy: ['节省资源', 'Save resources'], switching: ['切换优先', 'Faster switching'] };
-    const descriptions = { balanced: ['保持现有体验', 'Keep the current experience'], economy: ['减少动效、预读与缓存', 'Less motion, prefetching and caching'], switching: ['增加缓存，减少重复读取', 'More caching, fewer repeated reads'] };
+    const descriptions = { balanced: ['兼顾速度与排版稳定', 'Balance speed and layout stability'], economy: ['减少动效、预读与缓存', 'Less motion, prefetching and caching'], switching: ['优先显示正文，增加缓存', 'Show text sooner and cache more'] };
     const buttons = new Map();
     Object.keys(presets).forEach(id => {
       const button = document.createElement('button'); button.type = 'button'; button.dataset.systemPreset = id;
@@ -81,7 +86,25 @@
       input.addEventListener('change', () => update({ [key]: key === 'cache' ? cacheLevels[Number(input.value)] : Number(input.value) / 100 }));
       controls.append(label); fields.set(key, label);
     }
-    toggle('animations'); toggle('prefetch'); range('cache', 0, cacheLevels.length - 1, 1);
+    toggle('animations'); toggle('prefetch');
+    const switchField = document.createElement('div');
+    switchField.className = 'note-system-range';
+    switchField.dataset.settingsKeywords = '笔记切换方式 速度 图片 首屏 完整 switching images';
+    switchField.innerHTML = '<strong></strong><div class="note-switch-modes" role="group" data-system-field="switchMode"></div><small></small>';
+    const switchGroup = switchField.querySelector('[role="group"]');
+    const modes = {
+      fast: ['速度优先', 'Speed', '尽早显示正文。图片加载后，文字位置可能略有移动。', 'Show text immediately. Images may shift the layout as they load.'],
+      balanced: ['均衡', 'Balanced', '优先为首屏图片留出准确空间，正文就绪后即可编辑。', 'Reserve space for images and start editing as soon as the layout is ready.'],
+      complete: ['完整优先', 'Completeness', '尽量等首屏图片和公式加载后再切换，等待时间稍长。', 'Allow more time for visible images and equations to load before switching.'],
+    };
+    for (const id of Object.keys(modes)) {
+      const button = document.createElement('button');
+      button.type = 'button'; button.dataset.switchMode = id;
+      button.addEventListener('click', () => update({ switchMode: id }));
+      switchGroup.append(button);
+    }
+    controls.append(switchField);
+    range('cache', 0, cacheLevels.length - 1, 1);
     if (options.graph) range('renderScale', 50, 100, 5);
     const budgetHint = document.createElement('p'); controls.append(budgetHint);
     if (options.preload) controls.append(options.preload);
@@ -152,6 +175,7 @@
       label.querySelector('input').setAttribute('aria-valuetext', label.querySelector('output').textContent);
       if (key === 'cache') {
         const b = budgets[selected], parts = [text('正文 ', 'Notes ') + b.documents[0] + text(' 篇 / ', ' / ') + b.documents[1] + ' MiB'];
+        parts.push(text('已排版页面最多 ', 'Up to ') + surfaceBudget(selected).count + text(' 篇', ' cached views'));
         if (options.graph) parts.push(text('图谱 ', 'Graph ') + b.graph[0] + text(' 本 / ', ' / ') + b.graph[1] + ' MiB');
         if (options.mermaid) parts.push('Mermaid ' + b.mermaid[0] + text(' 项 / ', ' / ') + b.mermaid[1] + text(' MiB（主线程与 Worker 各自）', ' MiB each for main thread and worker'));
         label.querySelector('small').textContent = parts.join('；');
@@ -169,6 +193,15 @@
       const labels = { animations: [text('交互动画', 'Interaction animations'), text('取消勾选后关闭交互动效；勾选时仍遵循系统的“减少动态效果”设置。', 'Uncheck to turn off interaction animations. When checked, the system’s reduced-motion setting still applies.')],
         prefetch: [text('正文预读', 'Prefetch notes'), text('提前读取文件树中可见或悬停的笔记，提高打开速度；会增加后台读取与缓存。', 'Read visible or hovered notes ahead of time for faster opening, using additional background reads and cache.')],
         cache: [text('缓存档位', 'Cache size')], renderScale: [text('图谱清晰度', 'Graph resolution'), text('较低清晰度可减少绘图开销；文字大小、节点位置和镜头不变。', 'Lower resolution reduces drawing work while preserving text size, node positions and camera.')] };
+      const title = text('笔记切换方式', 'Note switching');
+      switchField.querySelector('strong').textContent = title;
+      switchGroup.setAttribute('aria-label', title);
+      for (const button of switchGroup.children) {
+        const id = button.dataset.switchMode;
+        button.textContent = text(...modes[id]);
+        button.setAttribute('aria-pressed', String(value.switchMode === id));
+      }
+      switchField.querySelector('small').textContent = text(...modes[value.switchMode].slice(2));
       fields.forEach((label, key) => {
         label.querySelector('strong').textContent = labels[key][0];
         const input = label.querySelector('input'); input.setAttribute('aria-label', labels[key][0]);
@@ -199,5 +232,5 @@
       if (active) refreshStats(); else cancelStats();
     } };
   }
-  window.RelatumNoteSystem = Object.freeze({ read: () => value, update, reset, budget, motion, createPanel });
+  window.RelatumNoteSystem = Object.freeze({ read: () => value, update, reset, budget, surfaceBudget, motion, createPanel });
 })();

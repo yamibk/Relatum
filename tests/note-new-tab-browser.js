@@ -155,7 +155,8 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
       assert(fs.existsSync(path.join(notes, missing + '.md')));
       await page.locator('.note-tab[data-note-tab-path="A.md"]').click();
       await page.waitForFunction(() => CanvasNoteWorkspace.currentPath === 'A.md');
-      assert.equal(await page.evaluate(() => T.editor.snapshot().value), original, 'creation retains the source document');
+      assert.equal(await page.evaluate(() => T.state.viewMode === 'reading' ? T.state.current.content : T.editor.snapshot().value),
+        original, 'creation retains the source document');
     }
     for (const mode of ['live', 'source']) {
       await reset(mode); await wiki('B', false); await expectTabs(['A.md'], 'A.md');
