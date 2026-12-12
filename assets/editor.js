@@ -5913,7 +5913,15 @@
   })();
 
   // ── 节点矩阵：只负责配置与预览，真实节点事务由 CanvasModule 提交 ──
-  (function setupNodeMatrixDialog() {
+  document.addEventListener('editor:open-node-matrix', async function setupNodeMatrixDialog() {
+    if (EMBED) return;
+    try {
+      await window.RelatumEditorLazy.loadNodeMatrix();
+    } catch (error) {
+      document.addEventListener('editor:open-node-matrix', setupNodeMatrixDialog, { once: true });
+      window.alert(error.message);
+      return;
+    }
     const dialog = document.querySelector('[data-role="node-matrix-dialog"]');
     const form = dialog && dialog.querySelector('[data-role="node-matrix-form"]');
     const rowsInput = dialog && dialog.querySelector('[data-role="node-matrix-rows"]');
@@ -6246,7 +6254,8 @@
       dialog.lang = toolbarLanguage;
       if (!dialog.hidden) refresh();
     });
-  })();
+    open();
+  }, { once: true });
 
   // ── 倒计时 / 正计时：面板只收集配置，计时与画布事务由 CanvasModule 管理 ──
   (function setupCanvasTimerDialog() {
@@ -9606,24 +9615,21 @@
     else save();
   }
 
-  async function loadBackgroundPreference() {
-    try {
-      const resp = await fetch('/api/background-preference');
-      const json = await resp.json();
-      if (resp.ok && json.configured) {
-        backgroundPreference = normalizeBackground(json.background);
-        guidePreference = normalizeGuide(json.guide);
-        return;
-      }
-    } catch (err) {
-      console.warn('[画布] 读取全局背景失败，尝试兼容旧画布背景', err);
+  function restoreOpeningBackground(preference) {
+    if (preference?.configured) {
+      backgroundPreference = normalizeBackground(preference.background);
+      guidePreference = normalizeGuide(preference.guide);
+    } else {
+      const legacy = normalizeBackground(canvasData.background);
+      backgroundPreference = legacy || normalizeBackground(DEFAULT_BACKGROUND);
+      guidePreference = normalizeGuide(legacy ? null : DEFAULT_GUIDE);
+      if (preference && backgroundPreference) queueBackgroundPreferenceSave(false);
     }
-    // 旧版背景曾跟随单张画布保存；尚无全局配置时迁移首次遇到的旧设置，
-    // 仍没有则落到出厂默认「月灰 + 横线纸」；迁移旧画布背景时保持旧版无底纹行为。
-    const legacyBackground = normalizeBackground(canvasData && canvasData.background);
-    backgroundPreference = legacyBackground || normalizeBackground(DEFAULT_BACKGROUND);
-    guidePreference = normalizeGuide(legacyBackground ? null : DEFAULT_GUIDE);
-    if (backgroundPreference) queueBackgroundPreferenceSave(false);
+    setupBackgroundPanel();
+    if (backgroundBtn) backgroundBtn.disabled = false;
+    const ready = renderBackground({ initial: true });
+    renderGuide();
+    return ready;
   }
 
   function backgroundFileName(path) {
@@ -10335,11 +10341,11 @@
     : fetch('/api/background-preference')
       .then((r) => r.ok ? r.json() : null)
       .catch(() => null);
-  Promise.all([
-    canvasOpeningRequest,
-    backgroundOpeningRequest,
-  ])
-    .then(async ([{ ok, json }, bgJson]) => {
+  if (backgroundBtn) backgroundBtn.disabled = true;
+  let openingBackground;
+  backgroundOpeningRequest.then((value) => { openingBackground = value; });
+  canvasOpeningRequest
+    .then(async ({ ok, json }) => {
       if (!ok) {
         // 文件不存在 / 已被移动：给友好兜底，引导回起步页，
         // 而不是留一个空白画布 + 干巴巴的"文件不存在"
@@ -10366,21 +10372,9 @@
       // 标题改名也始终可用（此前它排在渲染之后，渲染一抛错就被整段跳过 → 改不了名）。
       setupRename();
 
-      // 利用已并行拿到的背景偏好，跳过 loadBackgroundPreference 里的重复 fetch
-      if (bgJson && bgJson.configured) {
-        backgroundPreference = normalizeBackground(bgJson.background);
-        guidePreference = normalizeGuide(bgJson.guide);
-      } else {
-        // 旧版背景曾跟随单张画布保存；尚无全局配置时迁移首次遇到的旧设置，
-        // 仍没有则落到出厂默认「月灰 + 横线纸」；迁移旧画布背景时保持旧版无底纹行为。
-        const legacyBackground = normalizeBackground(canvasData && canvasData.background);
-        backgroundPreference = legacyBackground || normalizeBackground(DEFAULT_BACKGROUND);
-        guidePreference = normalizeGuide(legacyBackground ? null : DEFAULT_GUIDE);
-        if (backgroundPreference) queueBackgroundPreferenceSave(false);
-      }
-      setupBackgroundPanel();
-      const backgroundReady = renderBackground({ initial: true });
-      renderGuide();
+      const backgroundReady = openingBackground === undefined
+        ? backgroundOpeningRequest.then(restoreOpeningBackground)
+        : Promise.resolve(restoreOpeningBackground(openingBackground));
 
       // 只有确实包含手写文字/文字框的旧画布才等待对应字体，避免字体后到导致内容跳位。
       // 普通画布直接越过这一步，12MB 手写字体留到首屏完成后的空闲期补齐。

@@ -2,6 +2,7 @@
 import json
 import unittest
 import sqlite3
+import threading
 from unittest import mock
 from urllib.parse import quote
 
@@ -25,6 +26,48 @@ class CanvasActivityTests(unittest.TestCase):
         self.assertEqual(self.fixture.request('/api/save',{'path':str(path),'data':changed})[0],200)
         self.fixture.request('/api/save',{'path':str(path),'data':changed})
         self.assertEqual(len(self.fixture.store.snapshot()['events']),1)
+
+    def test_opening_does_not_block_or_replace_first_save_baseline(self):
+        path = self.fixture.canvases / 'Race.canvas'
+        original = {'version': 2, 'nodes': [], 'edges': []}
+        path.write_text(json.dumps(original), encoding='utf8')
+        entered, release, done = threading.Event(), threading.Event(), threading.Event()
+        finish = app._finish_canvas_open
+
+        def delayed(*args):
+            entered.set()
+            release.wait(5)
+            try:
+                finish(*args)
+            finally:
+                done.set()
+
+        with mock.patch.object(app, '_finish_canvas_open', delayed):
+            try:
+                status, result = self.fixture.request('/api/load?opening=1&path=' + quote(str(path)))
+                self.assertEqual((status, result['data']), (200, original))
+                self.assertTrue(entered.wait(2))
+                self.assertFalse(done.is_set())
+                changed = {**original, 'nodes': [{'id': 'new', 'text': 'first'}]}
+                self.assertEqual(self.fixture.request('/api/save', {'path': str(path), 'data': changed})[0], 200)
+            finally:
+                release.set()
+                self.assertTrue(done.wait(3))
+        self.assertEqual(len(self.fixture.store.snapshot()['events']), 1)
+        self.assertEqual(json.loads(path.read_text(encoding='utf8'))['nodes'], changed['nodes'])
+
+    def test_opening_cannot_restore_removed_or_renamed_path(self):
+        path = self.fixture.canvases / 'Delayed.canvas'
+        path.write_text('{}', encoding='utf8')
+        app.register_recent(path)
+        revision = app._opening_revision(path)
+        recent = app._opening_revision(app.RECENT_FILE)
+        app.remove_from_recent(path)
+        app._finish_canvas_open(path, revision, recent, '2026-12-12T01:00:00', {})
+        self.assertNotIn(app._norm(path), app.recent_paths())
+        path.rename(path.with_name('Moved.canvas'))
+        app._finish_canvas_open(path, revision, app._opening_revision(app.RECENT_FILE), '2026-12-12T01:00:01', {})
+        self.assertNotIn(app._norm(path), app.recent_paths())
 
     def test_new_rename_trash_restore_identity_and_time(self):
         status,result=self.fixture.request('/api/new',{})

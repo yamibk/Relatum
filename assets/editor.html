@@ -22,7 +22,6 @@
     html { background: #fbfbfa; }
     html[data-editor-background-tone="dark"] { background: #101214; }
   </style>
-  <link rel="stylesheet" href="styles.css">
   <!-- MathJax 3 — 本地化（X 轮）
        脚本由 canvas.js 在初始画布绘制完成后、浏览器空闲时加载。
        配置成不自动 typeset 整页——由 canvas.js 按节点显式调 typesetPromise，
@@ -52,7 +51,7 @@
           firstVisibleFrameMs: null, interactiveMs: null }) : null;
       window.__relatumOpeningRequests = {
         file: file,
-        canvas: file ? fetch('/api/load?path=' + encodeURIComponent(file))
+        canvas: file ? fetch('/api/load?path=' + encodeURIComponent(file) + '&opening=1')
           .then(function (response) {
             return response.json().then(function (json) {
               if (perf) perf.dataReadyMs = performance.now();
@@ -66,6 +65,7 @@
       };
     })();
   </script>
+  <link rel="stylesheet" href="styles.css?editor=1">
   <script src="start-appearance.js"></script>
   <script>
     (function () {
@@ -96,7 +96,6 @@
   <script src="table-editor.js" defer></script>
   <script src="ruler.js" defer></script>
   <script src="canvas-import.js" defer></script>
-  <script src="node-matrix.js" defer></script>
   <script src="canvas-timer.js" defer></script>
   <script src="markdown-notebook.js" defer></script>
   <script src="canvas-scenes.js" defer></script>

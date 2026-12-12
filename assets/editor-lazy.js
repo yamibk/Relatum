@@ -46,6 +46,9 @@
   }
 
   window.RelatumEditorLazy = {
+    loadNodeMatrix() {
+      return loadScript('node-matrix.js');
+    },
     loadCodeMirror() {
       return loadScript('vendor/codemirror/relatum-codemirror.min.js');
     },

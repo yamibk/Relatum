@@ -20,7 +20,9 @@ assert(
 );
 assert(
   /const ATTACH_ACTIVATE_DELAY_MS\s*=\s*120/.test(canvas)
-    && /if \(runtime.near\) activateViewportAsset\(runtime\);\s*\}, ATTACH_ACTIVATE_DELAY_MS\)/.test(canvas),
+    && canvas.includes('if (!runtime.near) return;')
+    && canvas.includes('openingVisible ? 0 : ATTACH_ACTIVATE_DELAY_MS')
+    && canvas.includes('loadingImages.size >= 4'),
   'viewport activation must ignore attachments crossed only briefly during a long camera glide',
 );
 assert(
@@ -86,7 +88,8 @@ assert(
 );
 assert(
   /const refs = \{ path: path, hit: hit, labelEl: null/.test(canvas)
-    && /if \(edge\.text\) ensureEdgeLabel\(edge, refs\)/.test(canvas)
+    && canvas.includes('if (edge.text && existingOrder == null) ensureEdgeLabel(edge, refs)')
+    && canvas.includes('new StaticEdgeRefs(edge, edgeIndex)')
     && /if \(!newText\) removeEmptyEdgeLabel\(edge, refs\)/.test(canvas),
   'empty edge labels must be created only for editing and removed when still empty',
 );

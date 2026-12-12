@@ -2985,6 +2985,7 @@ html[data-note-reduced-motion="1"] body[data-start-workspace="notes"] > .top-bar
   .start-workspace-panel.workspace-entering,
   .start-workspace-panel.workspace-leaving { animation: none !important; }
 }
+/* start-only:begin */
 .study-route-overlay[hidden] { display: none; }
 .study-route-overlay.is-visible { opacity: 1; }
 .study-route-overlay.is-closing { pointer-events: none; }
@@ -4091,6 +4092,7 @@ body.start-page[data-start-theme="dark"] .study-route-guide footer button { colo
 
 /* /目标树 V4.1 */
 
+/* start-only:end */
 /* ── Shared English interface ─────────────────────────────────────────────
    English pages use a more editorial display face for major ideas and a
    compact neutral sans for controls. No network font is required. */
@@ -4316,6 +4318,7 @@ body.desktop-host.desktop-maximized {
   border-radius: 0;
 }
 
+/* start-only:begin */
 /* ─── 内置学习页 ─────────────────────────────────
    与起步页共享同一套 Mica 背景、深色强调和柔和缓动。任务负责轻量提醒，
    画布仍是独立文件：关联只是入口，不改变画布生命周期。 */
@@ -6451,6 +6454,7 @@ body.desktop-host.desktop-maximized {
   }
 }
 
+/* start-only:end */
 /* ── 笔记坞：随 .canvas 保存的多页 Markdown 工作台 ───────────── */
 .markdown-notebook-overlay {
   --notebook-stage-top: #ffffff;
@@ -16520,7 +16524,7 @@ body.start-page[data-start-theme="dark"] .recent-sync-button:hover {
   background: var(--editor-opening-background);
   opacity: 1;
   visibility: visible;
-  transition: opacity 140ms linear, visibility 0s linear 140ms;
+  transition: opacity 80ms linear, visibility 0s linear 80ms;
 }
 
 .editor-page.editor-opening-ready .editor-opening-cover {
@@ -16567,11 +16571,11 @@ body.start-page[data-start-theme="dark"] .recent-sync-button:hover {
 }
 
 .editor-page.canvas-route-entering .editor-top-bar {
-  animation: editor-route-toolbar-enter 200ms var(--easing) both;
+  animation: editor-route-toolbar-enter 120ms var(--easing) both;
 }
 
 .editor-page.canvas-route-entering .editor-main {
-  animation: editor-route-canvas-enter 230ms var(--easing) both;
+  animation: editor-route-canvas-enter 120ms var(--easing) both;
 }
 
 .editor-immersive-background {

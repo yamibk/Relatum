@@ -18,6 +18,12 @@ const app = read('app.py');
 assert(html.includes('<script src="editor-lazy.js" defer></script>'));
 assert(html.indexOf('<script src="canvas.js" defer></script>') < html.indexOf('</head>'), 'critical scripts must be discovered from head');
 assert(html.includes('window.__relatumOpeningRequests'));
+assert(html.indexOf('window.__relatumOpeningRequests') < html.indexOf('<link rel="stylesheet"'));
+assert(html.includes('&opening=1'));
+assert(!editor.includes('Promise.all([\n    canvasOpeningRequest,'));
+assert(!start.slice(start.indexOf('function gotoEditor('), start.indexOf('window.gotoEditor =')).includes('setTimeout'));
+assert(start.includes('warmEditorResources') && start.includes('meta[name="editor-resources"]'));
+assert.equal(styles.match(/start-only:begin/g).length, styles.match(/start-only:end/g).length);
 ['graph-gl.js', 'graph-engine.js', 'graph-view.js', 'editor-onboarding.js', 'editor-onboarding-scenes.js', 'ai.js', 'tooltip.js']
   .forEach((source) => assert(!html.includes('<script src="' + source + '" defer></script>'), source + ' must stay off the critical path'));
 assert(!html.includes('<link rel="stylesheet" href="editor-onboarding.css">'));

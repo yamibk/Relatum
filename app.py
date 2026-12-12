@@ -18,6 +18,8 @@ import json
 import math
 import os
 import re
+import io
+from functools import lru_cache
 import shutil
 import socket
 import sqlite3
@@ -1447,19 +1449,21 @@ def _repair_portable_recent_paths(data: dict) -> bool:
 
 
 @_serialized_data
-def register_recent(path: Path, title: str | None = None) -> dict:
+def register_recent(path: Path, title: str | None = None, *, opened_at=None) -> dict:
     """登记画布并刷新打开时间；分组与手动顺序保持不变。"""
     canon = _norm(path)
     if title is None:
         title = Path(canon).stem
     # 批量导入可能在同一秒完成；保留微秒，确保“最近”顺序不会退化为随机 id 排序。
-    now = datetime.now().isoformat(timespec="microseconds")
+    now = opened_at or datetime.now().isoformat(timespec="microseconds")
     data = load_recent()
     old = next(
         (f for f in data["files"] if _norm(f.get("path", "")) == canon),
         None,
     )
     if old:
+        if opened_at and (old.get("lastOpenedAt") or "") > opened_at:
+            return data
         old["lastOpenedAt"] = now
         old["title"] = title
         save_recent(data)
@@ -10254,6 +10258,60 @@ def _detach_note_asset_readers(targets):
             _NOTE_ASSET_STREAMS.discard(stream)
 
 
+EDITOR_RESOURCES = ("styles.css", "canvas.js", "editor.js")
+EDITOR_SESSION = uuid.uuid4().hex
+
+
+def _editor_resource_url(name):
+    stat = (ASSETS / name).stat()
+    return f"{name}?editor=1&v={EDITOR_SESSION}-{stat.st_mtime_ns}-{stat.st_size}"
+
+
+@lru_cache(maxsize=1)
+def _editor_shell(profile, path, revision):
+    source = render_html(path.read_text(encoding="utf-8"), profile, "editor.html")
+    helpers = re.search(r'(?:<script src="[a-z0-9-]+\.js" defer></script>\s*){2,}(?=<script src="canvas\.js")', source)
+    if not helpers:
+        return source, ()
+    names = tuple(re.findall(r'src="([a-z0-9-]+\.js)"', helpers.group()))
+    if not all(profile.resource_allowed(name) for name in names):
+        return source, ()
+    tag = '<script src="editor-support.js" defer></script>\n  '
+    return source[:helpers.start()] + tag + source[helpers.end():], names
+
+
+@lru_cache(maxsize=1)
+def _editor_support(paths, revisions):
+    return b"\n;\n".join(path.read_bytes() for path in paths)
+
+
+@lru_cache(maxsize=1)
+def _editor_css(path, revision):
+    source = path.read_bytes()
+    return re.sub(rb"/\* start-only:begin \*/.*?/\* start-only:end \*/", b"", source, flags=re.S)
+
+
+def _opening_revision(path):
+    try:
+        stat = path.stat()
+        return stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size
+    except FileNotFoundError:
+        return None
+
+
+@_serialized_data
+def _finish_canvas_open(target, revision, recent_revision, opened_at, data):
+    if not revision or _opening_revision(target) != revision or not is_authorized(target):
+        return
+    if not is_in_trash(target):
+        if recent_revision == _opening_revision(RECENT_FILE) or _norm(target) in recent_paths():
+            register_recent(target, opened_at=opened_at)
+    store = usage_store()
+    locator = _canvas_activity_path_key(target)
+    if store.needs_baseline("canvas", locator):
+        store.baseline("canvas", locator, target.stem, _usage_fingerprint(data))
+
+
 class Handler(http.server.SimpleHTTPRequestHandler):
     """静态资源 + 几个 JSON API。"""
 
@@ -10300,10 +10358,46 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if not self.launch_profile.resource_allowed(name):
             self.send_error(403, "Feature disabled for this session")
             return None
+        self._versioned_editor_asset = False
+        if name == "editor-support.js":
+            if not self.launch_profile.enabled("canvas.editor"):
+                self.send_error(403, "Editor disabled")
+                return None
+            shell = ASSETS / "editor.html"
+            _, helpers = _editor_shell(self.launch_profile, shell, _opening_revision(shell))
+            if not helpers:
+                self.send_error(404, "No editor helpers")
+                return None
+            paths = tuple(ASSETS / item for item in helpers)
+            body = _editor_support(paths, tuple(_opening_revision(item) for item in paths))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/javascript; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            return io.BytesIO(body)
+        if name in EDITOR_RESOURCES and query.get("editor") == ["1"]:
+            self._versioned_editor_asset = self.path == "/" + _editor_resource_url(name)
+            if name == "styles.css":
+                body = _editor_css(target, _opening_revision(target))
+                self.send_response(200)
+                self.send_header("Content-Type", "text/css; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                return io.BytesIO(body)
         if name in {"index.html", "editor.html", "research.html", "dual-viewer.html", "trash.html", "countdown.html"}:
-            import io
-            source = (ASSETS / name).read_text(encoding="utf-8")
-            source = render_html(source, self.launch_profile, name)
+            if name == "editor.html":
+                source, _ = _editor_shell(self.launch_profile, target, _opening_revision(target))
+            else:
+                source = render_html((ASSETS / name).read_text(encoding="utf-8"), self.launch_profile, name)
+            if name in {"index.html", "editor.html"} and self.launch_profile.enabled("canvas.editor"):
+                resources = {item: _editor_resource_url(item).replace("&", "&amp;") for item in EDITOR_RESOURCES}
+                if name == "index.html":
+                    urls = " ".join(resources.values())
+                    source = source.replace("</head>", f'<meta name="editor-resources" content="{urls}"></head>', 1)
+                else:
+                    for item, url in resources.items():
+                        original = item + "?editor=1" if item == "styles.css" else item
+                        source = source.replace(f'"{original}"', f'"{url}"', 1)
             preferences = getattr(self.server, "desktop_preferences", None)
             if preferences is not None:
                 source = source.replace("<head>", "<head>\n" + preferences.bootstrap(), 1)
@@ -10341,7 +10435,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         # API 走 _send_json 已自带 no-store，这里判重避免重复发头。
         already = any(b"cache-control" in line.lower() for line in self._headers_buffer)
         if not already:
-            if getattr(sys, "frozen", False):
+            if getattr(self, "_versioned_editor_asset", False):
+                self.send_header("Cache-Control", "private, max-age=3600")
+            elif getattr(sys, "frozen", False):
                 # EXE 模式允许 WebView2 复用缓存，但每次导航都要确认资源是否
                 # 更新。这样覆盖升级 release 后不会继续运行旧 JS/CSS。
                 self.send_header("Cache-Control", "no-cache")
@@ -10853,7 +10949,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self._send_json(200, payload)
         if parsed.path == "/api/load":
             q = urllib.parse.parse_qs(parsed.query)
-            return self._api_load(q.get("path", [""])[0])
+            return self._api_load(q.get("path", [""])[0], opening=q.get("opening") == ["1"])
         if parsed.path == "/api/background-image":
             q = urllib.parse.parse_qs(parsed.query)
             return self._api_background_image(q.get("path", [""])[0])
@@ -12976,7 +13072,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self._send_json(err.status, {"error": str(err), "code": err.code})
         return self._send_json(200, result)
 
-    def _api_load(self, raw_path: str):
+    def _api_load(self, raw_path: str, *, opening=False):
         if not raw_path:
             return self._send_json(400, {"error": "缺少 path"})
         target = Path(raw_path)
@@ -12985,9 +13081,21 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if not is_authorized(target):
             return self._send_json(403, {"error": "路径未授权"})
         try:
+            if opening:
+                opened_at = datetime.now().isoformat(timespec="microseconds")
+                revision = _opening_revision(target)
+                recent_revision = _opening_revision(RECENT_FILE)
             data = json.loads(target.read_text(encoding="utf-8-sig"))
         except (OSError, UnicodeDecodeError, json.JSONDecodeError) as err:
             return self._send_json(500, {"error": f"读取失败：{err}"})
+        if opening:
+            self._send_json(200, {"path": _norm(target), "title": target.stem,
+                                  "data": data, "viewport": load_viewport_state(target)})
+            try:
+                _finish_canvas_open(target, revision, recent_revision, opened_at, data)
+            except (OSError, sqlite3.Error, ValueError) as error:
+                print(f"[canvas-open] {type(error).__name__}", file=sys.stderr)
+            return
         # 回收站页允许打开已删除画布查看，但不能因此重新混入“最近”。
         if not is_in_trash(target):
             register_recent(target)

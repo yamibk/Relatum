@@ -213,6 +213,22 @@
     })
     .catch(() => {});
 
+  function warmEditorResources() {
+    if (features.preloadEnabled === false || !features.enabled('canvas.editor') || document.hidden
+        || !features.visibleWorkspaces(workspaceRuntime.layout).includes('canvas')) return;
+    const resources = document.querySelector('meta[name="editor-resources"]')?.content;
+    if (!resources) return;
+    for (const url of resources.split(' ')) {
+      const link = document.createElement('link');
+      link.rel = 'prefetch';
+      link.href = url;
+      link.fetchPriority = 'low';
+      document.head.appendChild(link);
+    }
+  }
+  if (window.requestIdleCallback) window.requestIdleCallback(warmEditorResources);
+  else window.setTimeout(warmEditorResources, 800);
+
   function applyStartTheme(theme) {
     startTheme = theme === 'dark' ? 'dark' : 'light';
     document.documentElement.dataset.startTheme = startTheme;
@@ -2540,9 +2556,7 @@
     }
     document.body.classList.add('canvas-route-leaving');
     if (sourceItem) sourceItem.classList.add('opening');
-    window.setTimeout(function () {
-      window.location.href = nextUrl;
-    }, 150);
+    window.location.href = nextUrl;
   }
 
   // 暴露给活跃页等其它前置页：点「打开画布」直接进编辑器（与最近列表共用同一路由）。

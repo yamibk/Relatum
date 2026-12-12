@@ -269,11 +269,159 @@ async function nativeSmoke(browser, root, pid) {
   await page.evaluate(() => { setTimeout(() => pywebview.api.close_window(), 100); }).catch(() => {});
 }
 
+async function verifyOpeningIsolation(browser, config) {
+  const page = await makePage(browser);
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  try {
+    await page.route('**/api/background-preference', async route => {
+      await pending;
+      await route.fulfill({ json: { configured: true, background: null, guide: { type: 'dots' } } });
+    }, { times: 1 });
+    await openCanvas(page, config, 'perf-edges');
+    assert((await inspect(page)).mounted < 200, 'legacy text nodes must be windowed');
+    assert(await page.locator('[data-action="background"]').isDisabled());
+    release();
+    await page.waitForFunction(() => document.querySelector('.canvas-viewport').dataset.guideType === 'dots');
+    assert.equal(await page.evaluate(() => !!window.RelatumNodeMatrix), false);
+    await page.evaluate(() => document.dispatchEvent(new CustomEvent('editor:open-node-matrix')));
+    await page.locator('[data-role="node-matrix-dialog"]').waitFor({ state: 'visible' });
+    assert(await page.evaluate(() => !!window.RelatumNodeMatrix));
+    await page.keyboard.press('Escape');
+    const cdp = await page.context().newCDPSession(page);
+    const heaps = [];
+    for (let run = 0; run < 4; run++) {
+      await openCanvas(page, config, 'perf-interactions');
+      assert.equal(await page.evaluate(() => !!CanvasModule.findNode('large-0')), false);
+      await openCanvas(page, config, 'perf-3000');
+      assert.equal(await page.evaluate(() => !!CanvasModule.findNode('a')), false);
+      await cdp.send('HeapProfiler.collectGarbage');
+      heaps.push(Math.round((await cdp.send('Runtime.getHeapUsage')).usedSize / 1048576));
+    }
+    console.log('Alternating sessions, post-GC JS heap MiB:', heaps);
+    await cdp.detach();
+    await page.goto(config.url + '/editor.html?file=' + encodeURIComponent(path.join(config.root, 'canvases', 'absent.canvas')));
+    await page.waitForFunction(() => document.body.classList.contains('editor-opening-ready'));
+    assert.match(await page.locator('[data-role="empty-hint"]').textContent(), /不存在|移动/);
+    assert.deepEqual(page.testErrors, []);
+  } finally {
+    release();
+    await page.context().close();
+  }
+}
+
+async function routeBenchmark(browser, config) {
+  const directory = path.join(config.root, 'canvases');
+  const read = name => JSON.parse(fs.readFileSync(path.join(directory, name + '.canvas'), 'utf8'));
+  const small = read('perf-3000');
+  small.nodes = small.nodes.slice(0, 95);
+  small.edges = small.edges.slice(0, 94);
+  fs.writeFileSync(path.join(directory, 'daily-95.canvas'), JSON.stringify(small));
+  const mixed = read('perf-images');
+  mixed.nodes.slice(0, 12).forEach((node, index) => {
+    Object.assign(node, { x: (index % 4) * 260 - 300, y: Math.floor(index / 4) * 205 - 60, width: 245, height: 190 });
+  });
+  for (const [source, left] of [['perf-pdf', 755], ['perf-markdown', -320]]) {
+    const node = read(source).nodes[0];
+    fs.cpSync(path.join(directory, source + '.assets'), path.join(directory, 'perf-images.assets'), { recursive: true });
+    mixed.nodes.push({ ...node, x: left, y: 560, width: 300 });
+  }
+  fs.writeFileSync(path.join(directory, 'perf-images.canvas'), JSON.stringify(mixed));
+  const names = ['daily-95', 'perf-images', 'perf-edges', 'perf-3000', 'window-stress'];
+  const files = names.map(name => ({
+    path: path.join(config.root, 'canvases', name + '.canvas'), title: name,
+    lastOpenedAt: new Date().toISOString(),
+  }));
+  fs.writeFileSync(path.join(config.root, 'data', 'recent.json'), JSON.stringify({ version: 3, files, groups: [] }));
+  for (const name of names) {
+    const samples = { cold: [], warm: [] };
+    for (let run = 0; run < (process.argv.includes('--quick') ? 1 : 5); run++) {
+      const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+      page.setDefaultTimeout(12000);
+      const errors = [];
+      page.on('pageerror', error => errors.push(error.message));
+      await page.addInitScript(() => {
+        if (location.pathname.endsWith('/index.html')) {
+          sessionStorage.removeItem('relatum:globalSystemBoot:v1');
+          localStorage.setItem('canvas:globalSystem:v1', JSON.stringify({ preload: !!sessionStorage.routeStart }));
+        }
+        window.addEventListener('click', event => {
+          if (event.target.closest('.recent-item')) sessionStorage.routeStart = performance.timeOrigin + event.timeStamp;
+        }, true);
+        if (!location.pathname.endsWith('/editor.html')) return;
+        const elapsed = () => performance.timeOrigin + performance.now() - Number(sessionStorage.routeStart);
+        window.routeTimes = { longest: 0 };
+        new PerformanceObserver(list => {
+          for (const task of list.getEntries()) routeTimes.longest = Math.max(routeTimes.longest, task.duration);
+        }).observe({ type: 'longtask', buffered: true });
+        document.addEventListener('editor:ready', () => {
+          const surface = document.querySelector('.canvas-surface');
+          window.originalCamera = surface.style.transform;
+          requestAnimationFrame(() => { routeTimes.visible = elapsed(); });
+          const observer = new MutationObserver(() => {
+            if (!window.wheelSent || surface.style.transform === originalCamera) return;
+            observer.disconnect();
+            requestAnimationFrame(() => { routeTimes.zoom = elapsed(); });
+          });
+          observer.observe(surface, { attributes: true, attributeFilter: ['style'] });
+          window.addEventListener('wheel', event => { if (event.isTrusted) window.wheelSent = true; }, true);
+          if (location.search.includes('perf-images')) {
+            const check = () => {
+              const images = [...document.querySelectorAll('.canvas-surface .node[data-kind="image"]')].filter(element => {
+                const rect = element.getBoundingClientRect();
+                return rect.right > 0 && rect.left < innerWidth && rect.bottom > 60 && rect.top < innerHeight;
+              }).map(element => element.querySelector('img.decor-image'));
+              if (images.length >= 12 && images.every(image => image?.naturalWidth)) {
+                Promise.all(images.map(image => image.decode())).then(() => { routeTimes.images = elapsed(); });
+              } else requestAnimationFrame(check);
+            };
+            check();
+          }
+        }, { once: true });
+      });
+      for (const phase of ['cold', 'warm']) {
+        await page.goto(config.url + '/index.html');
+        const reset = await page.request.post(config.url + '/api/viewport', {
+          data: { path: path.join(directory, name + '.canvas'), viewport: { scale: 1, centerX: 330, centerY: 280 } },
+        });
+        assert.equal(reset.status(), 200);
+        if (phase === 'warm') await page.waitForTimeout(700);
+        await page.locator('.recent-item').filter({ hasText: name }).first().click();
+        await page.waitForFunction(() => window.routeTimes?.visible > 0);
+        await page.mouse.move(720, 420);
+        await page.mouse.wheel(0, 120);
+        await page.waitForFunction(() => routeTimes.zoom && (!location.search.includes('perf-images') || routeTimes.images));
+        samples[phase].push(await page.evaluate(() => ({
+          ...routeTimes, heapMiB: performance.memory.usedJSHeapSize / 1048576,
+          mounted: document.querySelectorAll('.canvas-surface > .node').length,
+          cached: performance.getEntriesByType('resource').filter(entry => /\/(canvas\.js|editor\.js|styles\.css)(\?|$)/.test(entry.name) && !entry.transferSize).length,
+        })));
+        assert.deepEqual(errors, []);
+      }
+      await page.close();
+    }
+    for (const [phase, rows] of Object.entries(samples)) {
+      const summary = Object.fromEntries(Object.keys(rows[0]).map(key => [key, Math.round(median(rows.map(row => row[key])))]));
+      console.log(JSON.stringify({ name, phase, runs: rows.length, ...summary }));
+    }
+  }
+}
+
 async function main() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'relatum-node-window-'));
   let server, browser, logs = '';
   try {
     makeFixtures(root);
+    const route = process.argv.includes('--route');
+    let serverRoot = repo;
+    if (route && baseline) {
+      assert(/^[0-9a-f]{7,40}$/.test(baseline));
+      serverRoot = path.join(root, 'baseline');
+      fs.mkdirSync(serverRoot);
+      const archive = path.join(root, 'snapshot.tar');
+      execFileSync('git', ['archive', '--output', archive, baseline, 'assets', '*.py'], { cwd: repo });
+      execFileSync('tar', ['-xf', archive, '-C', serverRoot]);
+    }
     const socket = net.createServer();
     await new Promise((resolve) => socket.listen(0, '127.0.0.1', resolve));
     const { port } = socket.address();
@@ -281,8 +429,9 @@ async function main() {
     const url = 'http://127.0.0.1:' + port;
     const command = native ? ['-B', 'desktop.py', path.join(root, 'canvases', 'perf-3000.canvas')]
       : ['-B', 'app.py', '--no-browser', '--port', String(port)];
-    server = spawn(native ? process.env.RELATUM_WEBVIEW_PYTHON || python : python, command, {
-      cwd: repo, env: { ...process.env, RELATUM_DATA_ROOT: root, ...(native && {
+    const packaged = native && process.env.RELATUM_TEST_PACKAGE;
+    server = spawn(packaged || (native ? process.env.RELATUM_WEBVIEW_PYTHON || python : python), packaged ? command.slice(2) : command, {
+      cwd: serverRoot, env: { ...process.env, RELATUM_DATA_ROOT: root, ...(native && {
         LOCALAPPDATA: root, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=' + port,
       }) }, windowsHide: true, stdio: native ? ['ignore', 'pipe', 'pipe'] : 'ignore',
     });
@@ -304,6 +453,13 @@ async function main() {
     }
     browser = await chromium.launch({ headless: true, executablePath: process.env.RELATUM_EDGE_PATH });
     const config = { root, url };
+    if (route) return await routeBenchmark(browser, config);
+    if (process.argv.includes('--regression')) {
+      await verifyOpeningIsolation(browser, config);
+      execFileSync(process.execPath, ['tests/canvas-browser-performance.js', url, root, path.join(root, 'report.json'), 'regression'],
+        { cwd: repo, stdio: 'inherit' });
+      return;
+    }
     await verifyBufferAndEdits(browser, config);
     const sources = (ref) => Object.fromEntries(['canvas.js', 'styles.css'].map((name) => [name,
       ref ? execFileSync('git', ['show', ref + ':assets/' + name], { cwd: repo, maxBuffer: 4 * 1024 * 1024 })
@@ -334,7 +490,8 @@ async function main() {
     }
     const target = fs.realpathSync(root);
     assert(path.dirname(target) === fs.realpathSync(os.tmpdir()) && path.basename(target).startsWith('relatum-node-window-'));
-    fs.rmSync(target, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    if (native) await delay(1500);
+    fs.rmSync(target, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 });
   }
 }
 

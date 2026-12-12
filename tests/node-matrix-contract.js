@@ -21,11 +21,9 @@ function section(source, start, end) {
   return source.slice(from, to);
 }
 
-assert(
-  html.indexOf('<script src="node-matrix.js" defer></script>')
-    < html.indexOf('<script src="canvas.js" defer></script>'),
-  'the pure matrix module must load before canvas.js',
-);
+assert(!html.includes('src="node-matrix.js"'));
+assert(read('assets/editor-lazy.js').includes("loadScript('node-matrix.js')"));
+assert(editor.includes('await window.RelatumEditorLazy.loadNodeMatrix()'));
 assert(/data-action="node-matrix"[\s\S]*?data-toolbar-i18n="nodeMatrix"/.test(html));
 assert(/data-role="node-matrix-dialog"[\s\S]*?aria-modal="true"/.test(html));
 assert.strictEqual((html.match(/name="node-matrix-kind"/g) || []).length, 5);

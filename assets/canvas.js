@@ -6387,6 +6387,8 @@
     const ATTACH_ACTIVATE_DELAY_MS = 120;
     const attachmentRuntime = new Map();
     const imageRuntime = new Map();
+    const pendingImages = new Set();
+    const loadingImages = new Set();
     const markdownInflight = new Map();
     let viewportAssetsPaused = document.hidden || document.documentElement.dataset.desktopMinimized === '1';
     let assetProbeFrame = null;
@@ -6397,7 +6399,7 @@
             const id = entry.target.dataset.id;
             const runtime = findViewportAsset(id);
             if (runtime?.el === entry.target && entry.time >= runtime.observedAt) {
-              setViewportAssetNear(runtime, entry.isIntersecting);
+              setViewportAssetNear(runtime, entry.isIntersecting, entry.boundingClientRect, cachedViewportRect());
             }
           }
         }, { root: viewport, rootMargin: '150% 125%' })
@@ -6425,8 +6427,10 @@
     }
 
     function detachCanvasImage(runtime) {
+      pendingImages.delete(runtime);
       if (!runtime || !runtime.img) return;
       const img = runtime.img;
+      if (loadingImages.delete(img)) queueMicrotask(pumpCanvasImages);
       img.onload = null;
       img.onerror = null;
       img.removeAttribute('src');
@@ -6460,7 +6464,7 @@
           const box = runtime.el.getBoundingClientRect();
           setViewportAssetNear(runtime, !!(rect.width && rect.height && box.width && box.height
             && box.right >= rect.left - x && box.left <= rect.right + x
-            && box.bottom >= rect.top - y && box.top <= rect.bottom + y));
+            && box.bottom >= rect.top - y && box.top <= rect.bottom + y), box, rect);
         });
       });
     }
@@ -6473,6 +6477,7 @@
     }
 
     function clearViewportAssetTimers(runtime) {
+      pendingImages.delete(runtime);
       if (runtime.activateTimer != null) clearTimeout(runtime.activateTimer);
       if (runtime.deactivateTimer != null) clearTimeout(runtime.deactivateTimer);
       runtime.activateTimer = runtime.deactivateTimer = null;
@@ -6540,17 +6545,35 @@
       return '<div class="attach-status">' + (kind === 'pdf' ? '正在载入 PDF…' : '正在载入…') + '</div>';
     }
 
-    function setViewportAssetNear(runtime, near) {
+    function pumpCanvasImages() {
+      if (viewportAssetsUnavailable()) return;
+      for (const runtime of pendingImages) {
+        if (loadingImages.size >= 4) break;
+        pendingImages.delete(runtime);
+        if (runtime.near && !runtime.active) activateViewportAsset(runtime);
+      }
+    }
+
+    function setViewportAssetNear(runtime, near, box, rect) {
       runtime.near = near;
       if (near) {
         if (runtime.deactivateTimer != null) clearTimeout(runtime.deactivateTimer);
         runtime.deactivateTimer = null;
-        if (runtime.active || runtime.activateTimer != null) return;
+        if (runtime.active || runtime.activateTimer != null || pendingImages.has(runtime)) return;
+        const openingVisible = !runtime.probed && box && box.right > rect.left && box.left < rect.right
+          && box.bottom > rect.top && box.top < rect.bottom;
+        runtime.probed = true;
         runtime.activateTimer = setTimeout(() => {
           runtime.activateTimer = null;
-          if (runtime.near) activateViewportAsset(runtime);
-        }, ATTACH_ACTIVATE_DELAY_MS);
+          if (!runtime.near) return;
+          if (runtime.kind === 'image') {
+            pendingImages.add(runtime);
+            pumpCanvasImages();
+          } else activateViewportAsset(runtime);
+        }, openingVisible ? 0 : ATTACH_ACTIVATE_DELAY_MS);
       } else {
+        runtime.probed = true;
+        pendingImages.delete(runtime);
         if (runtime.activateTimer != null) clearTimeout(runtime.activateTimer);
         runtime.activateTimer = null;
         if (!runtime.active || runtime.deactivateTimer != null) return;
@@ -6585,6 +6608,7 @@
       const { id, generation } = runtime;
       runtime.loaded = false;
       const img = createCanvasImageElement();
+      loadingImages.add(img);
       runtime.img = img;
       runtime.content.replaceChildren(img);
       runtime.content.setAttribute('aria-busy', 'true');
@@ -6595,16 +6619,17 @@
           && current.src === runtime.src && current.generation === generation
           && img.isConnected && currentNode && decorationAssetUrl(currentNode) === runtime.src);
       };
+      const finish = (loaded) => {
+        if (loadingImages.delete(img)) queueMicrotask(pumpCanvasImages);
+        if (!isCurrent()) return;
+        runtime.loaded = loaded;
+        runtime.content.setAttribute('aria-busy', 'false');
+      };
       img.onload = function () {
-        if (!isCurrent()) return;
-        runtime.loaded = true;
-        runtime.content.setAttribute('aria-busy', 'false');
+        if (img.decode) img.decode().then(() => finish(true), () => finish(img.naturalWidth > 0));
+        else finish(true);
       };
-      img.onerror = function () {
-        if (!isCurrent()) return;
-        runtime.loaded = false;
-        runtime.content.setAttribute('aria-busy', 'false');
-      };
+      img.onerror = () => finish(false);
       img.dataset.source = runtime.src;
       img.src = runtime.src;
     }
@@ -14928,9 +14953,37 @@
       refs.labelEl = null;
     }
 
-    function createEdgeEls(edge) {
-      paintedEdgeSelection.delete(edge.id);
-      indexEdgeData(edge);
+    class StaticEdgeRefs {
+      constructor(edge, order) {
+        this.edge = edge;
+        this.order = order;
+        this.labelEl = null;
+        this.indexEdgeView = '';
+        this.elements = null;
+      }
+      get deferred() { return !this.elements; }
+      materialize() {
+        if (!this.elements) {
+          const edge = this.edge;
+          this.elements = createEdgeEls(edge, this.order);
+          const cached = edgePathCache.get(edge.id);
+          if (cached) {
+            this.elements.path.setAttribute('d', cached.d);
+            this.elements.hit.setAttribute('d', cached.d);
+          }
+        }
+        return this.elements;
+      }
+      get path() { return this.materialize().path; }
+      get hit() { return this.materialize().hit; }
+      get handlers() { return this.materialize().handlers; }
+    }
+
+    function createEdgeEls(edge, existingOrder) {
+      if (existingOrder == null) {
+        paintedEdgeSelection.delete(edge.id);
+        indexEdgeData(edge);
+      }
       const path = document.createElementNS(SVG_NS, 'path');
       path.setAttribute('class', 'canvas-edge');
       path.dataset.id = edge.id;
@@ -14962,9 +15015,9 @@
       }
 
       const handlers = bindEdgeEvents(path, hit, null, edge);
-      const refs = { path: path, hit: hit, labelEl: null, order: nextEdgeOrder++, handlers: handlers, indexEdgeView: '' };
+      const refs = { path: path, hit: hit, labelEl: null, order: existingOrder ?? nextEdgeOrder++, handlers: handlers, indexEdgeView: '' };
       syncIndexEdgeView(edge, refs);
-      if (edge.text) ensureEdgeLabel(edge, refs);
+      if (edge.text && existingOrder == null) ensureEdgeLabel(edge, refs);
       applyEdgeStyle(refs, edge);     // 5-2：粗细 + 箭头
       return refs;
     }
@@ -14983,9 +15036,11 @@
         live: false,
       };
       const bez = edgeGeom(edge, rects.srcRect, rects.tgtRect);
-      refs.path.setAttribute('d', bez.d);
-      refs.hit.setAttribute('d', bez.d);
-      updateEdgeMidpoint(edge, refs, bez);
+      if (!refs.deferred || edgeNeedsExactMidpoint(edge)) {
+        refs.path.setAttribute('d', bez.d);
+        refs.hit.setAttribute('d', bez.d);
+        updateEdgeMidpoint(edge, refs, bez);
+      }
       invalidateEdgeGeometry(edge.id);
       cacheStaticEdgeGeometry(edge, rects, bez);
       requestEdgesCanvasRender();
@@ -15213,7 +15268,7 @@
       const item = {
         edge: edge,
         d: geom.d,
-        path: new Path2D(geom.d),
+        path: null,
         geom: geom,
         midpoint: cachedEdgeMidpoint(edge, geom),
         points: points,
@@ -15294,7 +15349,7 @@
       for (let i = items.length - 1; i >= 0; i--) {
         const item = items[i];
         if (!edgeMap.get(item.edge.id)?.indexEdgeView && !edgeIsHidden(item.edge)
-            && edgeHitCtx.isPointInStroke(item.path, p.x, p.y)) return item.edge;
+            && edgeHitCtx.isPointInStroke(item.path ||= new Path2D(item.d), p.x, p.y)) return item.edge;
       }
       return null;
     }
@@ -15349,7 +15404,7 @@
     function refreshEdgeVisualStyles() {
       data.edges.forEach(function (edge) {
         const refs = edgeMap.get(edge.id);
-        if (refs) applyEdgeStyle(refs, edge);
+        if (refs && !refs.deferred) applyEdgeStyle(refs, edge);
       });
       requestEdgesCanvasRender();
     }
@@ -15478,7 +15533,7 @@
           edgesCtx.shadowBlur = 3;
           edgesCtx.shadowColor = 'rgba(26, 26, 26, 0.35)';
         }
-        edgesCtx.stroke(item.path);
+        edgesCtx.stroke(item.path ||= new Path2D(item.d));
         edgesCtx.restore();
         drawCanvasEdgeArrows(edge, item.points, selected);
         if (selected) drawCanvasEdgeSelectionMarker(item);
@@ -15632,14 +15687,20 @@
         seen.add(edge.id);
         let refs = edgeMap.get(edge.id);
         if (!refs) {
-          refs = createEdgeEls(edge);
+          refs = deferPaint && EDGE_GEOMETRY_HIT && !edge.text
+            ? new StaticEdgeRefs(edge, edgeIndex) : createEdgeEls(edge);
           edgeMap.set(edge.id, refs);
         }
+        if (refs instanceof StaticEdgeRefs) refs.edge = edge;
         refs.order = edgeIndex;
         nextEdgeOrder = Math.max(nextEdgeOrder, edgeIndex + 1);
         const cached = edgePathCache.get(edge.id);
         if (cached) { cached.order = edgeIndex; cached.edge = edge; }
         if (affected && cached && !affected.has(edge.id)) return;
+        if (refs.deferred && !edge.text) {
+          updateEdgePath(edge);
+          return;
+        }
         const want = edge.text || '';
         if (want) {
           const labelEl = ensureEdgeLabel(edge, refs);
@@ -15663,8 +15724,10 @@
       for (const [id, refs] of edgeMap) {
         if (!seen.has(id)) {
           removeEdgeMarkers(id);               // 5-2：连带删该线的箭头 marker
-          refs.path.remove();
-          refs.hit.remove();
+          if (!refs.deferred) {
+            refs.path.remove();
+            refs.hit.remove();
+          }
           if (refs.labelEl) refs.labelEl.remove();
           edgeMap.delete(id);
           removeEdgeFromSpatialIndex(id);
@@ -19936,7 +19999,7 @@
       unindexEdgeData(id);
       removeEdgeMarkers(id);
       const refs = edgeMap.get(id);
-      if (refs) {
+      if (refs && !refs.deferred) {
         refs.path.remove();
         refs.hit.remove();
         if (refs.labelEl) refs.labelEl.remove();
@@ -22619,7 +22682,8 @@
     }
 
     function isWindowableNode(node) {
-      return !!node && (isBodyNode(node) || isIndexNode(node)) && !node.mindmapStyleRole && !node.taskRootId;
+      return !!node && (isBodyNode(node) || isIndexNode(node) || (!node.kind && !node.handText))
+        && !node.mindmapStyleRole && !node.taskRootId;
     }
 
     // 只用于尚未测量的节点。投影节点挂载后的第一轮读取会校准端点和空间索引。
@@ -23596,9 +23660,9 @@
         el.classList.toggle('taskbook-tree-hidden', hidden);
         if (hidden) el.classList.remove('selected');
       });
-      const edgesById = new Map(data.edges.map(function (edge) { return [edge.id, edge]; }));
       edgeMap.forEach(function (refs, id) {
-        const edge = edgesById.get(id);
+        if (refs.deferred) return;
+        const edge = edgeById.get(id);
         const hidden = !!edge
           && (hiddenTaskbookNodeIds.has(edge.from) || hiddenTaskbookNodeIds.has(edge.to));
         refs.path.classList.toggle('taskbook-tree-hidden', hidden);
@@ -23747,9 +23811,9 @@
         if (hidden) el.classList.remove('selected');
         if (node && isGroupBoxNode(node)) syncSemanticGroupControl(el, node);
       });
-      const edgesById = new Map(data.edges.map(function (edge) { return [edge.id, edge]; }));
       edgeMap.forEach(function (refs, id) {
-        const edge = edgesById.get(id);
+        if (refs.deferred) return;
+        const edge = edgeById.get(id);
         const hidden = !!edge && (hiddenGroupNodeIds.has(edge.from) || hiddenGroupNodeIds.has(edge.to));
         refs.path.classList.toggle('group-fold-hidden', hidden);
         refs.hit.classList.toggle('group-fold-hidden', hidden);
@@ -24065,9 +24129,9 @@
         }
         if (node && !isDecorationNode(node)) ensureMindmapFoldControl(el, node, childrenIndex);
       });
-      const edgesById = new Map(data.edges.map(function (edge) { return [edge.id, edge]; }));
       edgeMap.forEach(function (refs, id) {
-        const edge = edgesById.get(id);
+        if (refs.deferred) return;
+        const edge = edgeById.get(id);
         const hide = !!edge && (hidden.has(edge.from) || hidden.has(edge.to));
         refs.path.classList.toggle('mindmap-fold-hidden', hide);
         refs.hit.classList.toggle('mindmap-fold-hidden', hide);
