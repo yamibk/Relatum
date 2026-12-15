@@ -12,28 +12,32 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const baselineRef = execFileSync('git', ['rev-parse', process.env.RELATUM_NAV_BASELINE_REF || '95e6e523'],
   { cwd: repo, encoding: 'utf8' }).trim();
 const report = { baselineRef, checks: [], artifacts: root };
+const native = process.argv.includes('--webview2');
 
 async function freePort() {
   const socket = net.createServer(); await new Promise(resolve => socket.listen(0, '127.0.0.1', resolve));
   const port = socket.address().port; await new Promise(resolve => socket.close(resolve)); return port;
 }
 
-async function fixture(browser, url, baseline) {
-  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+async function fixture(browser, url, baseline, { speed = 260, large = false } = {}) {
+  const context = native ? browser.contexts()[0] : await browser.newContext({ viewport: { width: 1280, height: 900 } });
   const names = ['原始名称', '另一张画布'];
   const groups = [{ id: 'g0', name: '分组零' }, { id: 'g1', name: '分组一' }];
   const files = names.map((title, index) => ({ path: path.join(root, 'canvases', `fixture-${index}.canvas`),
     title, exists: true, groupId: 'g' + index, favorite: false, lastOpenedAt: '2026-10-17T00:00:00Z' }));
+  if (large) for (let i = 0; i < 250; i++) {
+    files.push({ ...files[0], title: '画布 ' + i, path: path.join(root, 'canvases', 'large-' + i + '.canvas') });
+  }
   const renames = [], groupRenames = [], errors = [];
-  await context.addInitScript(() => {
+  await context.addInitScript(speed => {
     localStorage.setItem('canvas:startWorkspace:v1', 'canvas');
     localStorage.setItem('canvas:startTheme', 'light');
     localStorage.setItem('canvas:toolbarLanguage', 'zh-CN');
     localStorage.setItem('canvas:activeGroup', 'g0');
     localStorage.setItem('canvas:hideSpecialPages', '0');
-    localStorage.setItem('canvas:startTurnMs', '260');
+    localStorage.setItem('canvas:startTurnMs', String(speed));
     localStorage.setItem('canvas:noteGraphPreload:v1', '0');
-  });
+  }, speed);
   if (baseline) {
     for (const name of ['start.js', 'styles.css']) {
       const body = execFileSync('git', ['show', `${baselineRef}:assets/${name}`], { cwd: repo, encoding: 'utf8', maxBuffer: 12 * 1024 * 1024 });
@@ -55,7 +59,12 @@ async function fixture(browser, url, baseline) {
     const group = groups.find(group => group.id === body.id); if (group) group.name = body.name;
     return route.fulfill({ json: { ok: true } });
   });
-  const page = await context.newPage(); page.on('pageerror', error => errors.push(error.message));
+  const page = native ? context.pages()[0] : await context.newPage();
+  page.on('pageerror', error => errors.push(error.message));
+  if (native) {
+    await page.waitForURL('http://127.0.0.1:*/**');
+    url = new URL(page.url()).origin;
+  }
   await page.goto(url + '/index.html');
   await page.waitForSelector('.page-dot[data-group-id="g0"].active');
   await page.waitForSelector('.recent-item');
@@ -108,7 +117,70 @@ async function waitForGroupExit(page) {
   });
 }
 
+async function checkWheelMotion(browser, url, speed, large = false) {
+  const f = await fixture(browser, url, false, { speed, large });
+  try {
+    const traces = await f.page.evaluate(async speed => {
+      const book = document.querySelector('.book-view'), page = book.querySelector('.book-page');
+      const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+      const wheel = deltaY => book.dispatchEvent(new WheelEvent('wheel', {
+        bubbles: true, cancelable: true, clientX: 90, clientY: 350, deltaY,
+      }));
+      const active = () => book.querySelector('.page-dot.active')?.dataset.groupId;
+      const traces = [];
+      for (const interval of [80, 20, 50, 120, 200]) {
+        await wait(Math.max(400, speed * 1.2));
+        const frames = [];
+        let sampling = true;
+        function sample() {
+          if (!sampling) return;
+          const style = getComputedStyle(page);
+          frames.push([active(), Number(style.opacity), new DOMMatrix(style.transform === 'none' ? undefined : style.transform).m41]);
+          requestAnimationFrame(sample);
+        }
+        sample();
+        wheel(-80); await wait(interval); wheel(-80);
+        await wait(150 + speed * .4);
+        sampling = false;
+        traces.push({ interval, frames, target: active(), stagger: !!page.querySelector('.recent-enter') });
+        book.querySelector('.page-dot[data-group-id="g0"]').click();
+        await wait(150 + speed * .4);
+      }
+      wheel(-80); await wait(80); wheel(80);
+      await wait(350);
+      const reversal = { current: active(), opacity: getComputedStyle(page).opacity, animations: page.getAnimations().length };
+      wheel(-80); await wait(80);
+      book.querySelector('[data-action="study-view"]').click();
+      await wait(500);
+      const retired = book.dataset.viewName === 'study' && !page.getAnimations().length;
+      wheel(80);
+      await wait(500);
+      return { traces, ...reversal, retired, returned: active(), visible: getComputedStyle(page).opacity };
+    }, speed);
+    fs.writeFileSync(path.join(root, 'motion-' + speed + '.json'), JSON.stringify(traces));
+    for (const { interval, frames, target, stagger } of traces.traces) {
+      assert.equal(target, '', 'two wheel steps reach Recent');
+      const exit = frames.filter(([id]) => id === 'g0');
+      for (let i = 1; i < exit.length; i++) {
+        assert(exit[i][1] <= exit[i - 1][1] + .001 && exit[i][2] >= exit[i - 1][2] - .05,
+          'no rebrightening or pullback during exit at ' + interval + 'ms');
+      }
+      assert(!stagger, 'no nested list stagger on rapid navigation');
+    }
+    assert.equal(traces.current, 'g0');
+    assert.equal(traces.opacity, '1');
+    assert.equal(traces.animations, 0);
+    assert(traces.retired, 'switching to Study releases the interrupted exit');
+    assert.equal(traces.returned, '');
+    assert.equal(traces.visible, '1');
+    assert.deepEqual(f.errors, []);
+  } finally { await f.context.close(); }
+}
+
 async function runChecks(browser, url) {
+  await checkWheelMotion(browser, url, 210);
+  if (!native) await checkWheelMotion(browser, url, 500, true);
+  if (native || process.argv.includes('--motion-only')) return;
   // Calibrate the failure oracle against the actual pre-refactor source, not an artificial mock.
   if (!process.argv.includes('--current-only')) {
     const f = await fixture(browser, url, true);
@@ -265,14 +337,18 @@ async function runChecks(browser, url) {
 
 (async () => {
   const port = await freePort(), url = `http://127.0.0.1:${port}`;
-  const server = spawn(process.env.RELATUM_PYTHON || 'python', ['-B', 'app.py', '--no-browser', '--port', String(port)],
-    { cwd: repo, env: { ...process.env, RELATUM_DATA_ROOT: root }, windowsHide: true, stdio: 'ignore' });
+  const python = process.env[native ? 'RELATUM_WEBVIEW_PYTHON' : 'RELATUM_PYTHON'] || 'python';
+  const server = spawn(python, native ? ['-B', 'desktop.py'] : ['-B', 'app.py', '--no-browser', '--port', String(port)],
+    { cwd: repo, env: { ...process.env, RELATUM_DATA_ROOT: root,
+      ...(native ? { LOCALAPPDATA: root, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=' + port } : {}) },
+      windowsHide: true, stdio: 'ignore' });
   let browser;
   try {
     let ready = false;
-    for (let i = 0; i < 200; i++) { try { ready = (await fetch(url + '/api/runtime')).ok; } catch {} if (ready) break; await pause(100); }
+    for (let i = 0; i < 200; i++) { try { ready = (await fetch(url + (native ? '/json/version' : '/api/runtime'))).ok; } catch {} if (ready) break; await pause(100); }
     assert(ready, 'isolated local service starts');
-    browser = await chromium.launch({ headless: true, ...(process.env.RELATUM_EDGE_PATH ? { executablePath: process.env.RELATUM_EDGE_PATH } : {}) });
+    browser = native ? await chromium.connectOverCDP(url)
+      : await chromium.launch({ headless: true, ...(process.env.RELATUM_EDGE_PATH ? { executablePath: process.env.RELATUM_EDGE_PATH } : {}) });
     await runChecks(browser, url);
     fs.writeFileSync(path.join(root, 'report.json'), JSON.stringify(report, null, 2));
     console.log('navigation edit browser passed: ' + path.join(root, 'report.json'));

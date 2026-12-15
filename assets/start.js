@@ -1935,6 +1935,11 @@
       desiredSpineButton = button;
     }
     syncActiveSpineOrb();
+    const state = navigation.getState();
+    if (state.current.view === 'library' && (!state.pending
+      || (route?.view === 'library' && route.groupId === state.current.groupId))) {
+      restoreLibraryPageExit();
+    }
     syncNavigationExitPreview(route);
     if (libraryLoaded && route?.view === 'library') queueMicrotask(reconcileLibraryNavigation);
   }
@@ -2272,6 +2277,7 @@
     if (hide && preview.element.getAttribute('aria-hidden') === 'true') {
       // Remove the retiring root before cancelling its final transparent frame.
       preview.element.classList.remove('view-leaving');
+      if (preview.element === bookStage && libraryNavigationMotion?.exit) cancelLibraryNavigationMotion();
       finalizeDeferredStartViewExitMotion();
     }
     preview.animation.cancel();
@@ -2396,6 +2402,10 @@
     const forward = typeof ctx.options.forward === 'boolean' ? ctx.options.forward
       : pageIndexOf(route.groupId) >= pageIndexOf(previous.groupId);
     ctx.libraryForward = forward;
+    // The outgoing page owns this animation. Each request waits on the same
+    // finish promise; the navigator checks request identity before committing.
+    const motion = libraryNavigationMotion;
+    if (motion?.exit && motion.forward === forward) return motion.animation.finished;
     // A committed entrance belongs to the page. New input leaves it running through
     // the quiet period, then the next preparation continues from its actual frame.
     const snapshot = libraryNavigationMotion ? readLibraryPageMotion() : { opacity: '1', transform: 'translate3d(0,0,0)' };
@@ -2405,46 +2415,17 @@
       snapshot,
       { transform: 'translate3d(' + (forward ? -40 : 40) + 'px,0,0)', opacity: 0 },
     ], { duration: startBookSwapDelay(), easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'both' });
-    return new Promise((resolve, reject) => {
-      let settled = false;
-      const cleanup = () => {
-        animation.removeEventListener('finish', finish);
-        animation.removeEventListener('cancel', cancelled);
-        ctx.signal.removeEventListener('abort', abort);
-      };
-      const finish = () => {
-        if (settled) return;
-        settled = true;
-        // Keep the completed, transparent exit until commit replaces its content.
-        resolve();
-      };
-      const cancelled = () => {
-        cleanup();
-        if (!settled) { settled = true; reject(navigationAbortError()); }
-        if (libraryNavigationMotion === motion) libraryNavigationMotion = null;
-      };
-      const motion = {
-        animation,
-        cancel() {
-          cleanup();
-          animation.cancel();
-          if (!settled) { settled = true; reject(navigationAbortError()); }
-        },
-      };
-      const abort = () => {
-        const restore = libraryNavigationMotion === motion && navigationVisible() ? readLibraryPageMotion() : null;
-        if (libraryNavigationMotion === motion) libraryNavigationMotion = null;
-        motion.cancel();
-        if (restore) playLibraryPageMotion([
-          restore, { opacity: 1, transform: 'translate3d(0,0,0)' },
-        ], 120);
-      };
-      libraryNavigationMotion = motion;
-      animation.addEventListener('finish', finish);
-      animation.addEventListener('cancel', cancelled);
-      ctx.signal.addEventListener('abort', abort, { once: true });
-      if (ctx.signal.aborted) abort();
-    });
+    libraryNavigationMotion = { animation, exit: true, forward, cancel: () => animation.cancel() };
+    return animation.finished;
+  }
+
+  function restoreLibraryPageExit() {
+    if (!libraryNavigationMotion?.exit) return;
+    const snapshot = navigationVisible() ? readLibraryPageMotion() : null;
+    cancelLibraryNavigationMotion();
+    if (snapshot) playLibraryPageMotion([
+      snapshot, { opacity: 1, transform: 'translate3d(0,0,0)' },
+    ], 120);
   }
 
   function readLibraryPageMotion() {
@@ -2503,6 +2484,7 @@
       // Cancelling it here would reveal its final frame during the outer exit.
       cancelNavigationPageMotion({
         preserveLibrary: previous.view === 'library' && route.view !== 'library'
+          && (!libraryNavigationMotion?.exit || navigationExitPreview?.element === bookStage)
       });
       cancelPendingDelete();
       closeContextMenu();
@@ -2515,7 +2497,7 @@
         activeGroup = route.groupId;
         if (changedGroup) saveActive();
         selectedIndex = -1;
-        if (!same) renderPanel({ staggerEnter: true });
+        if (!same) renderPanel({ staggerEnter: !ctx.options.rapidWheel });
         showView(listViewName());
         commitNavigationExitPreview();
         if (bookStage) bookStage.scrollTop = 0;
@@ -4673,10 +4655,10 @@
   }
 
   // 翻到某页（带整页横滑 + 淡入淡出；方向由页序或 forwardHint 指定）
-  function navigateTo(gid, forwardHint) {
+  function navigateTo(gid, forwardHint, rapidWheel = false) {
     if (!features.enabled('canvas.library')) return;
     if (!pageLayout.isVisible('canvas', pageLayout.routeId({ view: 'library', groupId: gid }))) { hiddenPageNotice(); return; }
-    return navigation?.request({ view: 'library', groupId: gid }, { forward: forwardHint });
+    return navigation?.request({ view: 'library', groupId: gid }, { forward: forwardHint, rapidWheel });
   }
 
   // 相对待选页翻 ±1；首尾停留，不将越界滚轮转为同页命令。
@@ -4729,13 +4711,13 @@
   function flipBy(delta) {
     const order = pageLayout.items('canvas').map(item => pageLayout.route(item.id));
     if (!order.length) return;
-    const desired = navigation.getState().desired;
+    const { desired, pending } = navigation.getState();
     let current = order.findIndex(item => pageLayout.routeId(item) === pageLayout.routeId(desired));
     if (current < 0) current = 0;
     const next = order[current + delta];
     if (!next) return;
     if (next.view !== 'library') pageActivators[next.view](true);
-    else navigateTo(next.groupId, delta > 0);
+    else navigateTo(next.groupId, delta > 0, pending || !!libraryNavigationMotion);
   }
 
   // 两套滚动系统：
@@ -4761,6 +4743,7 @@
     composingTarget = event.target;
     navigationComposing = true;
     navigation.setComposing(true);
+    restoreLibraryPageExit();
     restoreNavigationExitPreview(true);
   }, true);
   document.addEventListener('compositionend', event => {
@@ -4771,7 +4754,10 @@
     syncNavigationExitPreview(navigation.getState().desired);
   }, true);
   window.matchMedia('(prefers-reduced-motion: reduce)').addEventListener('change', event => {
-    if (!event.matches || !navigationExitPreview) return;
+    if (!event.matches) return;
+    if (libraryNavigationMotion?.exit) libraryNavigationMotion.animation.finish();
+    else cancelLibraryNavigationMotion();
+    if (!navigationExitPreview) return;
     const preview = navigationExitPreview;
     if (preview.recovering) restoreNavigationExitPreview(true);
     else { preview.animation.finish(); preview.finish(); }
