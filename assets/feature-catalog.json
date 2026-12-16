@@ -567,7 +567,7 @@
   ],
   "sharedScripts": {
     "vendor/echarts/echarts.min.js": ["notes","canvas.review"],
-    "vendor/codemirror/relatum-codemirror.min.js": ["canvas.editor", "notes"],
+    "vendor/codemirror/relatum-codemirror.min.js": ["canvas.editor", "notes", "canvas.review"],
     "note-live-editor.js": ["canvas.editor", "notes"],
     "note-table-editor.js": ["canvas.editor", "notes"],
     "note-media-frame.js": ["canvas.editor", "notes"],
@@ -626,6 +626,7 @@
     ],
     "markdown-table.js": [
       "canvas.editor",
+      "canvas.review",
       "notes"
     ],
     "graph-gl.js": [

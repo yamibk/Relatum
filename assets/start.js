@@ -1139,7 +1139,7 @@
           ['<code>notes.json</code>', '速记墙的便签内容、分页和位置。'],
           ['<code>start-sticky-notes.json</code>', '各页面的便签内容和位置。关闭复习页的双击新建功能会保留已有便签。'],
           ['<code>daily.json</code>', '每日任务、累计打卡天数、分钟数与逐日记录。'],
-          ['<code>review.db</code>', '复习卡片、卡组、标签、来源、复习计划和作答记录。批量导入或从笔记、画布等处制作的卡片也保存在这里。'],
+          ['<code>review.db</code>', '复习卡片、卡组、标签、来源、复习计划和作答记录。制卡时粘贴到问题或答案中的图片也保存在这里。'],
           ['<code>review-v*.backup</code>', '复习数据库升级前的副本。确认卡片和进度完整、无需回退后再清理。'],
           ['<code>diary/YYYY-MM-DD.md</code>', '日历页的日记，每天一份 Markdown 文件。'],
           ['<code>focus.json</code>', '日常专注页已保存的计时记录、时长、目标与成果。未结束或待收尾状态另存于本机偏好。'],
@@ -1149,6 +1149,7 @@
         ['哪些复习操作会留下记录', '', [
           ['计划复习', '评分会更新记忆状态、下次复习时间和当天进度。编辑题目或答案不会自动重置已有进度。'],
           ['再来一组与专项练习', '单独保存练习进度、评分和用时，不改变计划复习日期。'],
+          ['组内重练', '复习数据库保存当天各范围的重练队列、连续记住次数和作答记录。重练不会推迟正式复测。'],
           ['自由复习', '“记得”和“不记得”都只用于核对答案、换卡，不记录评分，也不计入今日完成。'],
           ['自测草稿', '换卡时清空，只记住草稿框是否展开。需要保留的内容请先复制到笔记。'],
         ]],
@@ -1299,7 +1300,7 @@
           ['<code>notes.json</code>', 'Quick Notes content, pages and positions.'],
           ['<code>start-sticky-notes.json</code>', 'Page sticky notes and their positions. Turning off double-click creation in Review keeps existing notes.'],
           ['<code>daily.json</code>', 'Daily tasks, accumulated check-in days, minutes and daily history.'],
-          ['<code>review.db</code>', 'Cards, decks, tags, sources, schedules and review history. This includes imported cards and cards made from notes, canvases and other sources.'],
+          ['<code>review.db</code>', 'Cards, decks, tags, sources, schedules, review history and images pasted into questions or answers.'],
           ['<code>review-v*.backup</code>', 'A copy made before a review database upgrade. Keep it until you have checked your cards and progress and no longer need to roll back.'],
           ['<code>diary/YYYY-MM-DD.md</code>', 'Calendar journals, one Markdown file per day.'],
           ['<code>focus.json</code>', 'Saved Daily focus sessions, durations, goals and outcomes. Running timers and pending wrap-ups are stored separately in local preferences.'],
@@ -1309,6 +1310,7 @@
         ['What gets saved during review', '', [
           ['Scheduled review', 'Ratings update memory status, the next review date and daily progress. Editing the question or answer keeps progress on existing cards.'],
           ['Extra rounds and targeted practice', 'Practice progress, ratings and time are saved separately. Your scheduled review dates stay the same.'],
+          ['In-set repeats', 'The review database stores daily queues for each scope, recall streaks and attempts. Repeats leave scheduled reviews unchanged.'],
           ['Free review', 'Remembered and Forgot let you check the answer or move on. Neither saves a rating or counts toward today’s total.'],
           ['Scratchpad', 'Changing cards clears the text. Only the expanded or collapsed state is saved. Copy anything you want to keep into a note first.'],
         ]],

@@ -159,7 +159,7 @@ function instrument(source) {
     await page.locator('[data-role="review-library-list"]').evaluate(list => { list.scrollTop = 0; }); await pause(100);
     await page.evaluate(() => { window.editedRow = document.querySelector('.review-library-item'); window.editedId = editedRow.dataset.cardId; });
     await page.locator('.review-library-item button').first().click();
-    await page.locator('[data-role="review-card-form"] textarea[name="prompt"]').fill('Card edited');
+    await page.locator('[data-role="review-card-form"] [data-field="prompt"] .cm-content').fill('Card edited');
     await page.locator('[data-role="review-card-save"]').click();
     await page.waitForFunction(() => editedRow.querySelector('strong').textContent === 'Card edited');
     assert(await page.evaluate(() => editedRow.isConnected && document.querySelector('[data-card-id="' + editedId + '"]') === editedRow));

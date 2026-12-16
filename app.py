@@ -7911,6 +7911,12 @@ def review_pool_payload() -> dict:
             [today, *scope_params, generated_at, settings["sessionLimit"]],
         ).fetchall()
         rows = [r for r in rows if r['review_count']] + [r for r in rows if not r['review_count']][:quota]
+        scope = settings['scopeMode'] + ':' + settings['scopeDeckId']
+        loop = review_engine.read_loop(conn,today,scope,'',scope_sql,scope_params,stamp=generated_at)
+        if loop and loop['queue']:
+            rows = [_review_card_row(conn,key) for key in loop['queue']]
+        else:
+            loop = None
         ids = [str(row["id"]) for row in rows]
         tags_by_card = _review_tags_by_card(conn, ids)
         daily_rows = _review_daily_rows(conn, ids, today)
@@ -7918,6 +7924,7 @@ def review_pool_payload() -> dict:
             "version": 3,
             "generatedAt": generated_at,
             **_review_statistics(conn, today_date, settings),
+            "loop": loop,
             "settings": settings,
             "cards": review_engine.enrich(conn, [_review_card_payload(row, tags_by_card.get(str(row["id"]), []),
                                            _review_daily_payload(daily_rows.get(str(row["id"])), today))
@@ -8144,6 +8151,36 @@ def import_review_cards(raw: dict) -> dict:
         conn.close()
 
 
+def _save_review_images(conn, raw):
+    images = raw.get("images", {})
+    if not isinstance(images, dict):
+        raise ValueError("Invalid review images")
+    if images:
+        conn.execute("CREATE TABLE IF NOT EXISTS review_images (digest TEXT PRIMARY KEY, png BLOB NOT NULL)")
+        # Variants share a note. Drop a blob only after its last source reference goes away.
+        for event in ("DELETE", "UPDATE"):
+            conn.execute(f"""
+                CREATE TRIGGER IF NOT EXISTS review_images_{event} AFTER {event} ON review_notes
+                WHEN instr(OLD.prompt, 'review-') OR instr(OLD.answer, 'review-')
+                BEGIN
+                    DELETE FROM review_images
+                    WHERE (instr(OLD.prompt, digest) OR instr(OLD.answer, digest))
+                      AND NOT EXISTS (SELECT 1 FROM review_notes
+                                      WHERE instr(prompt, digest) OR instr(answer, digest));
+                END
+            """)
+    remaining = 6 * 1024 * 1024
+    for key, encoded in images.items():
+        if not isinstance(encoded, str) or len(encoded) > remaining:
+            raise ValueError("Invalid review image size")
+        remaining -= len(encoded)
+        png = base64.b64decode(encoded, validate=True)
+        if (not png.startswith(b"\x89PNG\r\n\x1a\n") or hashlib.sha256(png).hexdigest() != key
+                or not any(f"review-{key}.png" in str(raw.get(field)) for field in ("prompt", "answer"))):
+            raise ValueError("Invalid review image")
+        conn.execute("INSERT OR IGNORE INTO review_images VALUES (?, ?)", (key, png))
+
+
 def create_review_card(raw: dict) -> dict:
     prompt = _review_text(raw.get("prompt"), label="问题", limit=REVIEW_PROMPT_MAX, required=True)
     answer = _review_text(raw.get("answer"), label="答案", limit=REVIEW_ANSWER_MAX)
@@ -8171,6 +8208,7 @@ def create_review_card(raw: dict) -> dict:
             )
             _review_replace_tags(conn, card_id, tags)
             review_engine.variants(conn,raw,card_id,now,tags,_review_replace_tags)
+            _save_review_images(conn, raw)
         row = _review_card_row(conn, card_id)
         return _review_card_payload(row, tags, _review_daily_payload(None, now[:10]))
     finally:
@@ -8217,6 +8255,7 @@ def update_review_card(raw: dict) -> dict:
                 raise LookupError("卡片不存在")
             _review_replace_tags(conn, card_id, tags)
             review_engine.variants(conn,raw,card_id,_study_now(),tags,_review_replace_tags)
+            _save_review_images(conn, raw)
         row = _review_card_row(conn, card_id)
         day = _study_now()[:10]
         daily = _review_daily_rows(conn, [card_id], day).get(card_id)
@@ -8596,6 +8635,39 @@ def review_mark_payload(raw: dict) -> dict:
             }
             if modern and legacy:
                 result["card"]["legacy"]=not completed
+            if modern and (raw.get('loopId') or (raw.get('repeatMissed') is True
+                    and normalized_rating=='forgot' and not legacy)):
+                settings = _review_settings_payload(conn)
+                sql, args = _review_scope_sql(settings)
+                scope = result['scopeKey']
+                if raw.get('scope') != scope:
+                    raise ReviewMarkConflict("复习范围已变化", "scope-changed")
+                review_engine.ensure_loops(conn)
+                loop = review_engine.read_loop(conn,today,scope,'',sql,args,raw.get('loopId',''),reviewed_at,graded=value)
+                if not raw.get('loopId') and not (loop and loop['queue']):
+                    ids = _review_card_ids(raw.get('batch'))
+                    if len(ids)>50 or ids[0]!=value:
+                        raise ValueError('复习组无效')
+                    if len(ids)>1:
+                        eligible = {r[0] for r in conn.execute("""SELECT c.id FROM review_cards c
+                            LEFT JOIN review_memory m ON c.id=m.card_id WHERE c.status='active'
+                            AND c.due_on<=? AND coalesce(m.ready,'')<=? AND coalesce(m.held,'')<>?
+                            AND c.id IN (""" + ','.join('?' for _ in ids[1:]) + ')' + sql,
+                            [today,reviewed_at,today,*ids[1:],*args])}
+                        if len(eligible)!=len(ids)-1:
+                            raise ReviewMarkConflict('本组已更新，请刷新','stale-card')
+                    total = max(len(ids),min(50,int(raw.get('total',len(ids)))))
+                    loop = review_engine.new_loop(today,scope,'',ids,total)
+                if not loop or loop['id']!=raw.get('loopId',loop['id']) or (
+                        not raw.get('loopId') and loop['revision']):
+                    raise ReviewMarkConflict('本组已更新，请刷新', 'stale-card')
+                try:
+                    review_engine.loop_step(conn,loop,dict(raw,action='answer',requestId=request_id,
+                        legacy=legacy and not completed,rating=normalized_rating),reviewed_at,
+                        'legacy' if legacy else 'formal')
+                except ValueError as err:
+                    raise ReviewMarkConflict(str(err),'stale-card') from err
+                result['loop'] = loop
             conn.execute("INSERT INTO review_mark_requests (id, payload_hash, result_json, created_at) VALUES (?, ?, ?, ?)",
                          (request_id, digest, json.dumps(result, ensure_ascii=False), reviewed_at))
         return result
@@ -10950,6 +11022,25 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 return self._send_json(200, review_pool_payload())
             except sqlite3.DatabaseError as err:
                 return self._send_json(500, {"error": f"读取复习数据库失败：{err}"})
+        if parsed.path == "/api/review-image":
+            digest = parsed.query
+            if not re.fullmatch(r"[0-9a-f]{64}", digest):
+                return self._send_json(404, {})
+            conn = _review_connect()
+            try:
+                if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='review_images'").fetchone():
+                    return self._send_json(404, {})
+                row = conn.execute("SELECT png FROM review_images WHERE digest=?", (digest,)).fetchone()
+            finally:
+                conn.close()
+            if not row:
+                return self._send_json(404, {})
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Length", str(len(row[0])))
+            self.end_headers()
+            return self.wfile.write(row[0])
         if parsed.path == "/api/review-cards":
             try:
                 return self._send_json(200, review_cards_payload(self.headers.get('X-Review-Manifest')=='1'))

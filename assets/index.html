@@ -965,6 +965,7 @@
               <span class="review-session-progress" data-role="review-session-progress">本轮完成 0 / 0</span>
               <div class="review-session-tools">
                 <button type="button" data-action="review-undo" hidden>撤销</button>
+                <button type="button" data-action="review-finish-loop" hidden>结束重练</button>
                 <button type="button" data-action="review-exit" hidden>结束加练</button>
                 <button type="button" data-action="review-special">专项练习</button>
                 <button type="button" data-action="review-weak">疑难</button>
@@ -1002,6 +1003,7 @@
               <div class="review-response" hidden></div>
               <div class="review-answer-wrap" inert>
                 <div class="review-answer-clip">
+                  <div class="review-reference-title"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M12 6Q8 3 2 4v15q6-1 10 2 4-3 10-2V4q-6-1-10 2v15"/></svg>参考答案</div>
                   <div class="review-answer-reveal" data-role="review-answer-reveal" data-user-content></div>
                 </div>
               </div>
@@ -1211,6 +1213,10 @@
               <input type="checkbox" name="simpleAutoReveal" checked>
               <span><strong>自动显示答案</strong><small>直接评分后展示答案，按空格或点击“继续”换卡。</small></span>
             </label>
+            <label class="review-setting-check" data-review-scheduled-setting>
+              <input type="checkbox" name="repeatMissed" checked>
+              <span><strong>未记住的卡片自动重练</strong><small>本组稍后再练，连续记得两次后完成。限时考试除外。</small></span>
+            </label>
             <div class="review-advanced" data-review-scheduled-setting hidden>
               <label class="review-setting-check">
                 <input type="checkbox" name="requireAnswer">
@@ -1262,8 +1268,10 @@
                 <li>在心里作答，需要时写一点临时草稿。</li>
                 <li>按 1 记得、2 不记得。默认评分后显示答案，按空格继续。</li>
               </ol>
+              <p>开启自动重练后，忘记的卡片会在本组再次出现。连续两次选择“记得”或“轻松”即可完成重练。“困难”会中断连续次数。组内重练不改变正式复测时间。</p>
               <p>忘记的卡片会在 10 分钟后重新到期。其他评分按记忆状态安排下次复习。</p>
               <p>完成后选择“再来一组”，优先巩固薄弱卡并穿插随机题目。额外练习不改变计划复习日期。</p>
+              <p>出现“再来一组”时，按 1～4、N、D、空格或回车即可开始下一组。</p>
               <div class="review-shortcuts" aria-label="复习快捷键">
                 <span><kbd>Space</kbd> 查看答案</span>
                 <span data-simple><kbd>1</kbd> 记得</span>
@@ -1921,6 +1929,7 @@
   <script src="study-route.js" defer></script>
   <script src="notes.js" defer></script>
   <script src="mermaid-renderer.js" defer></script>
+  <script src="markdown-table.js" data-feature="canvas.review" defer></script>
   <script src="markdown.js" defer></script>
   <script src="review-controls.js" data-feature="canvas.review" defer></script>
   <script src="review-capture.js" defer></script>

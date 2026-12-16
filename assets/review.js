@@ -121,6 +121,11 @@
   let completedToday = 0;
   let sessionInitialCount = 0;
   let sessionReviewedCount = 0;
+  let scheduledLoop = null;
+  const groupLoop = () => reviewMode === 'free' ? null : practice ? practice.loop : scheduledLoop;
+  const loopUndo = () => groupLoop()?.undo || (!practice && !scheduledLoop ? lastUndo : '');
+  const newRequest = () => window.crypto?.randomUUID?.() || Date.now().toString(36)+Math.random().toString(36).slice(2);
+  const loopFields = loop => loop ? {loopId:loop.id,revision:loop.revision} : {};
   let answerRevealed = false;
   let loaded = false;
   let loadedDay = '';
@@ -228,6 +233,7 @@
     return {
       ratingMode: stored?.ratingMode === 'advanced' ? 'advanced' : 'simple',
       simpleAutoReveal: stored?.simpleAutoReveal !== false,
+      repeatMissed: stored?.repeatMissed !== false,
       requireAnswer,
       afterRating: !requireAnswer && (typeof stored?.afterRating === 'boolean'
         ? stored.afterRating : legacyQuick === '1' && stored?.autoRevealAnswer !== false),
@@ -378,7 +384,9 @@
       queueWhenMathReady(el);
       return;
     }
+    const first = el.firstChild;
     mathQueue = mathQueue.then(function () {
+      if (!el.isConnected || !first || el.firstChild !== first) return;
       try {
         if (typeof mj.typesetClear === 'function') mj.typesetClear([el]);
         if (typeof mj.texReset === 'function') mj.texReset();
@@ -395,7 +403,7 @@
     return /(?:\$|\\\(|\\\[|\\begin\{|\\ref\{|\\eqref\{)/.test(text || '');
   }
 
-  function renderRich(el, source) {
+  function renderRich(el, source, images) {
     if (!el) return false;
     const text = String(source == null ? '' : source);
     const mj = window.MathJax;
@@ -409,8 +417,13 @@
     let rendered = null;
     if (window.MarkdownMini && typeof window.MarkdownMini.render === 'function') {
       rendered = typeof window.MarkdownMini.renderResult === 'function'
-        ? window.MarkdownMini.renderResult(text) : null;
+        ? window.MarkdownMini.renderResult(text, {noteSyntax:true, localImages:/review-[a-f0-9]{64}\.png/.test(text)}) : null;
       el.innerHTML = rendered ? rendered.html : window.MarkdownMini.render(text);
+      for (const img of el.querySelectorAll('img[data-note-image]')) {
+        const key = /^review-([a-f0-9]{64})\.png$/.exec(img.dataset.noteImage)?.[1];
+        if (key) img.src = images?.get(key) || '/api/review-image?' + key;
+        else img.replaceWith(document.createTextNode(img.alt || img.dataset.noteImage));
+      }
     } else {
       el.textContent = text;
     }
@@ -525,7 +538,20 @@
 
   function updateSessionProgress() {
     if (!sessionProgressEl) return;
+    const loop = groupLoop();
+    if (loop?.entered) {
+      const waiting = Object.keys(loop.streak).length;
+      const done = loop.total - loop.queue.length - loop.released;
+      const label = tr(practice ? '加练' : '本轮完成');
+      sessionProgressEl.classList.add('is-practice');
+      sessionProgressEl.style.setProperty('--completed',100*done/Math.max(1,loop.total)+'%');
+      setText(sessionProgressEl,waiting && waiting===loop.queue.length
+        ? tr('巩固中 · 剩余 {count} 张').replace('{count}',waiting)
+        : label+' '+done+' / '+loop.total+(waiting?' · '+tr('重练')+' '+waiting:''));
+      return;
+    }
     const progress=practice?practice.done.length/practice.total:sessionReviewedCount/sessionInitialCount;
+    sessionProgressEl.classList.toggle('is-practice', !!practice && reviewMode === 'scheduled');
     sessionProgressEl.style.setProperty('--completed',reviewMode==='free'?'0%':Math.min(100,(progress||0)*100)+'%');
     if (practice && reviewMode === 'scheduled') {
       const label = practice.deadline ? tr('考试截止')+' '+practice.deadline.slice(11,16) : tr('加练');
@@ -549,7 +575,10 @@
     const revealFirst = reviewMode === 'scheduled' && mustReveal() && !feedback;
     const visibleGrades = activeGrades();
     setAttribute(root, 'data-rating-mode', advanced() ? 'advanced' : 'simple');
-    actionButton('undo').hidden = !lastUndo || !!practice || reviewMode === 'free';
+    actionButton('undo').hidden = !loopUndo() || reviewMode === 'free';
+    const finish = actionButton('finish-loop');
+    finish.hidden = !Object.keys(groupLoop()?.streak || {}).length;
+    finish.disabled = locked;
     actionButton('exit').hidden = !practice || reviewMode === 'free';
     const ratingGroup = root.querySelector('.review-rating-group');
     ratingGroup.hidden = revealFirst || !!feedback;
@@ -565,7 +594,7 @@
       if (!key) return;
       setText(b.querySelector('kbd'), String(key));
       const days = current?.intervals?.[i];
-      setText(b.querySelector('small'),!advanced() || !reviewPreferences.showIntervals || practice || days == null ? '' : days ? days+tr(' 天') : tr('10 分钟'));
+      setText(b.querySelector('small'),!advanced() || !reviewPreferences.showIntervals || practice || scheduledLoop?.streak[current?.id]!=null || days == null ? '' : days ? days+tr(' 天') : tr('10 分钟'));
     });
     const update = (button, unavailable, actionLocked) => {
       if (button.disabled !== unavailable) button.disabled = unavailable;
@@ -606,16 +635,29 @@
     if (answerRevealEl) {
       answerWrap.inert = true;
       answerWrap.classList.remove('expanded');
+      pendingMathElements.delete(answerRevealEl);
+      window.MathJax?.typesetClear?.([answerRevealEl]);
       answerRevealEl.innerHTML = '';
     }
     updateRatingGate();
   }
 
-  function revealAnswer(allowEmpty) {
+  const referenceIcon = root.querySelector('.review-reference-title svg');
+  const referencePaths = {
+    view: referenceIcon.querySelector('path').getAttribute('d'),
+    remembered: 'M4 12l5 5L20 6',
+    forgot: 'M6 6l12 12M18 6L6 18',
+    skip: 'M5 5l10 7-10 7zM19 5v14',
+    vague: 'M4 18L12 5l8 13zM12 10v3m0 2v.1',
+    easy: 'M2 12l5 5L17 7M12 15l2 2 8-9',
+  };
+  function revealAnswer(allowEmpty, action = 'view') {
     if (!current || !answerRevealEl || !answerPillEl) return;
     const answer = String(current.answer || '').trim();
     if ((!answer && !allowEmpty) || answerRevealed) return;
     const firstReveal = !answerRevealEl.hasChildNodes();
+    referenceIcon.dataset.actionIcon = action;
+    referenceIcon.querySelector('path').setAttribute('d', referencePaths[action]);
     if (firstReveal) {
       if (answer) renderRich(answerRevealEl, answer);
       else setText(answerRevealEl, tr('未填写答案'));
@@ -747,7 +789,7 @@
         + '<span>' + remaining + '</span>'
         + '<button type="button" class="review-empty-cta" data-action="review-session-again">'
         + tr('再来一轮') + '</button>';
-    } else if (completedToday > 0 && activeCount > 0) {
+    } else if ((completedToday > 0 || scheduledLoop?.entered) && activeCount > 0) {
       const spark = celebratePulse
         ? '<div class="review-spark" aria-hidden="true"><i></i><i></i><i></i><i></i></div>'
         : '';
@@ -768,6 +810,12 @@
     if ((practice && !practice.expired) || emptyEl.classList.contains('celebrate')
         || emptyEl.querySelector('[data-action="review-session-again"]')) {
       emptyEl.insertAdjacentHTML('afterbegin', '<svg class="review-complete-mark" viewBox="0 0 40 40" aria-hidden="true"><path d="M11 20.5l6 6L29 14" pathLength="1"/></svg>');
+    }
+    const loop = groupLoop();
+    if (loop?.entered) {
+      const info = document.createElement('span');
+      info.textContent = tr('重练 {total} 张 · 已巩固 {done} 张').replace('{total}',loop.entered).replace('{done}',loop.mastered);
+      emptyEl.querySelector('strong')?.after(info);
     }
     const returnFocus = contentEl.contains(document.activeElement);
     showSessionPane(emptyEl);
@@ -821,8 +869,10 @@
     }
     if (relearnEl) {
       const daily = current.dailyReview;
-      relearnEl.hidden = reviewMode !== 'scheduled' || !daily?.needsRelearning;
-      setText(relearnEl, tr('补练')+(current.legacy?' '+daily.streak+'/2':''));
+      const streak = groupLoop()?.streak[current.id];
+      relearnEl.classList.toggle('is-loop',streak!=null);
+      relearnEl.hidden = reviewMode !== 'scheduled' || (streak==null && !daily?.needsRelearning);
+      setText(relearnEl, streak!=null?'↻ '+tr('重练')+' '+streak+'/2':tr('补练')+(current.legacy?' '+daily.streak+'/2':''));
     }
     if (cardDeckEl) {
       cardDeckEl.hidden = !current.deckName;
@@ -937,19 +987,20 @@
     }
   }
 
-  async function skipCard() {
+  async function skipCard(action = 'skip') {
     if (marking || !current) return;
     if (feedback) { await continueCard(); return; }
     if (practice) return runPractice({action:'skip',session:practice.session,cardId:current.id});
+    if (scheduledLoop) return runLoop('skipLoop');
     if (pendingRating || loading) return;
     if (reviewMode === 'scheduled' && (!loaded || loadedDay !== todayStr())) { await loadPool(true); toast('复习数据已刷新，请继续作答'); return; }
-    if (reviewMode === 'free' && reviewPreferences.autoRevealAnswer && !answerRevealed) beginFeedback('skip', true);
+    if (reviewMode === 'free' && reviewPreferences.autoRevealAnswer && !answerRevealed) beginFeedback('skip', true, action);
     else advanceCard('skip', false);
   }
 
-  function beginFeedback(kind, ready) {
+  function beginFeedback(kind, ready, action) {
     feedback = { kind, ready, cardId: current.id, mode: reviewMode, scope: scopeKey(), day: todayStr(), celebrate: false };
-    revealAnswer(true);
+    revealAnswer(true, action);
     updateRatingGate();
   }
 
@@ -1000,8 +1051,11 @@
     nextTime = json.nextTime;
     clearTimeout(wakeTimer);
     if (nextTime) wakeTimer = setTimeout(()=>{
+      if (practice && !current && scheduledVisible() && !document.hidden && !practiceBusy) {
+        renderEmpty();
+        return;
+      }
       if (practice || current || !scheduledVisible() || document.hidden) {
-        if (practice) setText(sessionProgressEl,tr('有补练到期，结束加练后继续'));
         return;
       }
       loadPool(true);
@@ -1039,13 +1093,15 @@
         if (sequence !== poolLoadSequence || identity !== sessionGeneration || requestedScope !== scopeKey()) return false;
         if (String(json.generatedAt || '').slice(0, 10) !== todayStr()) { loaded = false; return false; }
         pool = Array.isArray(json.cards) ? json.cards : [];
-        const keepIndex = keepId ? pool.findIndex(item => item.id === keepId) : -1;
+        scheduledLoop = json.loop || null;
+        const keepIndex = keepId && !scheduledLoop ? pool.findIndex(item => item.id === keepId) : -1;
         if (keepIndex > 0) pool.unshift(pool.splice(keepIndex, 1)[0]);
         reviewSettings = Object.assign({}, reviewSettings, json.settings || {});
         reviewSettings.requireReveal = false;
         applyStatistics(json);
         if (!refreshCards || loadedDay !== currentDay) sessionReviewedCount = 0;
         sessionInitialCount = sessionReviewedCount + dueCards().length;
+        if (scheduledLoop) applyLoop(scheduledLoop);
         loaded = true;
         loadedDay = String(json.generatedAt).slice(0, 10);
         if (viewMode !== 'session' || reviewMode === 'free') {
@@ -1117,7 +1173,7 @@
 
   async function mark(rating) {
     if (reviewMode === 'free') {
-      if (simpleGrades.includes(rating)) await skipCard();
+      if (simpleGrades.includes(rating)) await skipCard(rating);
       return;
     }
     if (!current || feedback || marking || pendingRating || loading) return;
@@ -1127,13 +1183,17 @@
     const elapsed = Math.round(performance.now()-shownAt);
     if (practice) return runPractice({action:'answer',session:practice.session,cardId:current.id,rating,elapsed}, autoRevealAnswer);
     if (!loaded || loadedDay !== todayStr()) { await loadPool(true); toast('复习数据已刷新，请继续作答'); return; }
+    if (scheduledLoop?.streak[current.id]!=null) return runLoop('repeat',rating,autoRevealAnswer);
     pendingRating = {
       session: sessionGeneration, uncertain: false,
       autoRevealAnswer,
       payload: { cardId: current.id, rating, scheduler:'fsrs6', elapsed, requestId: window.crypto?.randomUUID?.() || Date.now().toString(36) + Math.random().toString(36).slice(2),
-        expectedReviewCount: Number(current.reviewCount || 0), reviewDay: loadedDay },
+        expectedReviewCount: Number(current.reviewCount || 0), reviewDay: loadedDay,
+        repeatMissed:reviewPreferences.repeatMissed, scope:scopeKey(), ...loopFields(scheduledLoop),
+        ...(!scheduledLoop && rating==='forgot' && reviewPreferences.repeatMissed
+          ? {batch:dueCards().map(card=>card.id),total:sessionInitialCount} : {}) },
     };
-    if (pendingRating.autoRevealAnswer) beginFeedback('rating', false);
+    if (pendingRating.autoRevealAnswer) beginFeedback('rating', false, rating);
     await submitRating(pendingRating);
   }
 
@@ -1160,9 +1220,14 @@
         lastUndo = json.requestId;
         const previousCompleted = completedToday;
         applyStatistics(json);
-        pool = pool.filter(card => card.id !== updated.id);
-        if(updated.legacy)pool.splice(Math.min(3,pool.length),0,{...current,...updated});
-        else sessionReviewedCount++;
+        if (json.loop) {
+          Object.assign(current,updated);
+          applyLoop(json.loop);
+        } else {
+          pool = pool.filter(card => card.id !== updated.id);
+          if(updated.legacy)pool.splice(Math.min(3,pool.length),0,{...current,...updated});
+          else sessionReviewedCount++;
+        }
         if (completedToday > previousCompleted) { bumpSeen(); floatPlusOne(); }
         praise(submission.payload.rating);
         if (submission.autoRevealAnswer) {
@@ -1767,7 +1832,7 @@
     settingsFormControl('hideTextTips').checked = reviewPreferences.hideTextTips;
     settingsFormControl('autoRevealAnswer').checked = reviewPreferences.autoRevealAnswer;
     settingsFormControl('ratingMode').value = reviewPreferences.ratingMode;
-    for (const name of ['simpleAutoReveal','requireAnswer','afterRating','showIntervals','doubleClickSticky']) {
+    for (const name of ['repeatMissed','simpleAutoReveal','requireAnswer','afterRating','showIntervals','doubleClickSticky']) {
       settingsFormControl(name).checked = reviewPreferences[name];
     }
     settingsFormEl.querySelectorAll('[data-review-scheduled-setting]').forEach(field => { field.hidden = reviewMode === 'free'; });
@@ -1798,6 +1863,7 @@
       const preferences = {
         ratingMode: settingsFormControl('ratingMode').value,
         simpleAutoReveal: settingsFormControl('simpleAutoReveal').checked,
+        repeatMissed: settingsFormControl('repeatMissed').checked,
         requireAnswer: settingsFormControl('requireAnswer').checked,
         afterRating: settingsFormControl('afterRating').checked,
         showIntervals: settingsFormControl('showIntervals').checked,
@@ -1814,6 +1880,7 @@
         await persistReviewSettings(settings);
       }
       applyReviewPreferences(preferences);
+      if (!preferences.repeatMissed && Object.keys(groupLoop()?.streak || {}).length) await runLoop('finishLoop');
       updateRatingGate();
       closeSettingsDialog();
       toast('复习设置已保存');
@@ -1928,6 +1995,224 @@
     finally { if (trigger) trigger.disabled = false; }
   }
 
+  let editing;
+
+  function completeFormula(context) {
+    const token = context.matchBefore(/\\[a-zA-Z]+$/);
+    if (!token || !window.MarkdownMini.mathRanges(context.state.doc.toString())
+      .some(range => token.from > range.from && token.to < range.to)) return null;
+    const names = 'frac sqrt sum prod int iint iiint oint oiint oiiint lim infty partial nabla vec hat bar overline times cdot pm leq geq neq approx rightarrow mathbb mathrm alpha beta gamma delta theta lambda sigma omega pi';
+    return {from:token.from, options:names.split(' ').map(name => ({label:'\\'+name}))};
+  }
+
+  function releaseEditors() {
+    editing?.fields.forEach(field => field.destroy());
+    editing = null;
+  }
+
+  async function pasteCardImage(file, view, session, maxLength) {
+    const doc = view.state.doc, selection = view.state.selection.main;
+    session.pending++;
+    try {
+      const bitmap = await createImageBitmap(file);
+      const surface = document.createElement('canvas');
+      const scale = Math.min(1, 2048 / Math.max(bitmap.width, bitmap.height));
+      surface.width = Math.max(1, Math.round(bitmap.width * scale));
+      surface.height = Math.max(1, Math.round(bitmap.height * scale));
+      surface.getContext('2d').drawImage(bitmap, 0, 0, surface.width, surface.height);
+      bitmap.close();
+      const png = await new Promise(resolve => surface.toBlob(resolve, 'image/png'));
+      const hash = await crypto.subtle.digest('SHA-256', await png.arrayBuffer());
+      const key = Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2,'0')).join('');
+      if (editing !== session) return;
+      if (view.state.doc !== doc || png.size > 4608 * 1024) throw new Error();
+      const insert = '![](review-' + key + '.png)';
+      if (doc.length - selection.to + selection.from + insert.length > maxLength) throw new Error();
+      session.images.set(key, surface.toDataURL());
+      view.dispatch({changes:{from:selection.from, to:selection.to, insert}, selection:{anchor:selection.from + insert.length}});
+    } catch {
+      if (editing === session) toast(tr('图片未插入，请缩小图片或重新粘贴'),'error');
+    } finally { session.pending--; }
+  }
+
+  // Decorations leave the Markdown document, selection and undo history intact.
+  function cardFormatting(CM, session) {
+    const focus = CM.StateEffect.define();
+    class Fragment extends CM.WidgetType {
+      constructor(source, block) {
+        super();
+        this.source = source;
+        this.block = block;
+      }
+      eq(other) { return this.source === other.source && this.block === other.block; }
+      toDOM(view) {
+        const node = document.createElement(this.block ? 'div' : 'span');
+        node.className = this.block ? 'review-md-block review-body' : 'review-md-inline';
+        renderRich(node, this.source, session.images);
+        node.onmousedown = event => {
+          if (event.button !== 0) return;
+          event.preventDefault();
+          const start = view.posAtDOM(node);
+          view.focus();
+          view.dispatch({selection:{anchor:start + 1}});
+        };
+        return node;
+      }
+      destroy(node) {
+        pendingMathElements.delete(node);
+        window.MathJax?.typesetClear?.([node]);
+      }
+    }
+    function format(state, focused) {
+      const {doc, selection} = state;
+      const ranges = [];
+      const active = (from,to) => focused && selection.ranges.some(r => r.from <= to && r.to >= from);
+      function replace(from,to,block) {
+        const widget = new Fragment(doc.sliceString(from,to),block);
+        ranges.push(CM.Decoration.replace({widget,block}).range(from,to));
+      }
+      const tree = CM.syntaxTree(state);
+      for (let node = tree.topNode.firstChild; node; node = node.nextSibling) {
+        const {from,to,name} = node;
+        if (to <= from) continue;
+        if (!active(from,to) && /^(Table|Blockquote|FencedCode|BulletList|OrderedList|HorizontalRule|SetextHeading)/.test(name)) {
+          replace(from,to,true);
+          continue;
+        }
+        if (name === 'FencedCode' || name === 'CodeBlock') continue;
+        const text = doc.sliceString(from,to);
+        if (!active(from,to) && (text.startsWith('$$') || text.startsWith('\\['))) {
+          replace(from,to,true);
+          continue;
+        }
+        const protectedSpans = [];
+        node.cursor().iterate(child => {
+          if (child.name === 'InlineCode' || child.name === 'Image') {
+            protectedSpans.push({from:child.from,to:child.to});
+            if (child.name === 'InlineCode') {
+              ranges.push(CM.Decoration.mark({tagName:'code'}).range(child.from,child.to));
+            }
+            if (child.name === 'Image' && /^!\[.*?\]\(review-[a-f0-9]{64}\.png\)$/.test(doc.sliceString(child.from,child.to))
+                && !active(child.from+1,child.to-1)) replace(child.from,child.to,false);
+            return false;
+          }
+        });
+        for (const math of window.MarkdownMini.mathRanges(text)) {
+          const a = from + math.from, b = from + math.to;
+          if (active(a+1,b-1) || protectedSpans.some(s=>s.from<b && s.to>a) || math.body.includes('\n') && active(a,b)) continue;
+          replace(a,b,math.body.includes('\n'));
+          protectedSpans.push({from:a,to:b});
+        }
+        for (const h of window.MarkdownMini.noteSyntax.highlights(text,from)) {
+          if (h.bodyFrom>=h.bodyTo || protectedSpans.some(s=>s.from<h.to && s.to>h.from)) continue;
+          ranges.push(CM.Decoration.mark({tagName:'mark',class:'note-highlight',attributes:{'data-hl':h.color}}).range(h.bodyFrom,h.bodyTo));
+          if (!active(h.from,h.to-1)) {
+            ranges.push(CM.Decoration.replace({}).range(h.from,h.bodyFrom),CM.Decoration.replace({}).range(h.bodyTo,h.to));
+          }
+        }
+        node.cursor().iterate(child => {
+          const {name,from:a,to:b} = child;
+          if (a<from || b>to || b<=a) return;
+          if (protectedSpans.some(s=>s.from<=a && s.to>=b)) return false;
+          if (name.startsWith('ATXHeading')) {
+            ranges.push(CM.Decoration.line({class:'review-md-heading level-'+name.slice(-1)}).range(doc.lineAt(a).from));
+          } else if (name === 'HeaderMark' || name === 'EmphasisMark') {
+            const end = name === 'HeaderMark' && doc.sliceString(b,b+1)===' ' ? b+1 : b;
+            if (!active(a,end-1)) ranges.push(CM.Decoration.replace({}).range(a,end));
+          } else if (name === 'StrongEmphasis' || name === 'Emphasis') {
+            ranges.push(CM.Decoration.mark({tagName:name==='StrongEmphasis'?'strong':'em'}).range(a,b));
+          }
+        });
+      }
+      return {focused, decorations:CM.Decoration.set(ranges,true)};
+    }
+    const field = CM.StateField.define({
+      create:state => format(state,false),
+      update(value,tr) {
+        const focused = tr.effects.find(e=>e.is(focus))?.value ?? value.focused;
+        if (!tr.docChanged && !tr.selection && focused===value.focused &&
+            CM.syntaxTree(tr.startState)===CM.syntaxTree(tr.state)) return value;
+        return format(tr.state,focused);
+      },
+      provide:f => CM.EditorView.decorations.from(f, v=>v.decorations),
+    });
+    return [field, CM.EditorView.focusChangeEffect.of((state,focused)=>focus.of(focused))];
+  }
+
+  function mountCardField(CM, session, input) {
+    const host = document.createElement('div');
+    host.className = 'review-md-field';
+    host.dataset.field = input.name;
+    input.after(host);
+    const focused = document.activeElement === input;
+    const required = input.required;
+    function wrap(left, right = left) {
+      return view => {
+        const {from,to} = view.state.selection.main;
+        view.dispatch({changes:{from,to,insert:left + view.state.sliceDoc(from,to) + right},
+          selection:{anchor:from + left.length, head:to + left.length}});
+        return true;
+      };
+    }
+    const view = new CM.EditorView({parent:host, state:CM.EditorState.create({
+      doc:input.value,
+      extensions:[
+        CM.markdown({base:CM.markdownLanguage, codeLanguages:CM.relatumCodeLanguages}),
+        cardFormatting(CM, session), CM.history(), CM.closeBrackets(),
+        CM.relatumCodeHighlighting,
+        CM.autocompletion({override:[completeFormula],icons:false}),
+        CM.EditorView.lineWrapping, CM.placeholder(input.placeholder),
+        CM.EditorView.contentAttributes.of({'aria-label':tr(input.name === 'prompt' ? '问题' : '答案'),
+          'aria-required':String(required), 'data-user-content':''}),
+        CM.EditorState.changeFilter.of(t => {
+          if (!t.docChanged || t.newDoc.length <= input.maxLength || t.newDoc.length < t.startState.doc.length) return true;
+          toast(tr('超过字数限制'),'error');
+          return false;
+        }),
+        CM.keymap.of([{key:'Mod-b',run:wrap('**')},{key:'Mod-i',run:wrap('*')},
+          {key:'Mod-m',run:wrap('$')}, ...CM.closeBracketsKeymap,...CM.markdownKeymap,...CM.historyKeymap,...CM.defaultKeymap]),
+        CM.EditorView.domEventHandlers({
+          paste(event, view) {
+            const data = event.clipboardData;
+            const file = data?.files[0];
+            if (file?.type.startsWith('image/')) {
+              event.preventDefault();
+              pasteCardImage(file,view,session,input.maxLength);
+              return true;
+            }
+            const text = data?.getData('text/plain');
+            if (!text) return false;
+            const {from,to} = view.state.selection.main;
+            const context = () => ({before:view.state.sliceDoc(0,from),after:view.state.sliceDoc(to)});
+            const md = window.MarkdownMini;
+            const math = md?.normalizePastedMath?.(text,context,false) ?? text;
+            const insert = md?.pastedLinkMarkdown?.(math,data.getData('text/html'),context,false) ?? math;
+            if (insert === text) return false;
+            event.preventDefault();
+            view.dispatch(view.state.replaceSelection(insert));
+            return true;
+          },
+        }),
+        CM.EditorView.updateListener.of(update => {
+          if (!update.docChanged) return;
+          input.value = update.state.doc.toString();
+        }),
+      ],
+    })});
+    input.required = false;
+    input.hidden = true;
+    if (focused) {
+      view.dispatch({selection:{anchor:input.selectionStart,head:input.selectionEnd}});
+      view.focus();
+    }
+    return {view, destroy() {
+      view.destroy();
+      host.remove();
+      input.hidden = false;
+      input.required = required;
+    }};
+  }
+
   function openDialog(cardId,detail) {
     if (!dialogEl || !formEl) return;
     if (!libraryLoaded) {
@@ -1942,6 +2227,7 @@
       return;
     }
     clearTimeout(dialogCloseTimer);
+    releaseEditors();
     const card = detail || (cardId ? libraryCards.find((item) => item.id === cardId) : null);
     formEl.reset();
     formControl('id').value = card ? card.id : '';
@@ -1966,7 +2252,10 @@
         const text=ref.kind==='note'?data.content.slice(ref.from,ref.from+ref.length):node?.text||node?.body;
         if(!text)throw new Error(tr('来源不可用'));
         if(window.confirm(tr('确认将下列内容放入答案？保存卡片后生效。')+'\n\n'+String(text).slice(0,500))){
-          formControl('answer').value=text;
+          const view = editing?.fields.get('answer')?.view;
+          if (text.length > formControl('answer').maxLength) return toast(tr('答案过长'),'error');
+          if (view) view.dispatch({changes:{from:0,to:view.state.doc.length,insert:text}});
+          else formControl('answer').value=text;
         }
       } catch(err){toast(err.message,'error');}
     };
@@ -1989,8 +2278,17 @@
       deleteEl.textContent = tr('删除卡片');
     }
     enterDialog(dialogEl);
+    const session = editing = {fields:new Map(), images:new Map(), pending:0};
+    window.RelatumLoadCodeMirror().then(CM => {
+      if (editing !== session) return;
+      for (const name of ['prompt','answer']) session.fields.set(name,mountCardField(CM,session,formControl(name)));
+    }).catch(error => {
+      if (editing === session) releaseEditors();
+      console.warn('Markdown editor unavailable',error);
+    });
     setTimeout(() => {
-      const prompt = formControl('prompt');
+      if (editing && editing !== session) return;
+      const prompt = editing?.fields.get('prompt')?.view || formControl('prompt');
       if (prompt && dialogEl.classList.contains('show') && !dialogEl.contains(document.activeElement) && !controls.contains(document.activeElement)) prompt.focus({ preventScroll: true });
     }, 80);
   }
@@ -2006,6 +2304,7 @@
     clearTimeout(dialogCloseTimer);
     dialogCloseTimer = setTimeout(() => {
       hideDialog(dialogEl);
+      releaseEditors();
     }, 230);
   }
 
@@ -2019,6 +2318,11 @@
   async function saveCard() {
     if (!formEl || !saveEl) return;
     if (saveEl.disabled) return;
+    if (editing?.pending) return toast(tr('图片处理中，请稍后保存'));
+    if (!formControl('prompt').value.trim()) {
+      editing?.fields.get('prompt')?.view.focus();
+      return toast(tr('请填写问题'),'error');
+    }
     const id = String(formControl('id').value || '').trim();
     const payload = {
       id: id,
@@ -2031,6 +2335,14 @@
       tags: formControl('tags').value,
       status: formControl('status').value,
     };
+    if (editing?.images.size) {
+      payload.images = {};
+      for (const [key,data] of editing.images) {
+        if ([payload.prompt,payload.answer].some(s=>s.includes('review-'+key+'.png'))) payload.images[key] = data.split(',')[1];
+      }
+      if (Object.values(payload.images).reduce((sum,s)=>sum+s.length,0) > 6*1024*1024)
+        return toast(tr('图片总大小超过限制，请减少图片'),'error');
+    }
     saveEl.disabled = true;
     saveEl.classList.add('is-saving');
     saveEl.setAttribute('aria-busy', 'true');
@@ -2282,6 +2594,7 @@
     if (action === 'review-show-answer') { toggleAnswer(); return; }
     if (action === 'review-edit-here' && current) { openDialog(current.id); return; }
     if (action === 'review-focus') { root.classList.toggle('review-focused'); return; }
+    if (action === 'review-finish-loop') { runLoop('finishLoop'); return; }
     if (action === 'review-exit') {
       const leave = () => { rememberSession(''); return loadPool(true); };
       if (emptyEl.hidden) leave();
@@ -2393,7 +2706,7 @@
     if (event.isComposing || event.keyCode === 229 || event.defaultPrevented || controls.contains(event.target)) return;
     if (toolsDialog.open) return;
     if ((event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase()==='z' && scheduledVisible()
-        && lastUndo && !practice && !event.repeat && !event.target.closest('input,textarea,[contenteditable],dialog,[role=dialog]')) {
+        && loopUndo() && !event.repeat && !event.target.closest('input,textarea,[contenteditable],dialog,[role=dialog]')) {
       event.preventDefault(); changeCard('undo'); return;
     }
     if (event.ctrlKey || event.metaKey || event.altKey || document.hidden || document.documentElement.dataset.desktopMinimized === '1') return;
@@ -2415,14 +2728,21 @@
       return;
     }
     if (viewMode !== 'session') return;
-    if (!current) return;
     const key = reviewKey(event), continuedKey = continueKeys.has(key);
+    const again = !current && scheduledVisible() && !emptyEl.hidden &&
+      emptyEl.querySelector('.review-empty-cta[data-group="mixed"]');
+    if (!current && (!again || !continuedKey || event.shiftKey || target.closest('dialog,[role=dialog]'))) return;
     const held = heldReviewKeys.has(key);
     if (continuedKey) heldReviewKeys.add(key);
     if (continuedKey && (event.repeat || held)) { event.preventDefault(); return; }
     const focusedButton = target && target.closest && target.closest('button');
-    if ((key === ' ' || key === 'enter') && focusedButton
+    if ((key === ' ' || key === 'enter') && focusedButton && focusedButton !== again
         && !ratingButtons.includes(focusedButton) && !nextButtons.includes(focusedButton)) return;
+    if (again) {
+      event.preventDefault();
+      if (!practiceBusy && !loading && !marking && !pendingRating) again.click();
+      return;
+    }
     if (feedback) {
       if (continuedKey) { event.preventDefault(); continueCard(); }
       return;
@@ -2498,9 +2818,13 @@
   function practiceButtons() {
     const link = (kind,label)=>'<button type="button" data-action="review-start" data-group="'+kind+'">'+tr(label)+'</button>';
     const wrong = practice?.done.some(v=>v==='forgot'||v==='vague');
-    return (nextTime ? '<span>'+tr('下次补练')+' '+nextTime.slice(11,16)+'</span>' : '')+
+    const dueNow = nextTime && Date.parse(nextTime)<=Date.now();
+    const dueAction = dueNow ? '<button type="button" data-action="'+(practice?'review-exit':'review-session-again')+'">'+
+      tr('继续计划复习')+'</button>' : '';
+    return (nextTime && !dueNow ? '<span>'+tr('下次补练')+' '+nextTime.slice(11,16)+'</span>' : '')+
       '<button type="button" class="review-empty-cta" data-action="review-start" data-group="'+(learned?'mixed':'early')+'">'+
       tr(learned?'再来一组 →':'提前学习新卡')+'</button><div class="review-extra-links">'+
+      dueAction+
       (wrong ? link('retry','重练薄弱项') : learned ? link('weak','巩固薄弱项') : '')+
       '<button type="button" data-action="review-show-free">'+tr('自由复习')+'</button></div>';
   }
@@ -2522,6 +2846,49 @@
       for (const item of buttons) item.disabled = false;
     }
   }
+  function applyLoop(loop) {
+    const cards = new Map(pool.map(card=>[card.id,card]));
+    scheduledLoop = loop;
+    pool = loop.queue.map(id=>cards.get(id)).filter(Boolean);
+    sessionInitialCount = loop.total;
+    sessionReviewedCount = loop.total-loop.queue.length;
+    lastUndo = '';
+  }
+
+  async function runLoop(action,rating,reviewAfter=false) {
+    const loop = groupLoop();
+    if (!loop || practiceBusy || marking || pendingRating || loading) return;
+    const payload = {action,cardId:current?.id,rating,elapsed:Math.round(performance.now()-shownAt),
+      ...loopFields(loop),requestId:action==='undoLoop'?loop.undo:newRequest()};
+    if (practice) return runPractice({...payload,session:practice.session});
+    const generation = sessionGeneration;
+    practiceBusy=true;
+    updateRatingGate();
+    try {
+      const data = await requestPractice(payload);
+      if (generation!==sessionGeneration || data.scope!==scopeKey()) return;
+      if (action==='undoLoop') {
+        lastUndo='';
+        libraryLoaded=false;
+        await loadPool(true);
+        return;
+      }
+      applyLoop(data.loop);
+      if (reviewAfter) {
+        beginFeedback('rating',true,rating);
+        updateSessionProgress();
+      } else nextCard();
+    } catch(error) {
+      if (generation===sessionGeneration) {
+        toast(error.message,'error');
+        await loadPool(true);
+      }
+    } finally {
+      practiceBusy=false;
+      updateRatingGate();
+    }
+  }
+
   async function runPractice(payload, reviewAfter = false) {
     if (practiceBusy || marking || pendingRating || reviewMode!=='scheduled') return;
     if (loadedDay!==todayStr()) { await loadPool(true);return; }
@@ -2530,6 +2897,10 @@
     if (!reviewAfter && payload.action === 'answer') contentEl.classList.add('review-advancing');
     updateRatingGate();
     try {
+      const repeat = practice?.loop?.streak[payload.cardId]!=null;
+      if (payload.action==='answer' || payload.action==='skip') {
+        Object.assign(payload,loopFields(practice?.loop),{requestId:newRequest(),repeatMissed:reviewPreferences.repeatMissed});
+      }
       const data = await requestPractice(payload);
       if (generation!==sessionGeneration || data.day!==todayStr() || data.scope!==scopeKey()) return;
       practice = data;
@@ -2539,9 +2910,10 @@
         if (practice===data) runPractice({action:'resume',session:data.session});
       },Math.max(100,Date.parse(data.deadline)-Date.now()+200));
       rememberSession(data.cards.length ? data.session : '');
-      if (payload.action==='answer' && !data.expired) extraToday++;
+      if (payload.action==='answer' && !data.expired && !repeat) extraToday++;
+      if (payload.action==='undoLoop') await refreshRatingStatistics();
       if (reviewAfter && !data.expired && current?.id === payload.cardId) {
-        beginFeedback('rating', true);
+        beginFeedback('rating', true, payload.rating);
         updateStats();
         updateSessionProgress();
       } else renderCard(data.cards[0]);
@@ -2550,12 +2922,17 @@
       if (error.status===400 && payload.action==='resume') rememberSession('');
       if (payload.action!=='resume') toast(error.message,'error');
       if (loadedDay!==todayStr()) await loadPool(true);
+      else if (practice && ['answer','skip','finishLoop','undoLoop'].includes(payload.action)) {
+        practiceBusy=false;
+        await loadPool(true,true);
+      }
     } finally {
       contentEl.classList.remove('review-advancing');
       practiceBusy=false; updateRatingGate();
     }
   }
   async function changeCard(action,id=current?.id) {
+    if (action==='undo' && groupLoop()) return runLoop('undoLoop');
     if (marking || pendingRating || practiceBusy || loading) return;
     const generation = sessionGeneration;
     try {
@@ -2634,7 +3011,8 @@
         element(body,'button',tr('巩固薄弱项'),()=>start({kind:'weak'}));
         for (const card of data.weak) {
           const row=element(body,'div');
-          element(row,'button',(card.flagged?'★ ':'')+card.prompt+' · '+card.n,()=>{toolsDialog.close();openDialog(card.id);});
+          const frequent = data.frequent?.includes(card.id) ? tr('反复遗忘')+' · ' : '';
+          element(row,'button',(card.flagged?'★ ':'')+frequent+card.prompt+' · '+card.n,()=>{toolsDialog.close();openDialog(card.id);});
           element(row,'button',tr('提前复习'),()=>{toolsDialog.close();changeCard('early',card.id);});
         }
         return;
@@ -2642,6 +3020,8 @@
       const sum = (rows,key)=>rows.reduce((s,r)=>s+r[key],0);
       const n=sum(data.days,'n');
       element(body,'h3',tr('近 30 天首答记忆率')+'　'+(n?Math.round(sum(data.days,'ok')*100/n)+'%':'—'));
+      if (data.loop?.entered) element(body,'p',tr('重练')+' '+data.loop.entered+'　'+tr('巩固成功率')+' '+
+        Math.round(100*data.loop.mastered/data.loop.entered)+'%　'+tr('额外作答')+' '+data.loop.attempts);
       element(body,'p',tr('预计记忆保持率')+' '+(data.recall==null?'—':Math.round(data.recall*100)+'%')+
         '　'+tr('平均答题用时')+' '+(data.duration?Math.round(data.duration/100)/10+'s':'—'));
       element(body,'p',[['生',0,0],['疑',1,2],['熟',3,5]].map(([label,lo,hi])=>
@@ -2770,7 +3150,7 @@
     typeBadge.hidden = !typeLabel || kind === 'basic';
     setText(typeBadge,typeLabel || '');
     setText(actionButton('flag'),tr(card.flagged?'★ 疑难':'☆ 疑难'));
-    actionButton('later').hidden=!!practice || reviewMode==='free';
+    actionButton('later').hidden=!!practice || reviewMode==='free' || groupLoop()?.streak[card.id]!=null;
     let read, image;
     restoreMask = ()=>{};
     if(kind==='input'){

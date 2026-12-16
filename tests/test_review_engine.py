@@ -34,6 +34,67 @@ class EngineTests(unittest.TestCase):
     def practice(self,action='start',**kw):
         return app.review_practice_payload(dict(action=action,**kw))
 
+    def test_formal_loop_spacing_undo_and_due(self):
+        ids=[self.new(prompt=str(i)) for i in range(7)]
+        scope=app.review_pool_payload()['scopeKey']
+        def grade(loop, rating):
+            key=loop['queue'][0]
+            return app.review_mark_payload(dict(cardId=key,scheduler='fsrs6',scope=scope,
+                repeatMissed=True,loopId=loop['id'],revision=loop['revision'],rating=rating))['loop']
+        loop=app.review_mark_payload(dict(cardId=ids[0],rating='forgot',scheduler='fsrs6',
+            repeatMissed=True,scope=scope,batch=ids))['loop']
+        self.assertEqual(loop['queue'][3],ids[0])
+        self.assertEqual(app.review_pool_payload()['loop'],loop)
+        for i in range(3):
+            loop=grade(loop,'remembered')
+        def retry(loop,rating):
+            args=dict(cardId=ids[0],loopId=loop['id'],revision=loop['revision'],rating=rating,requestId=uuid.uuid4().hex)
+            result=self.practice('repeat',**args)['loop']
+            self.assertEqual(result,self.practice('repeat',**args)['loop'])
+            return result
+        loop=retry(loop,'remembered')
+        self.assertEqual(loop['queue'][-1],ids[0])
+        for i in range(3):
+            loop=grade(loop,'remembered')
+        loop=retry(loop,'vague')
+        self.assertEqual(loop['streak'][ids[0]],0)
+        loop=retry(loop,'remembered')
+        loop=retry(loop,'easy')
+        self.assertFalse(loop['queue'])
+        loop=self.practice('undoLoop',loopId=loop['id'],requestId=loop['undo'])['loop']
+        self.assertEqual(loop['streak'][ids[0]],1)
+        loop=retry(loop,'remembered')
+        self.assertEqual(loop['mastered'],1)
+        self.assertEqual(self.practice('stats')['loop'],dict(entered=1,mastered=1,attempts=4))
+        self.assertEqual(app.review_pool_payload()['completedToday'],6)
+        self.assertFalse(app.review_pool_payload()['cards'])
+        self.time='09:10:00'
+        card=app.review_pool_payload()['cards'][0]
+        self.assertEqual((card['id'],card['reviewCount']),(ids[0],1))
+
+    def test_practice_loop_and_exclusions(self):
+        key=self.new()
+        def answer(group,rating,enabled=True):
+            return self.practice('answer',session=group['session'],cardId=key,rating=rating,
+                requestId=uuid.uuid4().hex,repeatMissed=enabled,revision=(group['loop'] or {}).get('revision',0))
+        for kind,enabled in [('exam',True),('custom',False)]:
+            self.assertFalse(answer(self.practice(kind=kind),'forgot',enabled)['cards'])
+        group=answer(self.practice(kind='custom'),'forgot')
+        group=answer(group,'remembered')
+        self.assertEqual(group['loop']['streak'][key],1)
+        group=answer(group,'forgot')
+        self.assertEqual(group['loop']['streak'][key],0)
+        group=answer(group,'forgot')
+        self.assertEqual(self.practice('resume',session=group['session'])['loop'],group['loop'])
+        self.assertIn(key,self.practice('stats')['frequent'])
+        self.assertEqual(self.practice(kind='weak')['cards'][0]['id'],key)
+        result=self.practice('finishLoop',session=group['session'],revision=group['loop']['revision'],
+            requestId=uuid.uuid4().hex)
+        self.assertFalse(result['cards'])
+        self.assertEqual(result['loop']['released'],1)
+        self.assertEqual(result['done'],['forgot'])
+        self.assertEqual(app.review_pool_payload()['cards'][0]['reviewCount'],0)
+
     def test_intervals_and_undo(self):
         key=self.new()
         self.assertEqual(app.review_pool_payload()['cards'][0]['intervals'],[0,1,2,8])

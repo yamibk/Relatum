@@ -1,6 +1,24 @@
 // Shared workspace lifecycle; used with and without the canvas homepage.
 (function () {
   'use strict';
+  let cmLoad;
+  window.RelatumLoadCodeMirror = function () {
+    if (window.RelatumCodeMirror) return Promise.resolve(window.RelatumCodeMirror);
+    if (!cmLoad) cmLoad = new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = 'vendor/codemirror/relatum-codemirror.min.js';
+      const fail = () => {
+        script.remove();
+        cmLoad = null;
+        reject(new Error('CodeMirror failed to load'));
+      };
+      script.onload = () => window.RelatumCodeMirror ? resolve(window.RelatumCodeMirror) : fail();
+      script.onerror = fail;
+      document.head.append(script);
+    });
+    return cmLoad;
+  };
+
   // One scheduler for both homepage shells. It sleeps entirely when nobody is waiting.
   function createBackgroundPreparation() {
     const lifetime = new AbortController(), waiters = new Set(), documents = new Set();
@@ -148,6 +166,7 @@
       if (background && !visibleWorkspaces().includes('notes')) throw new DOMException('Workspace hidden', 'AbortError');
       if (ready()) return Promise.resolve(true);
       if (background && preparation) await preparation.waitForIdle(preparation.signal, () => noteWorkspaceForeground);
+      if (src === 'vendor/codemirror/relatum-codemirror.min.js') return window.RelatumLoadCodeMirror();
       return new Promise((resolve, reject) => {
         const script = document.createElement('script');
         script.src = src;

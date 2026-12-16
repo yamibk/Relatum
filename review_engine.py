@@ -367,6 +367,154 @@ def calibrate(db):
     return dict(before=old,after=best,samples=len(samples))
 
 
+def ensure_loops(db):
+    """Optional v6 tables. Never run executescript inside a grading transaction."""
+    db.execute("""CREATE TABLE IF NOT EXISTS review_loops(
+        id TEXT PRIMARY KEY, day TEXT, scope TEXT, practice TEXT, state TEXT, active INTEGER)""")
+    db.execute("""CREATE INDEX IF NOT EXISTS loop_scope ON review_loops(day,scope,practice,active)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS review_loop_events(
+        request TEXT PRIMARY KEY, session TEXT, card TEXT, rating TEXT, at TEXT,
+        kind TEXT, elapsed INTEGER, mastered INTEGER, snapshot TEXT, undone INTEGER DEFAULT 0)""")
+    db.execute("CREATE INDEX IF NOT EXISTS loop_history ON review_loop_events(session,card)")
+
+
+def has_loops(db):
+    return db.execute("SELECT 1 FROM sqlite_master WHERE name='review_loops'").fetchone() is not None
+
+
+def new_loop(day, scope, practice, queue, total):
+    return dict(id=uuid.uuid4().hex, day=day, scope=scope, practice=practice,
+                queue=queue, total=total, streak={}, entered=0, mastered=0, released=0,
+                revision=0, undo='', stopped=False, attempts=0, elapsed=0)
+
+
+def save_loop(db, state):
+    db.execute("""INSERT INTO review_loops VALUES(?,?,?,?,?,?) ON CONFLICT(id)
+        DO UPDATE SET state=excluded.state,active=excluded.active""",
+        (state['id'],state['day'],state['scope'],state['practice'],json.dumps(state),int(bool(state['queue']))))
+
+
+def read_loop(db, day, scope, practice, sql, args, identity='', stamp='', graded=None):
+    if not has_loops(db):
+        return None
+    row = db.execute("""SELECT state FROM review_loops WHERE day=? AND scope=? AND practice=?
+        AND (id=? OR (?='' AND (active=1 OR practice<>''))) ORDER BY rowid DESC LIMIT 1""",
+        (day,scope,practice,identity,identity)).fetchone()
+    if not row:
+        return None
+    return filter_loop(db,json.loads(row[0]),sql,args,stamp,graded)
+
+
+def filter_loop(db,state,sql,args,stamp,graded=None):
+    day,practice = state['day'],state['practice']
+    ids = state['queue']
+    if ids:
+        rows = db.execute("""SELECT c.id,c.due_on,coalesce(m.ready,'') FROM review_cards c
+            LEFT JOIN review_memory m ON m.card_id=c.id WHERE c.status='active'
+            AND coalesce(m.held,'')<>? AND c.id IN (""" + ','.join('?' for _ in ids) + ')' + sql,[day,*ids,*args])
+        active = {key for key,due,ready in rows if practice or key==graded or
+                  (due<=day and (key in state['streak'] or ready<=stamp))}
+        for key in set(ids)-active:
+            state['streak'].pop(key,None)
+            state['total'] -= 1
+        state['queue'] = [key for key in ids if key in active]
+    return state
+
+
+def loop_step(db, state, raw, stamp, kind):
+    key = raw.get('cardId')
+    action = raw.get('action','answer')
+    rating = raw.get('rating') if action=='answer' else ''
+    request = raw.get('requestId')
+    if not isinstance(request,str) or not 0<len(request)<=160:
+        raise ValueError('无效的重练请求')
+    receipt = db.execute('SELECT * FROM review_loop_events WHERE request=?',(request,)).fetchone()
+    if receipt:
+        if (receipt['session'],receipt['card'],receipt['rating'],receipt['kind'],receipt['undone']) != (
+                state['id'],key,rating,kind,0):
+            raise ValueError('重复请求与上次不一致')
+        return
+    if raw.get('revision',0)!=state['revision'] or not state['queue']:
+        raise ValueError('练习已更新，请刷新')
+    queue, streak = state['queue'], state['streak']
+    before = json.dumps(state)
+    mastered = 0
+    elapsed = min(3600000,max(0,int(raw.get('elapsed',0))))
+    if action=='finishLoop':
+        state['released'] += len(streak)
+        state['queue'] = [k for k in queue if k not in streak]
+        state['stopped'] = True
+        streak.clear()
+    else:
+        if key!=queue[0] or (action=='answer' and rating not in RATINGS):
+            raise ValueError('练习卡片已变化')
+        queue.pop(0)
+        if action=='skip':
+            queue.append(key)
+        elif kind=='repeat':
+            if key not in streak:
+                raise ValueError('卡片不在重练队列')
+            state['attempts'] += 1
+            state['elapsed'] += elapsed
+            streak[key] = streak[key]+1 if rating in ('remembered','easy') else 0
+            if streak[key]>=2:
+                del streak[key]
+                mastered = 1
+                state['mastered'] += 1
+            else:
+                queue.insert(5 if streak[key] else 3,key)
+        elif key in streak:
+            raise ValueError('重练不能重复正式评分')
+        elif raw.get('legacy'):
+            queue.insert(3,key)
+        elif rating=='forgot' and raw.get('repeatMissed') is True and not state['stopped']:
+            state['entered'] += 1
+            streak[key] = 0
+            queue.insert(3,key)
+    state['revision'] += 1
+    if state['undo']:
+        db.execute("UPDATE review_loop_events SET snapshot=NULL WHERE request=?",(state['undo'],))
+    state['undo'] = request if rating else ''
+    db.execute("""INSERT INTO review_loop_events(request,session,card,rating,at,kind,elapsed,mastered,snapshot)
+        VALUES(?,?,?,?,?,?,?,?,?)""",(request,state['id'],key,rating,stamp,kind,elapsed,mastered,before if rating else None))
+    save_loop(db,state)
+
+
+def undo_loop(db, state, request):
+    row = db.execute("SELECT * FROM review_loop_events WHERE session=? AND request=? AND undone=0",
+                     (state['id'],request)).fetchone()
+    if not row or not row['snapshot'] or request!=state['undo']:
+        raise ValueError('只能撤销最近一次评分')
+    if row['kind'] in ('formal','legacy'):
+        undo(db,request)
+    elif row['kind']=='practice':
+        db.execute('DELETE FROM review_practice WHERE session=? AND card_id=?',(state['practice'],row['card']))
+    db.execute("UPDATE review_loop_events SET undone=1,snapshot=NULL WHERE request=?",(request,))
+    restored = json.loads(row['snapshot'])
+    restored.update(undo='',revision=state['revision']+1)
+    save_loop(db,restored)
+    return restored
+
+
+def loop_stats(db,since):
+    if not has_loops(db):
+        return dict(entered=0,mastered=0,attempts=0)
+    totals = dict(entered=0,mastered=0,attempts=0)
+    for row in db.execute('SELECT state FROM review_loops WHERE day>=?',(since,)):
+        state = json.loads(row[0])
+        for field in totals:
+            totals[field] += state[field]
+    return totals
+
+
+def frequent_misses(db,since):
+    if not has_loops(db):
+        return set()
+    return {row[0] for row in db.execute("""SELECT card FROM review_loop_events
+        WHERE at>=? AND undone=0 AND rating='forgot'
+        GROUP BY session,card HAVING count(*)>=3""",(since,))}
+
+
 def practice(db, raw, stamp, settings, scope_sql, args, fetch):
     now = datetime.fromisoformat(stamp)
     day = stamp[:10]
@@ -412,7 +560,17 @@ def practice(db, raw, stamp, settings, scope_sql, args, fetch):
         return {}
     if action == 'stats':
         return stats(db, now)
-    if action not in ('start','resume','answer','skip'):
+    if action in ('repeat','finishLoop','undoLoop','skipLoop') and not sid:
+        loop = read_loop(db,day,scope,'',scope_sql,args,raw.get('loopId',''),stamp)
+        if not loop:
+            raise ValueError('本组已过期')
+        if action=='undoLoop':
+            loop=undo_loop(db,loop,raw.get('requestId'))
+        else:
+            cmd={'repeat':'answer','finishLoop':'finishLoop','skipLoop':'skip'}[action]
+            loop_step(db,loop,dict(raw,action=cmd),stamp,'repeat' if cmd=='answer' else cmd)
+        return dict(loop=loop,day=day,scope=scope)
+    if action not in ('start','resume','answer','skip','finishLoop','undoLoop'):
         raise ValueError('未知操作')
     if action == 'start':
         kind = str(raw.get('kind','mixed'))
@@ -451,7 +609,7 @@ def practice(db, raw, stamp, settings, scope_sql, args, fetch):
           FROM review_cards c LEFT JOIN review_memory m ON c.id=m.card_id
           LEFT JOIN review_variants v ON c.id=v.card_id LEFT JOIN history h ON c.id=h.card_id
           LEFT JOIN recent p ON c.id=p.card_id WHERE c.status='active' """+scope_sql+
-          ("" if kind in ('custom','exam','early','retry') else " AND c.review_count>0")+
+          ("" if kind in ('custom','exam','early','retry','weak') else " AND c.review_count>0")+
           " AND COALESCE(m.held,'')<>?"+
           (""" AND EXISTS(SELECT 1 FROM review_practice WHERE session=? AND card_id=c.id
              AND rating IN ('forgot','vague'))""" if kind=='retry' else '')+
@@ -461,7 +619,10 @@ def practice(db, raw, stamp, settings, scope_sql, args, fetch):
           [since,since,*args,day]+([sid] if kind=='retry' else [])+
           ([str(raw['tag'])] if raw.get('tag') else [])+([str(raw['type'])] if raw.get('type') else [])+params).fetchall()
         if kind=='weak':
-            rows = [r for r in rows if r['errors'] or r['flagged']] or rows
+            frequent = frequent_misses(db,since)
+            candidates = [dict(r,errors=r['errors']+3) if r['id'] in frequent else r
+                          for r in rows if r['id'] in frequent or r['flagged'] or (r['review_count'] and r['errors'])]
+            rows = candidates or [r for r in rows if r['review_count']]
         if kind=='early':
             rows = [r for r in rows if not r['review_count']]
         if not rows:
@@ -480,7 +641,26 @@ def practice(db, raw, stamp, settings, scope_sql, args, fetch):
     deadline = (datetime.fromisoformat(session['started'])+
                 timedelta(minutes=int(session['kind'].split(':')[1]))) if exam else None
     expired = deadline is not None and now>=deadline
-    if action == 'answer' and not expired:
+    loop = None if exam else read_loop(db,day,scope,sid,scope_sql,args,raw.get('loopId',''))
+    if raw.get('loopId') and not loop:
+        raise ValueError('练习已更新，请刷新')
+    if not exam and not loop and action=='answer' and raw.get('repeatMissed') is True:
+        ensure_loops(db)
+        seen = {r[0] for r in db.execute('SELECT card_id FROM review_practice WHERE session=?',(sid,))}
+        remaining = [k for k in ids if k not in seen]
+        loop = filter_loop(db,new_loop(day,scope,sid,remaining,len(ids)),scope_sql,args,stamp)
+    if loop and action=='undoLoop':
+        loop = filter_loop(db,undo_loop(db,loop,raw.get('requestId')),scope_sql,args,stamp)
+    elif loop and action in ('answer','skip','finishLoop'):
+        kind = 'repeat' if key in loop['streak'] else 'practice'
+        previous = db.execute("SELECT kind FROM review_loop_events WHERE request=?",(raw.get('requestId'),)).fetchone()
+        if previous:
+            kind = previous[0]
+        loop_step(db,loop,dict(raw,legacy=False),stamp,kind if action=='answer' else action)
+        if action=='answer' and kind=='practice':
+            db.execute("INSERT OR IGNORE INTO review_practice VALUES(?,?,?,?,?)",
+                (sid,key,raw['rating'],stamp,min(3600000,max(0,int(raw.get('elapsed',0))))))
+    elif action == 'answer' and not expired:
         rating = raw.get('rating')
         if key not in ids or rating not in RATINGS:
             raise ValueError('练习评分无效')
@@ -492,13 +672,14 @@ def practice(db, raw, stamp, settings, scope_sql, args, fetch):
         ids.append(key)
         db.execute('UPDATE review_sessions SET queue=? WHERE id=?',(json.dumps(ids),sid))
     done = dict(db.execute('SELECT card_id,rating FROM review_practice WHERE session=?',(sid,)))
-    if action=='answer' and key in done and done[key]!=raw.get('rating'):
+    if not loop and action=='answer' and key in done and done[key]!=raw.get('rating'):
         raise ValueError('该题已评分，请刷新练习')
-    remaining = [k for k in ids if k not in done]
+    remaining = loop['queue'] if loop else [k for k in ids if k not in done]
     cards = fetch(remaining,scope_sql,args) if remaining and not expired else []
-    return dict(session=sid, kind=session['kind'], day=day, cards=cards, done=list(done.values()), total=len(ids),
+    return dict(session=sid, loop=loop, kind=session['kind'], day=day, cards=cards, done=list(done.values()), total=len(ids),
                 started=session['started'], scope=scope, deadline=deadline.isoformat() if deadline else '',expired=expired,
-                elapsed=db.execute('SELECT SUM(elapsed) FROM review_practice WHERE session=?',(sid,)).fetchone()[0] or 0)
+                elapsed=(loop['elapsed'] if loop else 0) +
+                        (db.execute('SELECT SUM(elapsed) FROM review_practice WHERE session=?',(sid,)).fetchone()[0] or 0))
 
 
 def stats(db, now):
@@ -509,6 +690,8 @@ def stats(db, now):
         """SELECT m.stability,c.last_reviewed_at FROM review_memory m JOIN review_cards c ON c.id=m.card_id
            WHERE c.status='active' AND m.stability>0 AND c.last_reviewed_at!=''""")]
     return dict(
+        loop=loop_stats(db,since),
+        frequent=sorted(frequent_misses(db,since)),
         recall=sum(retention)/len(retention) if retention else None,
         duration=db.execute("""SELECT avg(elapsed) FROM review_undo u JOIN review_events e ON e.id=u.event
             WHERE e.reviewed_at>=? AND elapsed>0""",(since,)).fetchone()[0],
