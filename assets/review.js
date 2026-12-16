@@ -426,6 +426,7 @@
   }
 
   function clearTransientMotion() {
+    stopSessionMotion();
     clearStatMotion();
     clearTimeout(libraryItemEnterTimer);
     clearTimeout(libraryEmptyEnterTimer);
@@ -653,11 +654,65 @@
     updateRatingGate();
   }
 
+  // Only the two panes below the toolbar overlap. Never delay the next card
+  // or keep a second copy of rich content just to animate a transition.
+  const sessionMotion = new Set();
+  function stopSessionMotion() {
+    for (const animation of sessionMotion) animation.cancel();
+    sessionMotion.clear();
+    for (const pane of [contentEl, emptyEl]) {
+      pane.classList.remove('review-leaving');
+      pane.inert = false;
+    }
+  }
+
+  function sessionFade(node, from, to, duration, delay = 0, done) {
+    const animation = node.animate([from, to], {
+      duration, delay, easing:'cubic-bezier(.22,.75,.25,1)', fill:'both'
+    });
+    sessionMotion.add(animation);
+    animation.onfinish = () => {
+      if (!sessionMotion.delete(animation)) return;
+      done?.();
+      animation.cancel();
+    };
+  }
+
+  function showSessionPane(incoming) {
+    const outgoing = incoming === emptyEl ? contentEl : emptyEl;
+    const switching = incoming.hidden && !outgoing.hidden && (outgoing !== emptyEl || emptyEl.dataset.rendered);
+    const animate = viewMode === 'session' && statMotionVisible() && !!incoming.animate
+      && !root.classList.contains('is-pool-loading') && !root.classList.contains('view-entering');
+    if (switching || incoming === emptyEl) stopSessionMotion();
+    incoming.hidden = false;
+    outgoing.hidden = true;
+    if (!animate) return;
+    if (switching) {
+      outgoing.inert = true;
+      outgoing.classList.add('review-leaving');
+      sessionFade(outgoing, {opacity:1,translate:'0 0'}, {opacity:0,translate:'0 -6px'}, 135, 0, () => {
+        outgoing.classList.remove('review-leaving');
+        outgoing.inert = false;
+      });
+    }
+    if (incoming === emptyEl) {
+      let delay = switching ? 65 : 0;
+      for (const node of emptyEl.children) {
+        if (node.classList.contains('review-spark')) continue;
+        sessionFade(node, {opacity:0,translate:'0 8px'}, {opacity:1,translate:'0 0'}, 245, delay);
+        delay += 34;
+      }
+    } else if (switching) {
+      sessionFade(contentEl, {opacity:0,translate:'0 6px'}, {opacity:1,translate:'0 0'}, 200, 55);
+    }
+  }
+
   function renderEmpty() {
     if (!emptyEl) return;
-    emptyEl.hidden = false;
+    emptyEl.dataset.rendered = 'true';
+    emptyEl.scrollTop = 0;
+    emptyEl.classList.remove('celebrate');
     if (reviewMode === 'free') {
-      emptyEl.classList.remove('celebrate');
       const hasAnyActive = libraryCards.some((card) => card.status === 'active');
       if (hasAnyActive) {
         emptyEl.innerHTML = '<strong>' + tr('这个范围没有可自由复习的卡片') + '</strong>'
@@ -668,6 +723,7 @@
           + '<button type="button" class="review-empty-cta" data-action="review-card-new">'
           + tr('创建第一张卡片') + '</button>';
       }
+      showSessionPane(emptyEl);
       updateStats();
       updateSessionProgress();
       updateRatingGate();
@@ -682,7 +738,6 @@
       });
       emptyEl.innerHTML='<strong>'+tr(practice.expired?'考试时间到':'本组练习完成')+'</strong><span>'+scores.join('　')+' · '+Math.round(practice.elapsed/1000)+'s</span>'+freeButton;
     } else if (dueCount > 0 && sessionReviewedCount > 0) {
-      emptyEl.classList.remove('celebrate');
       const remaining = tr('还有 {count} 张到期卡片，可以休息一下，也可以再开一轮。')
         .replace('{count}', String(dueCount));
       emptyEl.innerHTML = '<strong>' + tr('这一轮完成了') + '</strong>'
@@ -698,18 +753,22 @@
         + '<strong>' + tr(nextTime?'本轮复习结束':'今天的复习做完了') + '</strong>'
         + '<span>' + tr('今日完成')+' '+completedToday+' · '+tr('额外练习')+' '+extraToday+'</span>'
         + freeButton;
-      if (celebratePulse) replay(emptyEl, 'celebrate-in');
     } else if (activeCount > 0) {
-      emptyEl.classList.remove('celebrate');
       emptyEl.innerHTML = '<strong>'+tr('今天没有到期的卡片')+'</strong>'
         + '<span>'+tr('额外练习不改变计划复习日期')+'</span>'
         + freeButton;
     } else {
-      emptyEl.classList.remove('celebrate');
       emptyEl.innerHTML = '<strong>还没有正在复习的卡片</strong>'
         + '<span>直接在这里创建卡片，不需要先创建画布。</span>'
         + '<button type="button" class="review-empty-cta" data-action="review-card-new">创建第一张卡片</button>';
     }
+    if ((practice && !practice.expired) || emptyEl.classList.contains('celebrate')
+        || emptyEl.querySelector('[data-action="review-session-again"]')) {
+      emptyEl.insertAdjacentHTML('afterbegin', '<svg class="review-complete-mark" viewBox="0 0 40 40" aria-hidden="true"><path d="M11 20.5l6 6L29 14" pathLength="1"/></svg>');
+    }
+    const returnFocus = contentEl.contains(document.activeElement);
+    showSessionPane(emptyEl);
+    if (returnFocus && scheduledVisible()) emptyEl.querySelector('button')?.focus({preventScroll:true});
     updateSessionProgress();
     updateRatingGate();
   }
@@ -720,14 +779,13 @@
     updateStats();
     if (!current) {
       renderEmpty();
-      if (contentEl) contentEl.hidden = true;
       if (cardDeckEl) cardDeckEl.hidden = true;
       if (cardTagsEl) cardTagsEl.hidden = true;
       return;
     }
-    if (emptyEl) emptyEl.hidden = true;
+    const fromSummary = !emptyEl.hidden;
+    showSessionPane(contentEl);
     if (contentEl) {
-      contentEl.hidden = false;
       contentEl.scrollTop = 0;
     }
     updateCardMetadata();
@@ -735,7 +793,7 @@
     renderRich(promptEl, current.prompt || '未命名问题');
     renderResponse();
     if (notesEl) notesEl.hidden = !renderRich(notesEl, current.notes);
-    if (statMotionVisible()) {
+    if (!fromSummary && statMotionVisible()) {
       for (const node of [promptEl, notesEl, response]) {
         if (node && !node.hidden) node.animate?.([
           {opacity:.4, transform:'translateY(4px)'},{opacity:1,transform:'none'}
@@ -824,9 +882,9 @@
     freeCurrentId = next.id;
     freeSeenCount += 1;
     freeInitialized = true;
-    if (compactLibrary) showFreeDetail(next);
-    else renderCard(next);
+    const detail = compactLibrary ? showFreeDetail(next) : renderCard(next);
     if (freeSeenCount > 1) bumpSeen();
+    return detail;
   }
 
   async function showFreeDetail(next) {
@@ -854,7 +912,7 @@
   }
 
   async function ensureFreeReview(reset) {
-    const concealLoading = !libraryLoaded;
+    const concealLoading = !libraryLoaded && (emptyEl.hidden || !emptyEl.dataset.rendered);
     if (concealLoading) root.classList.add('is-pool-loading');
     try {
       const ok = await loadLibrary(false);
@@ -869,7 +927,7 @@
         updateCardMetadata(); updateStats(); updateRatingGate();
       } else if (preserved && compactLibrary) await showFreeDetail(preserved);
       else if (preserved) renderCard(preserved);
-      else nextFreeCard();
+      else await nextFreeCard();
       return true;
     } finally {
       if (concealLoading) root.classList.remove('is-pool-loading');
@@ -1586,6 +1644,7 @@
 
   function showMode(next) {
     controls.close();
+    if (next === 'library') stopSessionMotion();
     if (next !== 'scheduled' && practice) { practice = null; loaded = false; }
     const nextPrimaryMode = next === 'library' ? 'library' : (next === 'free' ? 'free' : 'scheduled');
     const nextViewMode = nextPrimaryMode === 'library' ? 'library' : 'session';
@@ -1615,8 +1674,7 @@
     updateSessionProgress();
     updateRatingGate();
     if (reviewMode === 'free') {
-      ensureFreeReview(false);
-      return;
+      return ensureFreeReview(false);
     }
     loadPool(false).then((ok) => {
       if (!ok || viewMode !== 'session' || reviewMode !== 'scheduled') return;
@@ -2153,7 +2211,11 @@
     }
     if (action === 'review-mark-retry') { if (pendingRating) submitRating(pendingRating); return; }
     if (action === 'review-show-scheduled') { showMode('scheduled'); return; }
-    if (action === 'review-show-free') { showMode('free'); return; }
+    if (action === 'review-show-free') {
+      if (emptyEl.contains(button)) withSummaryBusy(button, () => showMode('free'));
+      else showMode('free');
+      return;
+    }
     if (action === 'review-show-library') { showMode('library'); return; }
     if (action === 'review-import-open') { openImportDialog(button); return; }
     if (action === 'review-card-new') { openDialog(''); return; }
@@ -2166,7 +2228,7 @@
     if (action === 'review-help-close') { closeHelpDialog(); return; }
     if (action === 'review-library-help-open') { openLibraryHelpDialog(); return; }
     if (action === 'review-library-help-close') { closeLibraryHelpDialog(); return; }
-    if (action === 'review-session-again') { loadPool(true); return; }
+    if (action === 'review-session-again') { withSummaryBusy(button, () => loadPool(true)); return; }
     if (action === 'review-deck-new') { openDeckDialog(''); return; }
     if (action === 'review-deck-edit') { openDeckDialog(button.dataset.deckId); return; }
     if (action === 'review-deck-edit-current') { openDeckDialog(activeDeckFilter); return; }
@@ -2189,8 +2251,16 @@
     if (action === 'review-show-answer') { toggleAnswer(); return; }
     if (action === 'review-edit-here' && current) { openDialog(current.id); return; }
     if (action === 'review-focus') { root.classList.toggle('review-focused'); return; }
-    if (action === 'review-exit') { rememberSession(''); loadPool(true); return; }
-    if (button.dataset.group) { runPractice({action:'start',kind:button.dataset.group,session:practice?.session}); return; }
+    if (action === 'review-exit') {
+      const leave = () => { rememberSession(''); return loadPool(true); };
+      if (emptyEl.hidden) leave();
+      else withSummaryBusy(button, leave);
+      return;
+    }
+    if (button.dataset.group) {
+      withSummaryBusy(button, () => runPractice({action:'start',kind:button.dataset.group,session:practice?.session}));
+      return;
+    }
     if (['review-special','review-weak','review-stats','review-history'].includes(action)) { openTools(action); return; }
     if (['review-flag','review-later','review-undo'].includes(action)) { changeCard(action.slice(7)); return; }
   });
@@ -2404,15 +2474,30 @@
       (wrong ? link('retry','重练薄弱项') : learned ? link('weak','巩固薄弱项') : '')+
       '<button type="button" data-action="review-show-free">'+tr('自由复习')+'</button></div>';
   }
+  async function withSummaryBusy(button, start) {
+    if (practiceBusy || marking || loading || pendingRating || button.disabled) return;
+    const buttons = [...emptyEl.querySelectorAll('button'), actionButton('exit')];
+    const label = button.textContent;
+    for (const item of buttons) item.disabled = true;
+    button.setAttribute('aria-busy','true');
+    const timer = setTimeout(() => {
+      if (emptyEl.contains(button) && !emptyEl.hidden) setText(button,tr('正在选卡…'));
+    }, 180);
+    try {
+      await start();
+    } finally {
+      clearTimeout(timer);
+      button.removeAttribute('aria-busy');
+      setText(button,label);
+      for (const item of buttons) item.disabled = false;
+    }
+  }
   async function runPractice(payload, reviewAfter = false) {
     if (practiceBusy || marking || pendingRating || reviewMode!=='scheduled') return;
     if (loadedDay!==todayStr()) { await loadPool(true);return; }
     const generation = sessionGeneration;
     practiceBusy = true;
     if (!reviewAfter && payload.action === 'answer') contentEl.classList.add('review-advancing');
-    const trigger=emptyEl.querySelector('.review-empty-cta');
-    const label=trigger?.textContent;
-    if(trigger){trigger.disabled=true;setText(trigger,tr('正在选卡…'));}
     updateRatingGate();
     try {
       const data = await requestPractice(payload);
@@ -2436,7 +2521,6 @@
       if (payload.action!=='resume') toast(error.message,'error');
       if (loadedDay!==todayStr()) await loadPool(true);
     } finally {
-      if(trigger?.isConnected){trigger.disabled=false;setText(trigger,label);}
       contentEl.classList.remove('review-advancing');
       practiceBusy=false; updateRatingGate();
     }
@@ -2749,7 +2833,7 @@
   });
   window.addEventListener('pageshow', () => { reviewPageHidden = false; syncLibraryVisibility(); });
   const motionVisibility = () => {
-    if (!statMotionVisible()) { clearStatMotion(); heldReviewKeys.clear(); }
+    if (!statMotionVisible()) { stopSessionMotion(); clearStatMotion(); heldReviewKeys.clear(); }
     syncLibraryVisibility();
   };
   document.addEventListener('visibilitychange', motionVisibility);
