@@ -43,7 +43,7 @@
   const actionButton = name => root.querySelector('[data-action="review-'+name+'"]');
   let practice = null, lastUndo = '', nextTime = '', learned = 0, extraToday = 0;
   const simpleGrades = ['remembered','forgot'];
-  const advanced = () => reviewPreferences.ratingMode === 'advanced';
+  const advanced = () => reviewMode === 'scheduled' && reviewPreferences.ratingMode === 'advanced';
   const activeGrades = () => advanced() ? grades : simpleGrades;
   const mustReveal = () => advanced() && reviewPreferences.requireAnswer && !answerRevealed;
   let practiceBusy = false, shownAt = 0, wakeTimer, examTimer;
@@ -252,7 +252,10 @@
 
   function toast(message, kind = 'info') {
     if (kind === 'info' && reviewPreferences.hideTextTips) return;
-    const el = document.querySelector('[data-role="study-toast"]') || document.querySelector('[data-role="toast"]');
+    const dialog = root.querySelector('.study-dialog.show[popover]');
+    const el = dialog ? dialog.querySelector('.toast') || element(dialog,'div')
+      : document.querySelector('[data-role="study-toast"]') || document.querySelector('[data-role="toast"]');
+    if (dialog) el.classList.add('toast');
     if (!el) return;
     // A shared toast can be replaced by another workspace. Only dismiss our
     // own text node, even when another caller happens to use the same wording.
@@ -545,7 +548,7 @@
     const locked = marking || practiceBusy || (reviewMode === 'scheduled' && (loading || !!pendingRating));
     const revealFirst = reviewMode === 'scheduled' && mustReveal() && !feedback;
     const visibleGrades = activeGrades();
-    setAttribute(root, 'data-rating-mode', reviewPreferences.ratingMode);
+    setAttribute(root, 'data-rating-mode', advanced() ? 'advanced' : 'simple');
     actionButton('undo').hidden = !lastUndo || !!practice || reviewMode === 'free';
     actionButton('exit').hidden = !practice || reviewMode === 'free';
     const ratingGroup = root.querySelector('.review-rating-group');
@@ -568,7 +571,7 @@
       if (button.disabled !== unavailable) button.disabled = unavailable;
       setAttribute(button, 'aria-disabled', String(unavailable || actionLocked));
     };
-    ratingButtons.forEach(button => update(button, !current || reviewMode === 'free' || revealFirst, locked || !!feedback));
+    ratingButtons.forEach(button => update(button, !current || revealFirst, locked || !!feedback));
     nextButtons.forEach(button => update(button, !current, locked || (!!feedback && !feedback.ready)));
     setAttribute(actionsEl, 'aria-busy', String(marking || practiceBusy));
     if (actionsEl && actionsEl.classList.contains('is-checking') !== !!feedback) actionsEl.classList.toggle('is-checking', !!feedback);
@@ -1017,10 +1020,12 @@
     } catch (_) { loaded = false; }
   }
 
-  async function loadPool(force) {
+  async function loadPool(force, refreshCards = false) {
     const currentDay = todayStr();
     if (loaded && !force && loadedDay === currentDay) return true;
     if (loading && !force) { await poolPromise; return loadPool(false); }
+    const resume = refreshCards && practice?.day === currentDay ? practice.session : '';
+    const keepId = refreshCards && !practice && !feedback && scheduledVisible() ? current?.id : '';
     practice = null;
     const sequence = ++poolLoadSequence, identity = ++sessionGeneration, requestedScope = scopeKey();
     const concealInitialState = !loaded;
@@ -1034,18 +1039,21 @@
         if (sequence !== poolLoadSequence || identity !== sessionGeneration || requestedScope !== scopeKey()) return false;
         if (String(json.generatedAt || '').slice(0, 10) !== todayStr()) { loaded = false; return false; }
         pool = Array.isArray(json.cards) ? json.cards : [];
+        const keepIndex = keepId ? pool.findIndex(item => item.id === keepId) : -1;
+        if (keepIndex > 0) pool.unshift(pool.splice(keepIndex, 1)[0]);
         reviewSettings = Object.assign({}, reviewSettings, json.settings || {});
         reviewSettings.requireReveal = false;
         applyStatistics(json);
-        sessionReviewedCount = 0;
-        sessionInitialCount = dueCards().length;
+        if (!refreshCards || loadedDay !== currentDay) sessionReviewedCount = 0;
+        sessionInitialCount = sessionReviewedCount + dueCards().length;
         loaded = true;
         loadedDay = String(json.generatedAt).slice(0, 10);
         if (viewMode !== 'session' || reviewMode === 'free') {
           updateSessionProgress();
         } else {
-          nextCard();
-          if (!force && savedSession()) await runPractice({action:'resume',session:savedSession()});
+          const session = resume || (!force && savedSession());
+          if (session) await runPractice({action:'resume',session});
+          if (!practice && identity === sessionGeneration && viewMode === 'session' && reviewMode === 'scheduled') nextCard();
         }
         return true;
       } catch (error) {
@@ -1108,7 +1116,11 @@
   });
 
   async function mark(rating) {
-    if (!current || feedback || marking || pendingRating || loading || reviewMode === 'free') return;
+    if (reviewMode === 'free') {
+      if (simpleGrades.includes(rating)) await skipCard();
+      return;
+    }
+    if (!current || feedback || marking || pendingRating || loading) return;
     if (mustReveal() || !activeGrades().includes(rating) || practiceBusy) return;
     const autoRevealAnswer = !answerRevealed && (advanced()
       ? reviewPreferences.afterRating : reviewPreferences.simpleAutoReveal);
@@ -1572,21 +1584,24 @@
     }, 80);
   }
 
-  async function loadLibrary(force, animateItems) {
-    if (libraryLoading) return false;
+  let libraryRequest = 0;
+  async function loadLibrary(force, animateItems, keepFree = false) {
+    if (libraryLoading && !force) return false;
     if (libraryLoaded && !force) {
       if (viewMode === 'library' && (libraryNeedsRender || libraryRenderedDay !== todayStr())) renderLibrary(false);
       return true;
     }
+    const request = ++libraryRequest;
     libraryLoading = true;
     try {
       const json = await readJson('/api/review-cards');
+      if (request !== libraryRequest) return false;
       compactLibrary=!!json.compact;pageSearch='';matches=null;pageVersion++;
       libraryCards = Array.isArray(json.cards) ? json.cards : [];
       reviewDecks = Array.isArray(json.decks) ? json.decks : [];
       uncategorizedCount = Number(json.uncategorizedCount || 0);
       libraryLoaded = true;
-      if (force) resetFreeSession();
+      if (force && !keepFree) resetFreeSession();
       libraryNeedsRender = true;
       if (reviewSurfaceVisible()) syncLibraryOrganizers();
       if (viewMode === 'library') renderLibrary(animateItems !== false);
@@ -1595,7 +1610,7 @@
       toast((error && error.message) || '加载卡片库失败', 'error');
       return false;
     } finally {
-      libraryLoading = false;
+      if (request === libraryRequest) libraryLoading = false;
     }
   }
 
@@ -1711,10 +1726,20 @@
   function enterDialog(element) {
     cancelDialogEnter(element);
     element.hidden = false;
+    if (element.showPopover && !element.matches(':popover-open')) {
+      element.popover = 'manual';
+      element.showPopover();
+    }
     dialogEnterFrames.set(element, requestAnimationFrame(() => {
       dialogEnterFrames.delete(element);
       element.classList.add('show');
     }));
+  }
+
+  function hideDialog(element) {
+    if (element.classList.contains('show')) return;
+    if (element.hidePopover && element.matches(':popover-open')) element.hidePopover();
+    element.hidden = true;
   }
 
   function dialogIsOpen(element) {
@@ -1760,7 +1785,7 @@
     settingsDialogEl.classList.remove('show');
     clearTimeout(settingsDialogCloseTimer);
     settingsDialogCloseTimer = window.setTimeout(() => {
-      if (!settingsDialogEl.classList.contains('show')) settingsDialogEl.hidden = true;
+      hideDialog(settingsDialogEl);
     }, 230);
   }
 
@@ -1819,7 +1844,7 @@
     helpDialogEl.classList.remove('show');
     clearTimeout(helpDialogCloseTimer);
     helpDialogCloseTimer = window.setTimeout(() => {
-      if (!helpDialogEl.classList.contains('show')) helpDialogEl.hidden = true;
+      hideDialog(helpDialogEl);
     }, 230);
   }
 
@@ -1837,7 +1862,7 @@
     libraryHelpDialogEl.classList.remove('show');
     clearTimeout(libraryHelpDialogCloseTimer);
     libraryHelpDialogCloseTimer = window.setTimeout(() => {
-      if (!libraryHelpDialogEl.classList.contains('show')) libraryHelpDialogEl.hidden = true;
+      hideDialog(libraryHelpDialogEl);
     }, 230);
   }
 
@@ -1980,8 +2005,15 @@
     dialogEl.classList.remove('show');
     clearTimeout(dialogCloseTimer);
     dialogCloseTimer = setTimeout(() => {
-      if (!dialogEl.classList.contains('show')) dialogEl.hidden = true;
+      hideDialog(dialogEl);
     }, 230);
+  }
+
+  async function refreshChangedCards() {
+    const keepFree = reviewMode === 'free' && freeInitialized;
+    if (keepFree) feedback = null;
+    const [, refreshed] = await Promise.all([loadPool(true, true), loadLibrary(true, true, keepFree)]);
+    if (refreshed && reviewMode === 'free' && viewMode === 'session') await ensureFreeReview(false);
   }
 
   async function saveCard() {
@@ -2011,8 +2043,7 @@
         await post('/api/review-card-update',{...payload,confirmVariants:error.variants});
       }
       closeDialog();
-      await Promise.all([loadPool(true), loadLibrary(true)]);
-      if (reviewMode === 'free' && viewMode === 'session') await ensureFreeReview(false);
+      await refreshChangedCards();
       toast(id ? '卡片已更新' : '卡片已创建');
     } catch (error) {
       toast((error && error.message) || '保存卡片失败', 'error');
@@ -2040,7 +2071,7 @@
     try {
       await post('/api/review-card-delete', { id: cardId });
       closeDialog();
-      await Promise.all([loadPool(true), loadLibrary(true)]);
+      await refreshChangedCards();
       toast('卡片已删除');
     } catch (error) {
       toast((error && error.message) || '删除卡片失败', 'error');
@@ -2081,7 +2112,7 @@
     deckDialogEl.classList.remove('show');
     clearTimeout(deckDialogCloseTimer);
     deckDialogCloseTimer = setTimeout(() => {
-      if (!deckDialogEl.classList.contains('show')) deckDialogEl.hidden = true;
+      hideDialog(deckDialogEl);
     }, 230);
   }
 
@@ -2397,8 +2428,7 @@
       return;
     }
     if (event.code === 'Space') { event.preventDefault(); toggleAnswer(); return; }
-    if (reviewMode === 'free' && event.key === '1') { event.preventDefault(); toggleAnswer(); return; }
-    if (reviewMode === 'scheduled' && /^[1-4]$/.test(key)) {
+    if (/^[1-4]$/.test(key)) {
       const grade = activeGrades()[Number(key)-1];
       if (grade) { event.preventDefault(); mark(grade); }
       return;
@@ -2807,14 +2837,23 @@
     reload: reloadReview,
   };
 
+  function dismissReviewOverlays() {
+    toolsDialog.close();
+    controls.close();
+    for (const dialog of root.querySelectorAll('.study-dialog[popover]')) {
+      cancelDialogEnter(dialog);
+      dialog.classList.remove('show');
+      hideDialog(dialog);
+    }
+  }
   document.addEventListener('start:viewchange', (event) => {
     syncLibraryVisibility();
     if (!event.detail || event.detail.current !== 'review') {
       sessionGeneration++; statsSequence++;
       importOpenSequence++;
-      toolsDialog.close();root.classList.remove('review-focused');
+      dismissReviewOverlays();
+      root.classList.remove('review-focused');
       importController?.close();
-      controls.close();
       clearTransientMotion();
       cancelMathReadyWait();
       cancelMathLoadSchedule();
@@ -2837,7 +2876,10 @@
     syncLibraryVisibility();
   };
   document.addEventListener('visibilitychange', motionVisibility);
-  document.addEventListener('relatum:start-workspacechange', syncLibraryVisibility);
+  document.addEventListener('relatum:start-workspacechange', () => {
+    if (document.body.dataset.startWorkspace !== 'canvas') dismissReviewOverlays();
+    syncLibraryVisibility();
+  });
   window.addEventListener('canvasdesktop:visibility', motionVisibility);
   window.matchMedia?.('(prefers-reduced-motion: reduce)').addEventListener('change', motionVisibility);
   schedulePreload();

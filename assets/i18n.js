@@ -332,7 +332,7 @@
     '想好后选择记忆程度，核对答案后再继续。': 'Choose your recall level, check the answer, then continue.',
     '选择“记得、模糊、不会”，默认展开答案；核对后点击“继续”。': 'Choose Remembered, Vague or Forgot. By default, the answer opens for checking before you select Continue.',
     '核对答案时，可按 1、2、3、N、D、空格或 Enter 继续，不会再次评分。': 'While checking the answer, press 1, 2, 3, N, D, Space or Enter to continue without rating again.',
-    '默认点击“下一张”核对答案，再点击“继续”换卡；看完后会重新洗牌。': 'By default, choose Next card to check the answer, then Continue to move on. The cards reshuffle after each pass.',
+    '按 1 记得、2 不记得，或点“下一张”。默认先核对答案，按空格继续。': 'Press 1 for Remembered, 2 for Forgot, or choose Next card. By default, check the answer and press Space to continue.',
     '默认评分或换卡后先展示答案，核对后再继续；可在设置中关闭“自动显示答案”，直接换卡。最后一张也遵循此设置。': 'By default, check the answer after rating or choosing the next card, then continue. Turn off Auto-reveal answer in Settings to advance directly. This also applies to the last card.',
     '关闭文字提示': 'Hide text tips', '自动显示答案': 'Auto-reveal answer',
     '不记得': 'Forgot', '评分模式': 'Rating mode', '简洁评分': 'Simple', '进阶评分': 'Advanced ratings',

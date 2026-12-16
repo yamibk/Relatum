@@ -245,7 +245,9 @@
           bind(search, 'input', event => { if (!event.isComposing) renderChoices(); });
           bind(search, 'compositionend', () => renderChoices()); popup.append(search); focus = search;
         }
-        popup.append(listbox); portal.append(popup); attr(anchor, 'aria-expanded', true);
+        popup.append(listbox);
+        (anchor.closest('.study-dialog[popover]') || portal).append(popup);
+        attr(anchor, 'aria-expanded', true);
         const dialog = anchor.closest('[aria-modal="true"]');
         if (dialog) { popup.id = id + '-popup'; attr(dialog, 'aria-owns', popup.id); }
         collectClipping(); const box = measure();

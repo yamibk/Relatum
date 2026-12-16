@@ -13017,6 +13017,11 @@ body.start-page[data-start-state] .book-view .cadence-embedded::-webkit-scrollba
 .review-deck-dialog { transition-duration: 170ms; }
 .review-settings-dialog,
 .review-help-dialog { transition-duration: 170ms; }
+.review-embedded .study-dialog[popover] {
+  position:fixed; inset:0; margin:0; width:auto; height:auto; padding:0;
+  border:0; background:transparent; color:inherit; overflow:visible;
+}
+.review-embedded .study-dialog[popover]::backdrop { background:transparent; }
 .review-card-dialog .study-dialog-backdrop,
 .review-deck-dialog .study-dialog-backdrop {
   background: rgba(26, 26, 26, 0.24);
@@ -13881,19 +13886,18 @@ body.start-page .review-embedded[data-review-phase="feedback"] .review-continue-
 @media (prefers-reduced-motion:reduce) {
   .review-card-empty button { transition:none!important; transform:none!important; }
 }
-.review-embedded[data-review-mode="free"] .review-rating-group,
 .review-embedded[data-review-mode="free"] [data-role="review-count"],
 .review-embedded[data-review-mode="free"] [data-role="review-maturity"] { display: none; }
 .review-embedded[data-review-mode="free"] .review-session-progress {
   display:none;
 }
-.review-embedded[data-review-mode="free"] .review-action.ghost {
+.review-embedded[data-review-mode="free"][data-review-phase="feedback"] .review-action.ghost {
   border-color: var(--text);
   background: var(--text);
   color: var(--surface);
   box-shadow: 0 8px 20px color-mix(in srgb, var(--text) 14%, transparent);
 }
-.review-embedded[data-review-mode="free"] .review-action.ghost kbd {
+.review-embedded[data-review-mode="free"][data-review-phase="feedback"] .review-action.ghost kbd {
   background: color-mix(in srgb, var(--surface) 16%, transparent);
   color: color-mix(in srgb, var(--surface) 72%, transparent);
 }

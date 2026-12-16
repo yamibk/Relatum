@@ -63,6 +63,14 @@ assert(i18n.includes("'查看本地数据与空间管理说明': 'View the local
 assert(i18n.includes("'canvases 文件夹': 'canvases folder'"));
 assert(i18n.includes("'本机偏好': 'On-device preferences'"));
 const helpCopy = start.slice(start.indexOf('const START_HELP_PAGES_ZH'), start.indexOf('function startHelpPages()'));
+for (const page of helpCopy.split('const START_HELP_PAGES_EN')) {
+  for (const path of ['.assets/pdf', 'annotations.json', '.assets/html',
+    '.relatum-databases/database.sqlite3', '.relatum-databases/files', 'review-v*.backup']) {
+    assert(page.includes(path), `Missing data guide entry for ${path}`);
+  }
+}
+assert(helpCopy.includes('不记录评分，也不计入今日完成'));
+assert(helpCopy.includes('Neither saves a rating or counts toward today’s total'));
 const markdownWebView = 'data/desktop-sessions/markdown-files/WebView2';
 assert.equal(helpCopy.split(`<code>${markdownWebView}/EBWebView/Default/Cache</code>`).length - 1, 2,
   'both guide languages must document the standalone Markdown disk cache');
