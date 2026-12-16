@@ -107,7 +107,7 @@
   let reviewScopes = [];
   let reviewSettings = {
     scopeMode: 'all', scopeDeckId: '', sessionLimit: 20,
-    orderMode: 'due', requireReveal: false,
+    orderMode: 'random', requireReveal: false,
   };
   let uncategorizedCount = 0;
   let activeDeckFilter = 'all';
@@ -227,7 +227,7 @@
     const requireAnswer = typeof stored?.requireAnswer === 'boolean' ? stored.requireAnswer : legacyQuick === '0';
     return {
       ratingMode: stored?.ratingMode === 'advanced' ? 'advanced' : 'simple',
-      simpleAutoReveal: stored?.simpleAutoReveal === true,
+      simpleAutoReveal: stored?.simpleAutoReveal !== false,
       requireAnswer,
       afterRating: !requireAnswer && (typeof stored?.afterRating === 'boolean'
         ? stored.afterRating : legacyQuick === '1' && stored?.autoRevealAnswer !== false),
@@ -1675,7 +1675,7 @@
     if (!settingsDialogEl || !settingsFormEl) return;
     clearTimeout(settingsDialogCloseTimer);
     settingsFormControl('sessionLimit').value = String(reviewSettings.sessionLimit || 20);
-    settingsFormControl('orderMode').value = reviewSettings.orderMode || 'due';
+    settingsFormControl('orderMode').value = reviewSettings.orderMode || 'random';
     settingsFormControl('hideTextTips').checked = reviewPreferences.hideTextTips;
     settingsFormControl('autoRevealAnswer').checked = reviewPreferences.autoRevealAnswer;
     settingsFormControl('ratingMode').value = reviewPreferences.ratingMode;

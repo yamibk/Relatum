@@ -7423,7 +7423,7 @@ def _review_connect() -> sqlite3.Connection:
             scope_deck_id TEXT,
             session_limit INTEGER NOT NULL DEFAULT 20
                 CHECK (session_limit IN (10, 20, 50)),
-            order_mode TEXT NOT NULL DEFAULT 'due'
+            order_mode TEXT NOT NULL DEFAULT 'random'
                 CHECK (order_mode IN ('due', 'random', 'weak')),
             require_reveal INTEGER NOT NULL DEFAULT 0
                 CHECK (require_reveal IN (0, 1)),
@@ -7472,7 +7472,7 @@ def _review_connect() -> sqlite3.Connection:
     conn.execute(
         """INSERT OR IGNORE INTO review_settings
            (id, scope_mode, scope_deck_id, session_limit, order_mode, require_reveal, updated_at)
-           VALUES (1, 'all', NULL, 20, 'due', 0, ?)""",
+           VALUES (1, 'all', NULL, 20, 'random', 0, ?)""",
         (_study_now(),),
     )
     conn.commit()
@@ -7786,9 +7786,9 @@ def _review_settings_payload(conn: sqlite3.Connection) -> dict:
     session_limit = int(row["session_limit"] or 20) if row else 20
     if session_limit not in REVIEW_SESSION_LIMITS:
         session_limit = 20
-    order_mode = str(row["order_mode"] or "due") if row else "due"
+    order_mode = str(row["order_mode"] or "random") if row else "random"
     if order_mode not in REVIEW_ORDER_MODES:
-        order_mode = "due"
+        order_mode = "random"
     return {
         "scopeMode": scope_mode,
         "scopeDeckId": scope_deck_id,
@@ -7808,7 +7808,7 @@ def update_review_settings(raw: dict) -> dict:
         raise ValueError("每轮卡片数量无效") from err
     if session_limit not in REVIEW_SESSION_LIMITS:
         raise ValueError("每轮卡片数量无效")
-    order_mode = str(raw.get("orderMode") or "due").strip()
+    order_mode = str(raw.get("orderMode") or "random").strip()
     if order_mode not in REVIEW_ORDER_MODES:
         raise ValueError("出题顺序无效")
     require_reveal = bool(raw.get("requireReveal", False))

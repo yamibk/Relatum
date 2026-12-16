@@ -344,7 +344,7 @@
     '显示预计复习间隔': 'Show estimated intervals', '仅在计划复习中显示。': 'Scheduled cards only.',
     '双击空白处创建便签': 'Double-click blank space to create a sticky note',
     '仅影响复习页，已有便签仍可编辑。': 'Only affects Review. Existing notes remain editable.',
-    '默认按 1 记得、2 不记得，评分后直接换卡。需要核对时，评分前按空格。': 'By default, press 1 for Remembered or 2 for Forgot to advance immediately. Press Space before rating to check the answer.',
+    '按 1 记得、2 不记得。默认评分后显示答案，按空格继续。': 'Press 1 for Remembered or 2 for Forgot. By default, the answer appears after rating. Press Space to continue.',
     '可在设置中开启进阶评分。每日新卡上限和目标保持率在统计中设置。': 'Enable advanced ratings in Settings. Set new card limits and target retention in Statistics.',
     '在自由复习设置中关闭“自动显示答案”后，可直接换卡。': 'Disable Auto-reveal answer in Free review settings to advance directly.',
     '按 N 跳过当前卡片，自由复习不改进度。': 'Press N to skip. Free review does not change progress.',

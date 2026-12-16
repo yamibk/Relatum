@@ -1188,7 +1188,7 @@
               <span>每轮卡片</span>
               <select name="sessionLimit">
                 <option value="10">10 张</option>
-                <option value="20">20 张</option>
+                <option value="20" selected>20 张</option>
                 <option value="50">50 张</option>
               </select>
             </label>
@@ -1196,7 +1196,7 @@
               <span>出题顺序</span>
               <select name="orderMode">
                 <option value="due">到期优先</option>
-                <option value="random">随机</option>
+                <option value="random" selected>随机</option>
                 <option value="weak">薄弱优先</option>
               </select>
             </label>
@@ -1208,7 +1208,7 @@
               </select>
             </label>
             <label class="review-setting-check" data-review-scheduled-setting hidden>
-              <input type="checkbox" name="simpleAutoReveal">
+              <input type="checkbox" name="simpleAutoReveal" checked>
               <span><strong>自动显示答案</strong><small>直接评分后展示答案，按空格或点击“继续”换卡。</small></span>
             </label>
             <div class="review-advanced" data-review-scheduled-setting hidden>
@@ -1260,7 +1260,7 @@
               <ol>
                 <li>先选择要复习的卡组。</li>
                 <li>在心里作答，需要时写一点临时草稿。</li>
-                <li>默认按 1 记得、2 不记得，评分后直接换卡。需要核对时，评分前按空格。</li>
+                <li>按 1 记得、2 不记得。默认评分后显示答案，按空格继续。</li>
               </ol>
               <p>忘记的卡片会在 10 分钟后重新到期。其他评分按记忆状态安排下次复习。</p>
               <p>完成后选择“再来一组”，优先巩固薄弱卡并穿插随机题目。额外练习不改变计划复习日期。</p>
@@ -1314,7 +1314,7 @@
               <p class="review-guide-lead">当前范围内，处于“复习中”且已经到期的卡片，会进入计划复习。新卡当天到期。</p>
               <section class="review-guide-section review-guide-core">
                 <h3>怎样评分</h3>
-                <p>默认按 1 记得、2 不记得，评分后直接换卡。需要核对时，评分前按空格。</p>
+                <p>按 1 记得、2 不记得。默认评分后显示答案，按空格继续。</p>
                 <h3>进阶评分</h3>
                 <div class="review-guide-ratings">
                   <p><b>忘记</b><span>10 分钟后补练</span></p>
