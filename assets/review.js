@@ -547,7 +547,12 @@
     setAttribute(root, 'data-rating-mode', reviewPreferences.ratingMode);
     actionButton('undo').hidden = !lastUndo || !!practice || reviewMode === 'free';
     actionButton('exit').hidden = !practice || reviewMode === 'free';
-    root.querySelector('.review-rating-group').hidden = revealFirst || !!feedback;
+    const ratingGroup = root.querySelector('.review-rating-group');
+    ratingGroup.hidden = revealFirst || !!feedback;
+    // Keep visual and Tab order aligned without changing the grade-to-button mapping.
+    const remembered = actionButton('remembered');
+    const before = actionButton(advanced() ? 'easy' : 'forgot');
+    if (remembered.nextElementSibling !== before) ratingGroup.insertBefore(remembered, before);
     root.querySelector('.review-continue-actions').hidden = reviewMode === 'scheduled' && !advanced() && !feedback;
     setText(actionButton('forgot').querySelector('span'), tr(advanced() ? '忘记' : '不记得'));
     ratingButtons.forEach((b,i)=>{
