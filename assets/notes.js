@@ -1165,6 +1165,11 @@
     const body = document.createElement('div');
     body.className = 'sticky-note-body';
     body.textContent = data.text || '';
+    el.addEventListener('contextmenu',event=>{
+      if(!event.shiftKey || !window.RelatumReviewCapture || event.target.closest('[contenteditable=true]'))return;
+      event.preventDefault();event.stopPropagation();
+      window.RelatumReviewCapture([{answer:data.text,source:{kind:'sticky',id:data.id,page:currentPage}}]);
+    });
 
     el.appendChild(body);
     wireNote(el, data);
@@ -3049,6 +3054,12 @@
   }
 
   window.CanvasNotes = {
+    async reviewSource(ref){
+      await this.activate();
+      if(ref.page!==currentPage)await changePage(ref.page);
+      const item=notes.find(n=>n.id===ref.id);
+      if(item){setActiveNote(item);focusActiveNote();}
+    },
     async beforeLeave() {
       await finishNoteEdit(true);
       await flushSave();

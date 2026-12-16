@@ -23,6 +23,7 @@ from functools import lru_cache
 import shutil
 import socket
 import sqlite3
+import review_engine
 import stat
 import subprocess
 import sys
@@ -7314,7 +7315,7 @@ def _notes_archive_folder(note_count: int) -> Path:
 # 当日补练不重复升级/降级。熟练度由 level 推导（生→疑→熟）。
 REVIEW_LEVEL_DAYS = [0, 1, 3, 7, 16, 35]
 REVIEW_MAX_LEVEL = len(REVIEW_LEVEL_DAYS) - 1
-REVIEW_SCHEMA_VERSION = 5
+REVIEW_SCHEMA_VERSION = 6
 REVIEW_CARD_STATUSES = {"active", "suspended", "archived"}
 REVIEW_RATINGS = {"remembered", "vague", "forgot"}
 REVIEW_SCOPE_MODES = {"all", "unfiled", "deck"}
@@ -7355,6 +7356,22 @@ def _review_connect() -> sqlite3.Connection:
         raise sqlite3.DatabaseError("复习数据库来自更高版本的 Relatum")
     if version == REVIEW_SCHEMA_VERSION:
         return conn
+    if version:
+        backup_path = Path(REVIEW_DB_FILE).with_name(f"review-v{version}-{uuid.uuid4().hex}.backup")
+        target = sqlite3.connect(str(backup_path))
+        try:
+            conn.backup(target)
+        finally:
+            target.close()
+    if version == 5:
+        try:
+            with conn:
+                conn.execute("BEGIN IMMEDIATE")
+                review_engine.migrate(conn)
+            return conn
+        except BaseException:
+            conn.close()
+            raise
     conn.executescript(
         """
         CREATE TABLE IF NOT EXISTS review_decks (
@@ -7501,6 +7518,7 @@ def _review_connect() -> sqlite3.Connection:
                      today.isoformat() + "T00:00:00",
                      (today + timedelta(days=1)).isoformat() + "T00:00:00"))
                 conn.execute("PRAGMA user_version = 5")
+            review_engine.migrate(conn)
     except BaseException:
         conn.close()
         raise
@@ -7823,62 +7841,41 @@ def _review_scope_sql(settings: dict, *, alias: str = "c") -> tuple[str, list[ob
     return "", []
 
 
-def _review_scope_options(conn: sqlite3.Connection, today: str) -> list[dict]:
-    rows = conn.execute(
-        """SELECT d.id, d.name, d.sort_order,
-                  SUM(CASE WHEN c.status = 'active' THEN 1 ELSE 0 END) AS active_count,
-                  SUM(CASE WHEN c.status = 'active' AND (c.due_on = '' OR c.due_on <= ?)
-                           THEN 1 ELSE 0 END) AS due_count
-           FROM review_decks d
-           LEFT JOIN review_cards c ON c.deck_id = d.id
-           GROUP BY d.id
-           ORDER BY d.sort_order ASC, d.created_at ASC""",
-        (today,),
-    ).fetchall()
-    total = conn.execute(
-        """SELECT COUNT(*) AS active_count,
-                  SUM(CASE WHEN due_on = '' OR due_on <= ? THEN 1 ELSE 0 END) AS due_count
-           FROM review_cards WHERE status = 'active'""",
-        (today,),
-    ).fetchone()
-    unfiled = conn.execute(
-        """SELECT COUNT(*) AS active_count,
-                  SUM(CASE WHEN due_on = '' OR due_on <= ? THEN 1 ELSE 0 END) AS due_count
-           FROM review_cards WHERE status = 'active' AND deck_id IS NULL""",
-        (today,),
-    ).fetchone()
-    options = [{
-        "mode": "all", "deckId": "", "name": "全部卡组",
-        "activeCount": int(total["active_count"] or 0),
-        "dueCount": int(total["due_count"] or 0),
-    }, {
-        "mode": "unfiled", "deckId": "", "name": "未分类",
-        "activeCount": int(unfiled["active_count"] or 0),
-        "dueCount": int(unfiled["due_count"] or 0),
-    }]
-    options.extend({
-        "mode": "deck", "deckId": str(row["id"]), "name": str(row["name"]),
-        "activeCount": int(row["active_count"] or 0),
-        "dueCount": int(row["due_count"] or 0),
-    } for row in rows)
-    return options
-
-
 def _review_statistics(conn: sqlite3.Connection, day: date, settings: dict | None = None) -> dict:
+    """Derive all counts from the same grouped scan, including waiting steps and quotas."""
     settings = settings or _review_settings_payload(conn)
-    today = day.isoformat()
-    scope_sql, scope_params = _review_scope_sql(settings)
-    counts = conn.execute(f"""SELECT COUNT(*) AS active_count,
-        SUM(CASE WHEN c.due_on = '' OR c.due_on <= ? THEN 1 ELSE 0 END) AS due_count
-        FROM review_cards c WHERE c.status = 'active'{scope_sql}""", [today, *scope_params]).fetchone()
+    today, now = day.isoformat(), _study_now()
+    quota, _ = review_engine.policy(conn, today)
+    grouped = {key:(total,learned,fresh,due,wake) for key,total,learned,fresh,due,wake in conn.execute("""
+        SELECT c.deck_id,COUNT(*),SUM(c.review_count>0),
+               SUM(c.review_count=0 AND c.due_on<=?),
+               SUM(c.review_count>0 AND c.due_on<=? AND COALESCE(m.ready,'')<=?),
+               MIN(CASE WHEN m.ready>? AND c.due_on<=? THEN m.ready END)
+        FROM review_cards c LEFT JOIN review_memory m ON c.id=m.card_id
+        WHERE c.status='active' GROUP BY c.deck_id""",(today,today,now,now,today))}
+    total = tuple(sum(g[i] for g in grouped.values()) for i in range(4)) + (
+        min((g[4] for g in grouped.values() if g[4]),default=None),)
+    empty = (0,0,0,0,None)
+
+    def due(group):
+        return group[3] + min(group[2],quota)
+
+    def option(mode, name, key, group):
+        return dict(mode=mode,name=name,deckId=key,activeCount=group[0],dueCount=due(group))
+
+    scopes = [option('all','全部卡组','',total), option('unfiled','未分类','',grouped.get(None,empty))]
+    scopes.extend(option('deck',name,key,grouped.get(key,empty)) for key,name in conn.execute(
+        "SELECT id,name FROM review_decks ORDER BY sort_order,created_at"))
+    selected = total if settings["scopeMode"]=="all" else grouped.get(settings["scopeDeckId"] or None,empty)
     return {
-        "count": int(counts["active_count"] or 0),
-        "dueCount": int(counts["due_count"] or 0),
+        "count": selected[0], "dueCount": due(selected), "learned": selected[1],
+        "nextTime": selected[4], "scopes": scopes,
+        "extraToday": conn.execute("SELECT count(*) FROM review_practice WHERE at>=? AND at<?",
+                                   (today,(day+timedelta(days=1)).isoformat())).fetchone()[0],
         "reviewedToday": _review_event_count_for_day(conn, day),
         "completedToday": int(conn.execute(
             "SELECT COUNT(*) FROM review_daily_progress WHERE review_day = ? AND completed = 1", (today,)
         ).fetchone()[0]),
-        "scopes": _review_scope_options(conn, today),
         "scopeKey": settings["scopeMode"] + ":" + settings["scopeDeckId"],
     }
 
@@ -7899,17 +7896,21 @@ def review_pool_payload() -> dict:
             order_sql = "c.level ASC, c.due_on ASC, c.created_at ASC"
         else:
             order_sql = "c.due_on ASC, c.created_at ASC"
+        quota, _ = review_engine.policy(conn,today)
         rows = conn.execute(
             f"""
             SELECT c.*, d.name AS deck_name
             FROM review_cards c
             LEFT JOIN review_decks d ON d.id = c.deck_id
+            LEFT JOIN review_memory m ON m.card_id=c.id
             WHERE c.status = 'active' AND (c.due_on = '' OR c.due_on <= ?){scope_sql}
-            ORDER BY {order_sql}
+            AND COALESCE(m.ready,'')<=?
+            ORDER BY (c.review_count=0), {order_sql}
             LIMIT ?
             """,
-            [today, *scope_params, settings["sessionLimit"]],
+            [today, *scope_params, generated_at, settings["sessionLimit"]],
         ).fetchall()
+        rows = [r for r in rows if r['review_count']] + [r for r in rows if not r['review_count']][:quota]
         ids = [str(row["id"]) for row in rows]
         tags_by_card = _review_tags_by_card(conn, ids)
         daily_rows = _review_daily_rows(conn, ids, today)
@@ -7918,19 +7919,26 @@ def review_pool_payload() -> dict:
             "generatedAt": generated_at,
             **_review_statistics(conn, today_date, settings),
             "settings": settings,
-            "cards": [_review_card_payload(row, tags_by_card.get(str(row["id"]), []),
+            "cards": review_engine.enrich(conn, [_review_card_payload(row, tags_by_card.get(str(row["id"]), []),
                                            _review_daily_payload(daily_rows.get(str(row["id"])), today))
-                      for row in rows],
+                      for row in rows], datetime.fromisoformat(generated_at)),
         }
     finally:
         conn.close()
 
 
-def review_cards_payload() -> dict:
+def review_cards_payload(compact=False) -> dict:
     day = _study_now()[:10]
     conn = _review_connect()
     try:
         conn.execute("BEGIN")
+        if compact and (conn.execute('SELECT 1 FROM review_cards LIMIT 1 OFFSET 999').fetchone()
+                        or conn.execute("SELECT 1 FROM review_cards WHERE card_type='mask' LIMIT 1").fetchone()):
+            manifest = conn.execute("""SELECT id,status,deck_id FROM review_cards
+                ORDER BY CASE status WHEN 'active' THEN 0 WHEN 'suspended' THEN 1 ELSE 2 END,
+                updated_at DESC,created_at DESC,id""")
+            return dict(version=4,compact=True,cards=[dict(id=r[0],status=r[1],deckId=r[2] or '')
+                        for r in manifest],**_review_decks_and_tags_payload(conn))
         rows = conn.execute(
             """
             SELECT c.*, d.name AS deck_name
@@ -7946,9 +7954,9 @@ def review_cards_payload() -> dict:
         return {
             "version": 3,
             "count": len(rows),
-            "cards": [_review_card_payload(row, tags_by_card.get(str(row["id"]), []),
+            "cards": review_engine.enrich(conn, [_review_card_payload(row, tags_by_card.get(str(row["id"]), []),
                                            _review_daily_payload(daily_rows.get(str(row["id"])), day))
-                      for row in rows],
+                      for row in rows], datetime.fromisoformat(_study_now())),
             **meta,
         }
     finally:
@@ -8006,6 +8014,15 @@ def _review_import_rows(raw: dict) -> tuple[list[dict], str]:
             if len(tag_keys) > REVIEW_TAGS_PER_CARD_MAX:
                 raise ValueError("每张卡片最多 12 个标签")
             card["tags"] = _review_tag_names(tag_values)
+            kind = source.get("type","basic")
+            if kind not in ("basic","reverse","cloze","input"):
+                raise ValueError("无效导入题型")
+            if kind!="basic" and card["prompt"]:
+                if kind=="reverse" and not 0<len(card["answer"])<=REVIEW_PROMPT_MAX:
+                    raise ValueError("请填写适合作为反向问题的答案")
+                if kind=="cloze" and not 1<=len(re.findall(r"\{\{c\d+::[^{}]+\}\}",card["prompt"]))<=50:
+                    raise ValueError("请检查填空标记")
+                card["type"]=kind
             if source.get("blank") is True and not any(card[field] for field in ("prompt", "answer", "notes")):
                 item["status"] = "blank"
             elif not card["prompt"]:
@@ -8019,7 +8036,7 @@ def _review_import_rows(raw: dict) -> tuple[list[dict], str]:
 
 
 def _review_import_key(card: dict) -> bytes:
-    content = [card["deckName"].casefold(), card["prompt"], card["answer"], card["notes"],
+    content = [card.get("type","basic"),card["deckName"].casefold(), card["prompt"], card["answer"], card["notes"],
                sorted({tag.casefold() for tag in card["tags"]})]
     return hashlib.sha256(json.dumps(content, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).digest()
 
@@ -8030,8 +8047,11 @@ def _review_import_check(conn: sqlite3.Connection, rows: list[dict], mode: str) 
         tags_by_card: dict[str, list[str]] = {}
         for row in conn.execute("SELECT ct.card_id, t.name FROM review_card_tags ct JOIN review_tags t ON t.id = ct.tag_id"):
             tags_by_card.setdefault(row["card_id"], []).append(row["name"])
-        for row in conn.execute("""SELECT c.id, c.prompt, c.answer, c.notes, COALESCE(d.name, '') AS deckName
-                                   FROM review_cards c LEFT JOIN review_decks d ON d.id = c.deck_id"""):
+        for row in conn.execute("""SELECT c.id,c.card_type type,coalesce(n.prompt,c.prompt) prompt,
+                                   coalesce(n.answer,c.answer) answer,c.notes,COALESCE(d.name, '') AS deckName
+                                   FROM review_cards c LEFT JOIN review_decks d ON c.deck_id = d.id
+                                   LEFT JOIN review_variants v ON v.card_id=c.id
+                                   LEFT JOIN review_notes n ON n.id=v.note"""):
             card = dict(row)
             card["tags"] = tags_by_card.get(row["id"], [])
             existing.add(_review_import_key(card))
@@ -8112,6 +8132,9 @@ def import_review_cards(raw: dict) -> dict:
                                 (id, card_type, prompt, answer, notes, status, due_on, created_at, updated_at, deck_id)
                                 VALUES (?, 'basic', ?, ?, ?, 'active', ?, ?, ?, ?)""", card_inserts)
             conn.executemany("INSERT INTO review_card_tags (card_id, tag_id) VALUES (?, ?)", tag_links)
+            for card, record in zip(cards,card_inserts):
+                if card.get("type"):
+                    review_engine.variants(conn,card,record[0],now,card["tags"],_review_replace_tags)
             result = {"ok": True, "created": counts["new"], "duplicates": counts["duplicate"],
                       "invalid": counts["invalid"], "blank": counts["blank"], "total": counts["total"]}
             conn.execute("INSERT INTO review_imports (id, payload_hash, result_json, created_at) VALUES (?, ?, ?, ?)",
@@ -8147,6 +8170,7 @@ def create_review_card(raw: dict) -> dict:
                 (card_id, prompt, answer, notes, status, now[:10], now, now, deck_id),
             )
             _review_replace_tags(conn, card_id, tags)
+            review_engine.variants(conn,raw,card_id,now,tags,_review_replace_tags)
         row = _review_card_row(conn, card_id)
         return _review_card_payload(row, tags, _review_daily_payload(None, now[:10]))
     finally:
@@ -8192,6 +8216,7 @@ def update_review_card(raw: dict) -> dict:
                 # 与按名称新建卡组处于同一事务；卡片并发删除时不要留下空卡组。
                 raise LookupError("卡片不存在")
             _review_replace_tags(conn, card_id, tags)
+            review_engine.variants(conn,raw,card_id,_study_now(),tags,_review_replace_tags)
         row = _review_card_row(conn, card_id)
         day = _study_now()[:10]
         daily = _review_daily_rows(conn, [card_id], day).get(card_id)
@@ -8389,12 +8414,58 @@ class ReviewMarkConflict(ValueError):
         self.code = code
 
 
+def review_practice_payload(raw):
+    conn = _review_connect()
+    try:
+        with conn:
+            conn.execute("BEGIN" if raw.get("action") in ("stats","resume","details","search","history","goals") else "BEGIN IMMEDIATE")
+            stamp = _study_now()
+            if raw.get('action')=='search':
+                query=str(raw.get('query','')).casefold()
+                conn.create_function('contains_review',1,lambda value:int(query in (value or '').casefold()))
+                return dict(ids=[r[0] for r in conn.execute("""SELECT c.id FROM review_cards c
+                    LEFT JOIN review_decks d ON d.id=c.deck_id WHERE contains_review(c.prompt)
+                    OR contains_review(c.answer) OR contains_review(c.notes) OR contains_review(d.name)
+                    OR EXISTS (SELECT 1 FROM review_card_tags ct JOIN review_tags t ON t.id=ct.tag_id
+                               WHERE ct.card_id=c.id AND contains_review(t.name))""")])
+            if raw.get('action')=='details':
+                ids=_review_card_ids(raw.get('ids'))
+                summary=bool(raw.get('summary'))
+                if len(ids)>(400 if summary else 3):
+                    raise ValueError('请求卡片过多')
+                fields=("c.id,c.status,c.card_type,c.level,c.due_on,c.last_reviewed_at,c.review_count,"
+                        "c.created_at,c.updated_at,c.deck_id,substr(c.prompt,1,200) prompt,"
+                        "substr(c.answer,1,200) answer,substr(c.notes,1,200) notes" if summary else 'c.*')
+                rows={r['id']:r for r in conn.execute(f"""SELECT {fields},d.name deck_name FROM review_cards c
+                      LEFT JOIN review_decks d ON d.id=c.deck_id WHERE c.id IN ("""+
+                      ','.join('?' for _ in ids)+')',ids)}
+                tags=_review_tags_by_card(conn,ids)
+                cards=[_review_card_payload(rows[k],tags.get(k,[])) for k in ids if k in rows]
+                return dict(cards=cards if summary else review_engine.enrich(conn,cards,datetime.fromisoformat(stamp)))
+            if raw.get('action')=='history':
+                return dict(items=[dict(r) for r in conn.execute("""SELECT reviewed_at,rating,next_due_on
+                    FROM review_events WHERE card_id=? ORDER BY id DESC LIMIT 100""",(str(raw.get('cardId')),))])
+            settings = _review_settings_payload(conn)
+            def fetch(ids, sql, args):
+                rows = {r['id']:r for r in conn.execute("""SELECT c.*, d.name deck_name FROM review_cards c
+                    LEFT JOIN review_decks d ON d.id=c.deck_id WHERE c.status='active' AND c.id IN ("""
+                    + ','.join('?' for _ in ids) + ')' + sql, [*ids,*args])}
+                keys = [k for k in ids if k in rows][:3]
+                tags = _review_tags_by_card(conn,keys)
+                return review_engine.enrich(conn,[_review_card_payload(rows[k],tags.get(k,[]))
+                    for k in keys],datetime.fromisoformat(stamp))
+            return review_engine.practice(conn,raw,stamp,settings,*_review_scope_sql(settings),fetch)
+    finally:
+        conn.close()
+
+
 def review_mark_payload(raw: dict) -> dict:
     value = str(raw.get("cardId") or raw.get("id") or "").strip()
     normalized_rating = str(raw.get("rating") or "").strip()
     if not value:
         raise ValueError("缺少卡片 id")
-    if normalized_rating not in REVIEW_RATINGS:
+    modern = raw.get("scheduler") == "fsrs6"
+    if normalized_rating not in (review_engine.RATINGS if modern else REVIEW_RATINGS):
         raise ValueError("复习评分无效")
     request_id = raw.get("requestId")
     if request_id is not None and (not isinstance(request_id, str) or not request_id or len(request_id) > 160):
@@ -8410,7 +8481,7 @@ def review_mark_payload(raw: dict) -> dict:
                 raise ValueError()
         except (ValueError, TypeError):
             raise ValueError("复习日期无效")
-    digest = hashlib.sha256(json.dumps([value, normalized_rating, expected, review_day],
+    digest = hashlib.sha256(json.dumps([value, normalized_rating, expected, review_day]+(["fsrs6"] if modern else []),
                                       ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
     conn = _review_connect()
     try:
@@ -8421,6 +8492,8 @@ def review_mark_payload(raw: dict) -> dict:
             if receipt is not None:
                 if receipt["payload_hash"] != digest:
                     raise ReviewMarkConflict("不能用同一请求标识提交不同评分", "request-conflict")
+                if json.loads(receipt["result_json"]).get("undone"):
+                    raise ReviewMarkConflict("评分已撤销", "stale-card")
                 return {**json.loads(receipt["result_json"]), "idempotent": True}
             reviewed_at = _study_now()
             today_date = date.fromisoformat(reviewed_at[:10])
@@ -8464,6 +8537,21 @@ def review_mark_payload(raw: dict) -> dict:
                 had_forgot = had_forgot or normalized_rating == "forgot"
                 next_level = 0 if had_forgot else max(0, initial_level - 1)
                 days = 0
+            snapshot = None
+            if modern:
+                legacy = conn.execute("SELECT legacy FROM review_memory WHERE card_id=?",(value,)).fetchone()
+                legacy = bool(legacy and legacy[0] and daily['needsRelearning'])
+                days,snapshot = review_engine.schedule(conn,row,datetime.fromisoformat(reviewed_at),
+                                                     normalized_rating,latest)
+                if legacy:
+                    streak = min(2,daily['streak']+1) if normalized_rating in ('remembered','easy') else 0
+                    days = int(streak==2)
+                    conn.execute("UPDATE review_memory SET ready='',legacy=? WHERE card_id=?",(1-days,value))
+                completed = bool(days)
+                relearning = not completed
+                if not legacy:
+                    streak = int(completed)
+                next_level = min(5, sum(days>=d for d in REVIEW_LEVEL_DAYS[1:]))
             next_due = (today_date + timedelta(days=days)).isoformat()
             conn.execute(
                 """
@@ -8482,6 +8570,9 @@ def review_mark_payload(raw: dict) -> dict:
                 (value, str(row["prompt"] or ""), normalized_rating, reviewed_at,
                  previous_level, next_level, next_due),
             )
+            if snapshot:
+                conn.execute("INSERT INTO review_undo VALUES(last_insert_rowid(),?,?,?)",
+                             (request_id,snapshot,max(0,min(3600000,int(raw.get('elapsed',0))))))
             conn.execute("""INSERT INTO review_daily_progress
                 (card_id, review_day, initial_level, needs_relearning,
                  remembered_streak, had_forgot, completed, updated_at)
@@ -8503,6 +8594,8 @@ def review_mark_payload(raw: dict) -> dict:
                 "card": _review_card_payload(updated, tags, _review_daily_payload(progress, today)),
                 **_review_statistics(conn, today_date),
             }
+            if modern and legacy:
+                result["card"]["legacy"]=not completed
             conn.execute("INSERT INTO review_mark_requests (id, payload_hash, result_json, created_at) VALUES (?, ?, ?, ?)",
                          (request_id, digest, json.dumps(result, ensure_ascii=False), reviewed_at))
         return result
@@ -10859,7 +10952,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 return self._send_json(500, {"error": f"读取复习数据库失败：{err}"})
         if parsed.path == "/api/review-cards":
             try:
-                return self._send_json(200, review_cards_payload())
+                return self._send_json(200, review_cards_payload(self.headers.get('X-Review-Manifest')=='1'))
             except sqlite3.DatabaseError as err:
                 return self._send_json(500, {"error": f"读取复习数据库失败：{err}"})
         if parsed.path == "/api/notes":
@@ -11300,6 +11393,13 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self._api_review_settings(body)
         if path == "/api/review-mark":
             return self._api_review_mark(body)
+        if path == "/api/review-practice":
+            try:
+                return self._send_json(200, review_practice_payload(body))
+            except (ValueError, KeyError, TypeError, OverflowError) as err:
+                return self._send_json(400, {"error": str(err)})
+            except sqlite3.DatabaseError:
+                return self._send_json(500, {"error": "练习数据读写失败，请重试"})
         if path == "/api/notes-save":
             return self._api_notes_save(body)
         if path == "/api/start-sticky-notes-save":
@@ -12745,6 +12845,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def _api_review_card_update(self, body: dict):
         try:
             card = update_review_card(body)
+        except review_engine.VariantConfirmation as err:
+            return self._send_json(409, {"error": str(err), "variants": err.ids})
         except LookupError as err:
             return self._send_json(404, {"error": str(err)})
         except ValueError as err:

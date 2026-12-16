@@ -35,11 +35,18 @@
   const draftEl = root.querySelector('[data-role="review-draft"]');
   const answerPillEl = root.querySelector('[data-role="review-answer-pill"]');
   const answerRevealEl = root.querySelector('[data-role="review-answer-reveal"]');
-  const questionHintEl = root.querySelector('[data-role="review-question-hint"]');
+  const answerWrap = root.querySelector('.review-answer-wrap');
   const nextLabelEl = root.querySelector('[data-role="review-next-label"]');
   const nextShortcutEl = root.querySelector('[data-role="review-next-shortcut"]');
-  const continueHintEl = root.querySelector('[data-role="review-continue-hint"]');
-  const ratingButtons = Array.from(root.querySelectorAll('[data-action="review-remembered"], [data-action="review-vague"], [data-action="review-forgot"]'));
+  const ratingButtons = Array.from(root.querySelectorAll('.review-rating-group button'));
+  const grades = ['forgot','vague','remembered','easy'];
+  const actionButton = name => root.querySelector('[data-action="review-'+name+'"]');
+  let practice = null, lastUndo = '', nextTime = '', learned = 0, extraToday = 0;
+  const simpleGrades = ['remembered','forgot'];
+  const advanced = () => reviewPreferences.ratingMode === 'advanced';
+  const activeGrades = () => advanced() ? grades : simpleGrades;
+  const mustReveal = () => advanced() && reviewPreferences.requireAnswer && !answerRevealed;
+  let practiceBusy = false, shownAt = 0, wakeTimer, examTimer;
   const nextButtons = Array.from(root.querySelectorAll('[data-action="review-next"]'));
   const actionsEl = root.querySelector('.review-actions');
   const cardDeckEl = root.querySelector('[data-role="review-card-deck"]');
@@ -92,6 +99,7 @@
   const REVIEW_MODE_KEY = 'canvas:reviewMode:v1';
   const REVIEW_PREFERENCES_KEY = 'canvas:reviewPreferences:v1';
   let reviewPreferences = readReviewPreferences();
+  root.dataset.doubleClickSticky = String(reviewPreferences.doubleClickSticky);
   let currentToast = null;
   let pool = [];
   let libraryCards = [];
@@ -124,11 +132,17 @@
   let pendingRating = null;
   let feedback = null;
   const heldReviewKeys = new Set();
-  const continueKeys = new Set(['1', '2', '3', 'n', 'd', ' ', 'enter']);
+  const continueKeys = new Set(['1', '2', '3', '4', 'n', 'd', ' ', 'enter']);
   let preloadHandle = 0;
   let preloadUsesIdle = false;
   let preloadPromise = null;
   let libraryLoaded = false;
+  let compactLibrary=false, libraryPage=0, pageVersion=0, pageSearch='', matches=null;
+  const pageSize=400;
+  const pager=document.createElement('div');
+  pager.className='review-pagination';
+  libraryListEl.before(pager);
+  pager.hidden=true;
   let libraryRenderedDay = '';
   let libraryLoading = false;
   let marking = false;
@@ -205,9 +219,20 @@
   }
 
   function readReviewPreferences() {
-    let stored;
-    try { stored = JSON.parse(localStorage.getItem(REVIEW_PREFERENCES_KEY)); } catch (_) {}
+    let stored, legacyQuick;
+    try {
+      stored = JSON.parse(localStorage.getItem(REVIEW_PREFERENCES_KEY));
+      legacyQuick = localStorage.getItem('canvas:reviewQuick:v1');
+    } catch (_) {}
+    const requireAnswer = typeof stored?.requireAnswer === 'boolean' ? stored.requireAnswer : legacyQuick === '0';
     return {
+      ratingMode: stored?.ratingMode === 'advanced' ? 'advanced' : 'simple',
+      simpleAutoReveal: stored?.simpleAutoReveal === true,
+      requireAnswer,
+      afterRating: !requireAnswer && (typeof stored?.afterRating === 'boolean'
+        ? stored.afterRating : legacyQuick === '1' && stored?.autoRevealAnswer !== false),
+      showIntervals: stored?.showIntervals !== false,
+      doubleClickSticky: stored?.doubleClickSticky === true,
       hideTextTips: typeof stored?.hideTextTips === 'boolean' ? stored.hideTextTips : true,
       autoRevealAnswer: typeof stored?.autoRevealAnswer === 'boolean' ? stored.autoRevealAnswer : true,
     };
@@ -215,8 +240,8 @@
 
   function applyReviewPreferences(next) {
     reviewPreferences = next;
+    root.dataset.doubleClickSticky = String(next.doubleClickSticky);
     try { localStorage.setItem(REVIEW_PREFERENCES_KEY, JSON.stringify(next)); } catch (_) {}
-    syncQuestionHint();
     if (next.hideTextTips && currentToast?.kind === 'info') {
       const notice = currentToast;
       if (notice.el.firstChild === notice.text && notice.el.childNodes.length === 1) notice.el.classList.remove('show');
@@ -243,7 +268,7 @@
   }
 
   async function readJson(url) {
-    const resp = await fetch(url);
+    const resp = await fetch(url, url==='/api/review-cards'?{headers:{'X-Review-Manifest':'1'}}:undefined);
     const json = await resp.json();
     if (!resp.ok) throw new Error((json && json.error) || '请求失败');
     return json;
@@ -260,6 +285,7 @@
       const error = new Error((json && json.error) || '请求失败');
       error.status = resp.status;
       error.code = json && json.code;
+      error.variants = json?.variants;
       throw error;
     }
     return json;
@@ -495,8 +521,15 @@
 
   function updateSessionProgress() {
     if (!sessionProgressEl) return;
+    const progress=practice?practice.done.length/practice.total:sessionReviewedCount/sessionInitialCount;
+    sessionProgressEl.style.setProperty('--completed',reviewMode==='free'?'0%':Math.min(100,(progress||0)*100)+'%');
+    if (practice && reviewMode === 'scheduled') {
+      const label = practice.deadline ? tr('考试截止')+' '+practice.deadline.slice(11,16) : tr('加练');
+      setText(sessionProgressEl,label+' '+practice.done.length+' / '+practice.total);
+      return;
+    }
     if (reviewMode === 'free') {
-      setText(sessionProgressEl, tr('随机 · 无限'));
+      setText(sessionProgressEl, '');
       return;
     }
     if (!sessionInitialCount) {
@@ -508,25 +541,34 @@
   }
 
   function updateRatingGate() {
-    const locked = marking || (reviewMode === 'scheduled' && (loading || !!pendingRating));
+    const locked = marking || practiceBusy || (reviewMode === 'scheduled' && (loading || !!pendingRating));
+    const revealFirst = reviewMode === 'scheduled' && mustReveal() && !feedback;
+    const visibleGrades = activeGrades();
+    setAttribute(root, 'data-rating-mode', reviewPreferences.ratingMode);
+    actionButton('undo').hidden = !lastUndo || !!practice || reviewMode === 'free';
+    actionButton('exit').hidden = !practice || reviewMode === 'free';
+    root.querySelector('.review-rating-group').hidden = revealFirst || !!feedback;
+    root.querySelector('.review-continue-actions').hidden = reviewMode === 'scheduled' && !advanced() && !feedback;
+    setText(actionButton('forgot').querySelector('span'), tr(advanced() ? '忘记' : '不记得'));
+    ratingButtons.forEach((b,i)=>{
+      const key = visibleGrades.indexOf(grades[i]) + 1;
+      b.hidden = !key;
+      if (!key) return;
+      setText(b.querySelector('kbd'), String(key));
+      const days = current?.intervals?.[i];
+      setText(b.querySelector('small'),!advanced() || !reviewPreferences.showIntervals || practice || days == null ? '' : days ? days+tr(' 天') : tr('10 分钟'));
+    });
     const update = (button, unavailable, actionLocked) => {
       if (button.disabled !== unavailable) button.disabled = unavailable;
       setAttribute(button, 'aria-disabled', String(unavailable || actionLocked));
     };
-    ratingButtons.forEach(button => update(button, !current || reviewMode === 'free', locked || !!feedback));
+    ratingButtons.forEach(button => update(button, !current || reviewMode === 'free' || revealFirst, locked || !!feedback));
     nextButtons.forEach(button => update(button, !current, locked || (!!feedback && !feedback.ready)));
-    setAttribute(actionsEl, 'aria-busy', String(marking));
+    setAttribute(actionsEl, 'aria-busy', String(marking || practiceBusy));
     if (actionsEl && actionsEl.classList.contains('is-checking') !== !!feedback) actionsEl.classList.toggle('is-checking', !!feedback);
     setAttribute(root, 'data-review-phase', marking ? 'saving' : pendingRating?.uncertain ? 'retry' : feedback?.ready ? 'feedback' : 'question');
     setText(nextLabelEl, tr(feedback ? '继续' : reviewMode === 'free' ? '下一张' : '再来一张'));
     setText(nextShortcutEl, feedback ? 'Enter' : reviewMode === 'free' ? 'N / D' : 'N');
-    if (continueHintEl) {
-      continueHintEl.hidden = !feedback?.ready;
-      setText(continueHintEl, tr('按任意键继续'));
-      const keys = tr('可按 1、2、3、N、D、空格或 Enter 继续');
-      setAttribute(continueHintEl, 'title', keys);
-      setAttribute(continueHintEl, 'aria-label', keys);
-    }
     if (retryEl) retryEl.hidden = !(pendingRating?.uncertain && reviewMode === 'scheduled' && viewMode === 'session');
     setAttribute(retryButton, 'aria-disabled', String(marking));
   }
@@ -536,7 +578,7 @@
     const options = reviewScopes.map((scope) => {
       const value = scope.mode === 'deck' ? ('deck:' + scope.deckId) : scope.mode;
       const name = scope.mode === 'deck' ? scope.name : tr(scope.name);
-      const count = reviewMode === 'free' ? scope.activeCount : scope.dueCount;
+      const count = reviewMode === 'free' || practice ? scope.activeCount : scope.dueCount;
       return { value, label: name + ' · ' + Math.max(0, Number(count) || 0) };
     });
     const currentValue = reviewSettings.scopeMode === 'deck'
@@ -547,13 +589,14 @@
 
   function resetAnswerReveal(card) {
     answerRevealed = false;
-    const hasAnswer = !!(card && String(card.answer || '').trim());
     if (answerPillEl) {
-      answerPillEl.hidden = !hasAnswer;
+      answerPillEl.hidden = !card;
+      setAttribute(answerPillEl, 'aria-expanded', 'false');
       setText(answerPillEl, tr('查看答案'));
     }
     if (answerRevealEl) {
-      answerRevealEl.hidden = true;
+      answerWrap.inert = true;
+      answerWrap.classList.remove('expanded');
       answerRevealEl.innerHTML = '';
     }
     updateRatingGate();
@@ -562,22 +605,44 @@
   function revealAnswer(allowEmpty) {
     if (!current || !answerRevealEl || !answerPillEl) return;
     const answer = String(current.answer || '').trim();
-    if ((!answer && !allowEmpty) || !answerRevealEl.hidden) return;
-    if (answer) renderRich(answerRevealEl, answer);
-    else setText(answerRevealEl, tr('未填写答案'));
-    answerRevealEl.hidden = false;
+    if ((!answer && !allowEmpty) || answerRevealed) return;
+    const firstReveal = !answerRevealEl.hasChildNodes();
+    if (firstReveal) {
+      if (answer) renderRich(answerRevealEl, answer);
+      else setText(answerRevealEl, tr('未填写答案'));
+    }
+    answerWrap.inert = false;
+    checkResponse(firstReveal);
     answerRevealed = true;
-    replay(answerRevealEl, 'reveal-in');
+    answerWrap.classList.add('expanded');
+    setAttribute(answerPillEl, 'aria-expanded', 'true');
     setText(answerPillEl, tr('收起答案'));
+    if (reducedMotion()) alignAnswer();
   }
+
+  // The final scroll range is only available once the grid track has expanded.
+  function alignAnswer() {
+    if (!answerRevealed || !current || !contentEl.clientHeight) return;
+    const bounds = contentEl.getBoundingClientRect();
+    const answer = answerRevealEl.getBoundingClientRect();
+    const bottom = Math.min(actionsEl.getBoundingClientRect().top, bounds.bottom);
+    const distance = Math.min(answer.bottom + 10 - bottom, answer.top - bounds.top - 12);
+    if (distance > 1) contentEl.scrollBy({top:distance, behavior:reducedMotion() ? 'instant' : 'smooth'});
+  }
+  answerWrap.addEventListener('transitionend', event => {
+    if (event.target === answerWrap && event.propertyName === 'grid-template-rows') alignAnswer();
+  });
 
   function toggleAnswer() {
     if (!current || !answerRevealEl || !answerPillEl) return;
-    if (answerRevealEl.hidden) {
-      revealAnswer(!!feedback);
+    if (!answerRevealed) {
+      revealAnswer(true);
     } else {
-      answerRevealEl.hidden = true;
+      answerWrap.inert = true;
+      answerWrap.classList.remove('expanded');
+      setAttribute(answerPillEl, 'aria-expanded', 'false');
       answerRevealed = false;
+      restoreMask();
       setText(answerPillEl, tr('查看答案'));
     }
     updateRatingGate();
@@ -603,11 +668,15 @@
       updateRatingGate();
       return;
     }
-    const freeButton = activeCount > 0
-      ? '<button type="button" class="review-empty-cta" data-action="review-show-free">'
-        + tr('进入自由复习 →') + '</button>'
-      : '';
-    if (sessionReviewedCount > 0 && dueCount > 0) {
+    const freeButton = practiceButtons();
+    if (practice) {
+      const scores = grades.flatMap((g,i)=>{
+        const count = practice.done.filter(x=>x===g).length;
+        if (!count && !activeGrades().includes(g)) return [];
+        return [tr([advanced()?'忘记':'不记得','困难','记得','轻松'][i])+' '+count];
+      });
+      emptyEl.innerHTML='<strong>'+tr(practice.expired?'考试时间到':'本组练习完成')+'</strong><span>'+scores.join('　')+' · '+Math.round(practice.elapsed/1000)+'s</span>'+freeButton;
+    } else if (dueCount > 0 && sessionReviewedCount > 0) {
       emptyEl.classList.remove('celebrate');
       const remaining = tr('还有 {count} 张到期卡片，可以休息一下，也可以再开一轮。')
         .replace('{count}', String(dueCount));
@@ -621,14 +690,14 @@
         : '';
       emptyEl.classList.add('celebrate');
       emptyEl.innerHTML = spark
-        + '<strong>' + tr('今天的复习做完了') + '</strong>'
-        + '<span>' + tr('今天完成了 {count} 张卡片。想继续练习，可以切到自由复习。').replace('{count}', String(completedToday)) + '</span>'
+        + '<strong>' + tr(nextTime?'本轮复习结束':'今天的复习做完了') + '</strong>'
+        + '<span>' + tr('今日完成')+' '+completedToday+' · '+tr('额外练习')+' '+extraToday+'</span>'
         + freeButton;
       if (celebratePulse) replay(emptyEl, 'celebrate-in');
     } else if (activeCount > 0) {
       emptyEl.classList.remove('celebrate');
-      emptyEl.innerHTML = '<strong>今天没有到期的卡片</strong>'
-        + '<span>都按计划复习过了；自由复习仍可随时随机练习。</span>'
+      emptyEl.innerHTML = '<strong>'+tr('今天没有到期的卡片')+'</strong>'
+        + '<span>'+tr('额外练习不改变计划复习日期')+'</span>'
         + freeButton;
     } else {
       emptyEl.classList.remove('celebrate');
@@ -657,20 +726,20 @@
       contentEl.scrollTop = 0;
     }
     updateCardMetadata();
-    setText(promptEl, current.prompt || '未命名问题');
-    syncQuestionHint();
+    shownAt = performance.now();
+    renderRich(promptEl, current.prompt || '未命名问题');
+    renderResponse();
     if (notesEl) notesEl.hidden = !renderRich(notesEl, current.notes);
+    if (statMotionVisible()) {
+      for (const node of [promptEl, notesEl, response]) {
+        if (node && !node.hidden) node.animate?.([
+          {opacity:.4, transform:'translateY(4px)'},{opacity:1,transform:'none'}
+        ],{duration:155,easing:'ease-out'});
+      }
+    }
     if (draftEl) draftEl.value = '';
     resetAnswerReveal(current);
     updateSessionProgress();
-  }
-
-  function syncQuestionHint() {
-    if (!questionHintEl) return;
-    const reveal = feedback || (pendingRating ? pendingRating.autoRevealAnswer : reviewPreferences.autoRevealAnswer);
-    setText(questionHintEl, tr(reviewMode === 'free'
-      ? (reveal ? '点击“下一张”核对答案，再继续。' : '想好后查看答案核对，或直接换到下一张。')
-      : (reveal ? '想好后选择记忆程度，核对答案后再继续。' : '想好后可以直接评分，也可以查看答案再核对。')));
   }
 
   function updateCardMetadata() {
@@ -681,12 +750,13 @@
     }
     if (countEl) {
       const count = Number(current.reviewCount || 0);
-      setText(countEl, count > 0 ? ('已复习 ' + count + ' 次') : '尚未复习');
+      countEl.hidden = count <= 0;
+      setText(countEl, count > 0 ? ('已复习 ' + count + ' 次') : '');
     }
     if (relearnEl) {
       const daily = current.dailyReview;
       relearnEl.hidden = reviewMode !== 'scheduled' || !daily?.needsRelearning;
-      setText(relearnEl, tr('补练 · 连续记得 {count}/2').replace('{count}', String(daily?.streak || 0)));
+      setText(relearnEl, tr('补练')+(current.legacy?' '+daily.streak+'/2':''));
     }
     if (cardDeckEl) {
       cardDeckEl.hidden = !current.deckName;
@@ -700,6 +770,7 @@
   }
 
   function nextCard() {
+    if (practice) { renderCard(practice.cards[0]); return; }
     const due = dueCards();
     if (!due.length) {
       renderCard(null);
@@ -748,8 +819,33 @@
     freeCurrentId = next.id;
     freeSeenCount += 1;
     freeInitialized = true;
-    renderCard(next);
+    if (compactLibrary) showFreeDetail(next);
+    else renderCard(next);
     if (freeSeenCount > 1) bumpSeen();
+  }
+
+  async function showFreeDetail(next) {
+    const generation=sessionGeneration;
+    const ids=[next.id,...freeQueue.slice(freeQueueIndex,freeQueueIndex+2)].filter(id=>!freeModel?.byId.get(id)?.prompt);
+    try {
+      if(ids.length){
+        const data=await requestPractice({action:'details',ids});
+        if(generation!==sessionGeneration || freeCurrentId!==next.id || reviewMode!=='free')return;
+        for(const card of data.cards){
+          const entry=freeModel.byId.get(card.id);
+          if(entry)Object.assign(entry,card);
+        }
+      }
+      if(!next.prompt){libraryLoaded=false;await ensureFreeReview(true);return;}
+      renderCard(next);
+      const keep=new Set([next.id,...freeQueue.slice(freeQueueIndex,freeQueueIndex+2)]);
+      for(const id of freeModel.cached||[]){
+        if(keep.has(id))continue;
+        const entry=freeModel.byId.get(id);
+        if(entry)for(const name of ['prompt','answer','notes','options','original','solution'])delete entry[name];
+      }
+      freeModel.cached=keep;
+    } catch(err){toast(err.message,'error');}
   }
 
   async function ensureFreeReview(reset) {
@@ -766,7 +862,8 @@
       if (preserved && feedback && feedback.day === todayStr() && feedback.cardId === preserved.id) {
         current = preserved;
         updateCardMetadata(); updateStats(); updateRatingGate();
-      } else if (preserved) renderCard(preserved);
+      } else if (preserved && compactLibrary) await showFreeDetail(preserved);
+      else if (preserved) renderCard(preserved);
       else nextFreeCard();
       return true;
     } finally {
@@ -777,9 +874,10 @@
   async function skipCard() {
     if (marking || !current) return;
     if (feedback) { await continueCard(); return; }
+    if (practice) return runPractice({action:'skip',session:practice.session,cardId:current.id});
     if (pendingRating || loading) return;
     if (reviewMode === 'scheduled' && (!loaded || loadedDay !== todayStr())) { await loadPool(true); toast('复习数据已刷新，请继续作答'); return; }
-    if (reviewPreferences.autoRevealAnswer) beginFeedback('skip', true);
+    if (reviewMode === 'free' && reviewPreferences.autoRevealAnswer && !answerRevealed) beginFeedback('skip', true);
     else advanceCard('skip', false);
   }
 
@@ -831,6 +929,17 @@
     if (Number.isFinite(json.dueCount)) dueCount = json.dueCount;
     if (Number.isFinite(json.count)) activeCount = json.count;
     if (Number.isFinite(json.completedToday)) completedToday = json.completedToday;
+    learned = json.learned ?? activeCount;
+    extraToday = json.extraToday || 0;
+    nextTime = json.nextTime;
+    clearTimeout(wakeTimer);
+    if (nextTime) wakeTimer = setTimeout(()=>{
+      if (practice || current || !scheduledVisible() || document.hidden) {
+        if (practice) setText(sessionProgressEl,tr('有补练到期，结束加练后继续'));
+        return;
+      }
+      loadPool(true);
+    }, Math.max(500,Date.parse(nextTime)-Date.now()+250));
     if (Array.isArray(json.scopes)) reviewScopes = json.scopes;
     statsSequence++;
     syncScopeSelect(); updateStats();
@@ -849,6 +958,7 @@
     const currentDay = todayStr();
     if (loaded && !force && loadedDay === currentDay) return true;
     if (loading && !force) { await poolPromise; return loadPool(false); }
+    practice = null;
     const sequence = ++poolLoadSequence, identity = ++sessionGeneration, requestedScope = scopeKey();
     const concealInitialState = !loaded;
     if (concealInitialState) root.classList.add('is-pool-loading');
@@ -870,7 +980,10 @@
         loadedDay = String(json.generatedAt).slice(0, 10);
         if (viewMode !== 'session' || reviewMode === 'free') {
           updateSessionProgress();
-        } else nextCard();
+        } else {
+          nextCard();
+          if (!force && savedSession()) await runPractice({action:'resume',session:savedSession()});
+        }
         return true;
       } catch (error) {
         if (sequence === poolLoadSequence && identity === sessionGeneration) {
@@ -933,11 +1046,16 @@
 
   async function mark(rating) {
     if (!current || feedback || marking || pendingRating || loading || reviewMode === 'free') return;
+    if (mustReveal() || !activeGrades().includes(rating) || practiceBusy) return;
+    const autoRevealAnswer = !answerRevealed && (advanced()
+      ? reviewPreferences.afterRating : reviewPreferences.simpleAutoReveal);
+    const elapsed = Math.round(performance.now()-shownAt);
+    if (practice) return runPractice({action:'answer',session:practice.session,cardId:current.id,rating,elapsed}, autoRevealAnswer);
     if (!loaded || loadedDay !== todayStr()) { await loadPool(true); toast('复习数据已刷新，请继续作答'); return; }
     pendingRating = {
       session: sessionGeneration, uncertain: false,
-      autoRevealAnswer: reviewPreferences.autoRevealAnswer,
-      payload: { cardId: current.id, rating, requestId: window.crypto?.randomUUID?.() || Date.now().toString(36) + Math.random().toString(36).slice(2),
+      autoRevealAnswer,
+      payload: { cardId: current.id, rating, scheduler:'fsrs6', elapsed, requestId: window.crypto?.randomUUID?.() || Date.now().toString(36) + Math.random().toString(36).slice(2),
         expectedReviewCount: Number(current.reviewCount || 0), reviewDay: loadedDay },
     };
     if (pendingRating.autoRevealAnswer) beginFeedback('rating', false);
@@ -947,6 +1065,7 @@
   async function submitRating(submission) {
     if (marking || pendingRating !== submission) return;
     marking = true;
+    if (!submission.autoRevealAnswer) contentEl.classList.add('review-advancing');
     statsSequence++;
     updateRatingGate();
     try {
@@ -954,21 +1073,25 @@
       const updated = json.card;
       if (!updated?.dailyReview) throw new Error(tr('评分结果尚未确认，请重试保存'));
       pendingRating = null;
-      libraryCards = libraryCards.map(card => card.id === updated.id && Number(card.reviewCount || 0) <= updated.reviewCount ? updated : card);
+      if (libraryLoaded && !compactLibrary) {
+        const entry=libraryCards.find(c=>c.id===updated.id);
+        if(entry && Number(entry.reviewCount||0)<=updated.reviewCount)Object.assign(entry,updated);
+      }
       const sameSession = submission.session === sessionGeneration && scheduledVisible()
         && submission.payload.reviewDay === todayStr() && json.scopeKey === scopeKey()
         && current?.id === submission.payload.cardId
         && (!submission.autoRevealAnswer || (feedback?.kind === 'rating' && feedback.cardId === submission.payload.cardId));
       if (sameSession) {
+        lastUndo = json.requestId;
         const previousCompleted = completedToday;
         applyStatistics(json);
         pool = pool.filter(card => card.id !== updated.id);
-        if (updated.dailyReview.completed) sessionReviewedCount++;
-        else if (updated.status === 'active' && isDue(updated)) pool.splice(Math.min(3, pool.length), 0, updated);
+        if(updated.legacy)pool.splice(Math.min(3,pool.length),0,{...current,...updated});
+        else sessionReviewedCount++;
         if (completedToday > previousCompleted) { bumpSeen(); floatPlusOne(); }
         praise(submission.payload.rating);
         if (submission.autoRevealAnswer) {
-          current = updated;
+          current = {...current,...updated};
           updateCardMetadata(); updateSessionProgress();
           feedback.ready = true;
           feedback.celebrate = updated.dailyReview.completed;
@@ -1000,6 +1123,7 @@
       }
     } finally {
       marking = false;
+      contentEl.classList.remove('review-advancing');
       updateRatingGate();
     }
   }
@@ -1087,6 +1211,7 @@
       if (activeDeckFilter !== 'all' && activeDeckFilter !== '__none__' && card.deckId !== activeDeckFilter) return false;
       const tags = Array.isArray(card.tags) ? card.tags : [];
       if (!query) return true;
+      if (compactLibrary) return matches?.has(card.id);
       return [card.prompt, card.answer, card.notes, card.deckName, ...tags]
         .some((value) => String(value || '').toLocaleLowerCase().includes(query));
     });
@@ -1282,19 +1407,46 @@
     }
   }
 
-  function renderLibrary(animateItems) {
+  async function renderLibrary(animateItems) {
     if (!libraryListEl || !libraryEmptyEl) return;
     if (!reviewSurfaceVisible() || viewMode !== 'library') { libraryNeedsRender = true; return; }
+    const sequence=++pageVersion;
     libraryNeedsRender = false;
     const existingIds = new Set(libraryCards.map((card) => card.id));
     Array.from(selectedCardIds).forEach((id) => { if (!existingIds.has(id)) selectedCardIds.delete(id); });
-    const filtered = filteredLibraryCards();
+    const query=searchEl.value.trim();
+    if(compactLibrary && query!==pageSearch){
+      try {
+        const result=query?await requestPractice({action:'search',query}):null;
+        if(sequence!==pageVersion)return;
+        matches=result?new Set(result.ids):null;pageSearch=query;libraryPage=0;
+      } catch(e){toast(e.message,'error');return;}
+    }
+    let filtered = filteredLibraryCards();
     visibleLibraryIds = filtered.map((card) => card.id);
+    pager.hidden=true;
+    if (compactLibrary && filtered.length){
+      const count=Math.ceil(filtered.length/pageSize);
+      libraryPage=Math.min(libraryPage,count-1);
+      const ids=visibleLibraryIds.slice(libraryPage*pageSize,libraryPage*pageSize+pageSize);
+      try {
+        const data=await requestPractice({action:'details',ids,summary:true});
+        if(sequence!==pageVersion)return;
+        if(!reviewSurfaceVisible() || viewMode!=='library'){libraryNeedsRender=true;return;}
+        filtered=data.cards;
+      }catch(e){toast(e.message,'error');return;}
+      pager.hidden=count<2;
+      pager.replaceChildren();
+      const turn=delta=>{libraryPage+=delta;libraryListEl.scrollTop=0;renderLibrary(false);};
+      element(pager,'button','‹',()=>turn(-1)).disabled=libraryPage===0;
+      element(pager,'span',(libraryPage+1)+' / '+count);
+      element(pager,'button','›',()=>turn(1)).disabled=libraryPage+1===count;
+    }
     setText(libraryCountEl, String(libraryCards.length));
     clearTimeout(libraryItemEnterTimer);
     libraryListEl.querySelectorAll('.item-enter').forEach(item => item.classList.remove('item-enter'));
     libraryAnimateNewItems = !!animateItems && !reducedMotion();
-    if (filtered.length > 200 && window.RelatumWindowedList) {
+    if ((filtered.length > 200 || (compactLibrary && filtered.length>50)) && window.RelatumWindowedList) {
       if (!windowedLibrary) windowedLibrary = RelatumWindowedList.create({ host: libraryListEl, gap: 10, estimate: 122,
         key: card => card.id, render: buildLibraryItem, update: updateLibraryItem, reuseRows: true,
       });
@@ -1366,6 +1518,7 @@
     libraryLoading = true;
     try {
       const json = await readJson('/api/review-cards');
+      compactLibrary=!!json.compact;pageSearch='';matches=null;pageVersion++;
       libraryCards = Array.isArray(json.cards) ? json.cards : [];
       reviewDecks = Array.isArray(json.decks) ? json.decks : [];
       uncategorizedCount = Number(json.uncategorizedCount || 0);
@@ -1428,6 +1581,7 @@
 
   function showMode(next) {
     controls.close();
+    if (next !== 'scheduled' && practice) { practice = null; loaded = false; }
     const nextPrimaryMode = next === 'library' ? 'library' : (next === 'free' ? 'free' : 'scheduled');
     const nextViewMode = nextPrimaryMode === 'library' ? 'library' : 'session';
     const previousViewMode = viewMode;
@@ -1504,6 +1658,19 @@
     return element && (element.classList.contains('show') || dialogEnterFrames.has(element));
   }
 
+  const advancedSettings = settingsFormEl.querySelector('.review-advanced');
+  function syncRatingSettings() {
+    const visible = reviewMode === 'scheduled' && settingsFormControl('ratingMode').value === 'advanced';
+    settingsFormControl('simpleAutoReveal').closest('label').hidden = reviewMode !== 'scheduled' || visible;
+    advancedSettings.inert = !visible;
+    advancedSettings.hidden = !visible;
+  }
+  settingsFormEl.addEventListener('change', ({target}) => {
+    if (target.name === 'ratingMode') syncRatingSettings();
+    if (target.checked && target.name === 'requireAnswer') settingsFormControl('afterRating').checked = false;
+    if (target.checked && target.name === 'afterRating') settingsFormControl('requireAnswer').checked = false;
+  });
+
   function openSettingsDialog() {
     if (!settingsDialogEl || !settingsFormEl) return;
     clearTimeout(settingsDialogCloseTimer);
@@ -1511,8 +1678,15 @@
     settingsFormControl('orderMode').value = reviewSettings.orderMode || 'due';
     settingsFormControl('hideTextTips').checked = reviewPreferences.hideTextTips;
     settingsFormControl('autoRevealAnswer').checked = reviewPreferences.autoRevealAnswer;
+    settingsFormControl('ratingMode').value = reviewPreferences.ratingMode;
+    for (const name of ['simpleAutoReveal','requireAnswer','afterRating','showIntervals','doubleClickSticky']) {
+      settingsFormControl(name).checked = reviewPreferences[name];
+    }
     settingsFormEl.querySelectorAll('[data-review-scheduled-setting]').forEach(field => { field.hidden = reviewMode === 'free'; });
-    controls.sync([settingsFormControl('sessionLimit'), settingsFormControl('orderMode')]);
+    settingsFormEl.querySelector('[data-review-free-setting]').hidden = reviewMode !== 'free';
+    syncRatingSettings();
+    controls.sync([settingsFormControl('sessionLimit'), settingsFormControl('orderMode'), settingsFormControl('ratingMode')]);
+    settingsFormEl.scrollTop = 0;
     enterDialog(settingsDialogEl);
   }
 
@@ -1534,6 +1708,12 @@
     settingsSaveEl.classList.add('is-saving');
     try {
       const preferences = {
+        ratingMode: settingsFormControl('ratingMode').value,
+        simpleAutoReveal: settingsFormControl('simpleAutoReveal').checked,
+        requireAnswer: settingsFormControl('requireAnswer').checked,
+        afterRating: settingsFormControl('afterRating').checked,
+        showIntervals: settingsFormControl('showIntervals').checked,
+        doubleClickSticky: settingsFormControl('doubleClickSticky').checked,
         hideTextTips: settingsFormControl('hideTextTips').checked,
         autoRevealAnswer: settingsFormControl('autoRevealAnswer').checked,
       };
@@ -1546,6 +1726,7 @@
         await persistReviewSettings(settings);
       }
       applyReviewPreferences(preferences);
+      updateRatingGate();
       closeSettingsDialog();
       toast('复习设置已保存');
     } catch (error) {
@@ -1562,6 +1743,9 @@
     const free = reviewMode === 'free';
     if (helpTitleEl) helpTitleEl.textContent = tr(free ? '自由复习' : '怎么复习');
     if (scheduledHelpEl) scheduledHelpEl.hidden = free;
+    scheduledHelpEl.querySelectorAll('[data-simple],[data-advanced]').forEach(item => {
+      item.hidden = item.hasAttribute('data-simple') === advanced();
+    });
     if (freeHelpEl) freeHelpEl.hidden = !free;
     enterDialog(helpDialogEl);
   }
@@ -1656,18 +1840,50 @@
     finally { if (trigger) trigger.disabled = false; }
   }
 
-  function openDialog(cardId) {
+  function openDialog(cardId,detail) {
     if (!dialogEl || !formEl) return;
     if (!libraryLoaded) {
       loadLibrary(false).then((ok) => { if (ok) openDialog(cardId); });
       return;
     }
+    if(cardId && compactLibrary && !detail){
+      const generation=sessionGeneration;
+      requestPractice({action:'details',ids:[cardId]}).then(data=>{
+        if(generation===sessionGeneration && data.cards.length)openDialog(cardId,data.cards[0]);
+      }).catch(err=>toast(err.message,'error'));
+      return;
+    }
     clearTimeout(dialogCloseTimer);
-    const card = cardId ? libraryCards.find((item) => item.id === cardId) : null;
+    const card = detail || (cardId ? libraryCards.find((item) => item.id === cardId) : null);
     formEl.reset();
     formControl('id').value = card ? card.id : '';
-    formControl('prompt').value = card ? card.prompt : '';
-    formControl('answer').value = card ? card.answer : '';
+    formControl('prompt').value = card ? card.original ?? card.prompt : '';
+    formControl('answer').value = card ? card.solution ?? card.answer : '';
+    formControl('kind').value = card?.type || 'basic';
+    formControl('choices').value = card?.options || '';
+    formControl('source').value = card?.source || '';
+    let ref;
+    try {ref=JSON.parse(card?.source);} catch {}
+    const sync=actionButton('sync-source');
+    const unlink=actionButton('unlink');
+    unlink.hidden=!card?.source;
+    sync.hidden=!(ref?.kind==='canvas'||ref?.kind==='note'&&ref.length>0);
+    unlink.onclick=()=>{formControl('source').value='';sync.hidden=unlink.hidden=true;};
+    sync.onclick=async()=>{
+      const source=card.source;
+      try {
+        const data=await readJson((ref.kind==='note'?'/api/note?path=':'/api/load?path=')+encodeURIComponent(ref.path));
+        if(formControl('id').value!==card.id || source!==formControl('source').value || !dialogIsOpen(dialogEl))return;
+        const node=data.data?.nodes?.find(n=>n.id===ref.id);
+        const text=ref.kind==='note'?data.content.slice(ref.from,ref.from+ref.length):node?.text||node?.body;
+        if(!text)throw new Error(tr('来源不可用'));
+        if(window.confirm(tr('确认将下列内容放入答案？保存卡片后生效。')+'\n\n'+String(text).slice(0,500))){
+          formControl('answer').value=text;
+        }
+      } catch(err){toast(err.message,'error');}
+    };
+    controls.sync(formControl('kind'));
+    updateFormat();
     formControl('notes').value = card ? card.notes : '';
     syncLibraryOrganizers();
     formControl('deckName').value = card && deckById(card.deckId) ? card.deckName : '';
@@ -1711,6 +1927,8 @@
     const id = String(formControl('id').value || '').trim();
     const payload = {
       id: id,
+      type: formControl('kind').value, source:formControl('source').value,
+      options:formControl('choices').value,
       prompt: formControl('prompt').value,
       answer: formControl('answer').value,
       notes: formControl('notes').value,
@@ -1722,7 +1940,13 @@
     saveEl.classList.add('is-saving');
     saveEl.setAttribute('aria-busy', 'true');
     try {
-      await post(id ? '/api/review-card-update' : '/api/review-card-create', payload);
+      try {
+        await post(id ? '/api/review-card-update' : '/api/review-card-create', payload);
+      } catch(error){
+        if(!id || !Array.isArray(error.variants))throw error;
+        if(!window.confirm(tr('此次修改会删除派生卡及其学习进度，是否继续？')+' × '+error.variants.length))return;
+        await post('/api/review-card-update',{...payload,confirmVariants:error.variants});
+      }
       closeDialog();
       await Promise.all([loadPool(true), loadLibrary(true)]);
       if (reviewMode === 'free' && viewMode === 'session') await ensureFreeReview(false);
@@ -1891,12 +2115,36 @@
     }
   }
 
+  // The same buttons survive card changes. A fresh press on the next card can
+  // still belong to the browser's multi-click sequence at this screen position.
+  let reviewPress = null;
+  actionsEl.addEventListener('pointerdown', event => {
+    const button = event.target.closest('.review-action');
+    reviewPress = event.button === 0 && button ? {
+      button, card: current, feedback, generation: sessionGeneration,
+      locked: button.getAttribute('aria-disabled') === 'true',
+    } : null;
+  });
+  actionsEl.addEventListener('pointercancel', () => { reviewPress = null; });
+  window.addEventListener('blur', () => { reviewPress = null; });
+
   root.addEventListener('click', (event) => {
     const button = event.target.closest('button');
     const action = button && button.dataset.action;
     if (!action) return;
-    if ((event.ctrlKey || event.metaKey || event.altKey) && (ratingButtons.includes(button) || nextButtons.includes(button))) {
-      event.preventDefault(); return;
+    if (ratingButtons.includes(button) || nextButtons.includes(button)) {
+      const press = reviewPress;
+      reviewPress = null;
+      if (event.ctrlKey || event.metaKey || event.altKey || button.getAttribute('aria-disabled') === 'true') {
+        event.preventDefault(); return;
+      }
+      // Keyboard activation has no pointer press. Never carry a held click
+      // across a save, a feedback step or a change of card.
+      if (event.detail > 0 && (!press || press.locked || press.button !== button ||
+          press.card !== current || press.feedback !== feedback || press.generation !== sessionGeneration)) return;
+      if (action === 'review-next') skipCard();
+      else mark(grades[ratingButtons.indexOf(button)]);
+      return;
     }
     if (action === 'review-mark-retry') { if (pendingRating) submitRating(pendingRating); return; }
     if (action === 'review-show-scheduled') { showMode('scheduled'); return; }
@@ -1927,12 +2175,19 @@
     if (action === 'review-deck-dialog-close') { closeDeckDialog(); return; }
     if (action === 'review-deck-delete') { deleteCurrentDeck(); return; }
     if (action === 'review-batch-delete') { deleteSelectedCards(); return; }
+    if (action === 'review-selected' && selectedCardIds.size) {
+      const ids=[...selectedCardIds];
+      showMode('scheduled');
+      loadPool(false).then(ok=>{if(ok && scheduledVisible())runPractice({action:'start',kind:'custom',ids,size:ids.length});});
+      return;
+    }
     if (action === 'review-show-answer') { toggleAnswer(); return; }
-    if (event.detail > 1 && (ratingButtons.includes(button) || nextButtons.includes(button))) return;
-    if (action === 'review-next') skipCard();
-    else if (action === 'review-remembered') mark('remembered');
-    else if (action === 'review-vague') mark('vague');
-    else if (action === 'review-forgot') mark('forgot');
+    if (action === 'review-edit-here' && current) { openDialog(current.id); return; }
+    if (action === 'review-focus') { root.classList.toggle('review-focused'); return; }
+    if (action === 'review-exit') { rememberSession(''); loadPool(true); return; }
+    if (button.dataset.group) { runPractice({action:'start',kind:button.dataset.group,session:practice?.session}); return; }
+    if (['review-special','review-weak','review-stats','review-history'].includes(action)) { openTools(action); return; }
+    if (['review-flag','review-later','review-undo'].includes(action)) { changeCard(action.slice(7)); return; }
   });
 
   if (formEl) formEl.addEventListener('submit', (event) => {
@@ -2013,7 +2268,7 @@
       controls.refresh();
       if (viewMode === 'session') {
         if (current && feedback) {
-          updateCardMetadata(); updateStats(); updateSessionProgress(); updateRatingGate(); syncQuestionHint();
+          updateCardMetadata(); updateStats(); updateSessionProgress(); updateRatingGate();
           if (!String(current.answer || '').trim()) setText(answerRevealEl, tr('未填写答案'));
         } else if (current) renderCard(current);
         else renderEmpty();
@@ -2030,6 +2285,11 @@
   document.addEventListener('keydown', (event) => {
     if (importController?.isOpen) return;
     if (event.isComposing || event.keyCode === 229 || event.defaultPrevented || controls.contains(event.target)) return;
+    if (toolsDialog.open) return;
+    if ((event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase()==='z' && scheduledVisible()
+        && lastUndo && !practice && !event.repeat && !event.target.closest('input,textarea,[contenteditable],dialog,[role=dialog]')) {
+      event.preventDefault(); changeCard('undo'); return;
+    }
     if (event.ctrlKey || event.metaKey || event.altKey || document.hidden || document.documentElement.dataset.desktopMinimized === '1') return;
     if (event.key === 'Escape') {
       if (dialogIsOpen(dialogEl)) { closeDialog(); return; }
@@ -2063,9 +2323,12 @@
     }
     if (event.code === 'Space') { event.preventDefault(); toggleAnswer(); return; }
     if (reviewMode === 'free' && event.key === '1') { event.preventDefault(); toggleAnswer(); return; }
-    if (reviewMode === 'scheduled' && event.key === '1') { event.preventDefault(); mark('remembered'); return; }
-    if (reviewMode === 'scheduled' && event.key === '2') { event.preventDefault(); mark('vague'); return; }
-    if (reviewMode === 'scheduled' && event.key === '3') { event.preventDefault(); mark('forgot'); return; }
+    if (reviewMode === 'scheduled' && /^[1-4]$/.test(key)) {
+      const grade = activeGrades()[Number(key)-1];
+      if (grade) { event.preventDefault(); mark(grade); }
+      return;
+    }
+    if (key==='e' && !event.repeat) { event.preventDefault(); openDialog(current.id); return; }
     const shortcutKey = event.key.toLowerCase();
     if (shortcutKey === 'n' || (reviewMode === 'free' && shortcutKey === 'd')) {
       event.preventDefault();
@@ -2075,7 +2338,7 @@
 
   async function activateReview() {
     syncLibraryVisibility();
-    const ok = await loadPool(false);
+    const ok = await loadPool(!!(nextTime && !current && !practice && Date.parse(nextTime)<=Date.now()));
     if (!ok) return false;
     if (reviewMode === 'free' && (!freeInitialized || !libraryLoaded || freeCurrentId !== (current && current.id))) {
       return ensureFreeReview(false);
@@ -2091,11 +2354,366 @@
     return results;
   }
 
+  const toolsDialog = document.createElement('dialog');
+  const scratch=root.querySelector('.review-scratch');
+  try { scratch.open=localStorage.getItem('canvas:reviewDraftOpen:v1')==='1'; } catch {}
+  scratch.addEventListener('toggle',()=>{
+    try { localStorage.setItem('canvas:reviewDraftOpen:v1',scratch.open?'1':'0'); } catch {}
+  });
+  toolsDialog.className = 'review-tools-dialog';
+  toolsDialog.setAttribute('closedby','any');
+  root.append(toolsDialog);
+  const requestPractice = payload => post('/api/review-practice',payload);
+  async function linkGoal(task,title) {
+    const modal=element(document.body,'dialog');
+    modal.className='review-tools-dialog';
+    modal.onclose=()=>modal.remove();
+    const head=element(modal,'header');
+    element(head,'strong',title);element(head,'button','×',()=>modal.close());
+    const body=element(modal,'section');
+    modal.showModal();
+    try {
+      const data=await requestPractice({action:'goals',task});
+      const select=element(body,'select');
+      select.add(new Option(tr('未关联'),''));
+      for (const d of data.decks)select.add(new Option(d.name+' · '+tr('待复习')+' '+d.due+' / '+d.n,d.id,false,!!d.linked));
+      element(body,'button',tr('保存'),async()=>{
+        try {await requestPractice({action:'link',task,deck:select.value});modal.close();}
+        catch(e){element(body,'p',e.message);}
+      });
+    } catch(e){element(body,'p',e.message);}
+  }
+  const sessionKey = ()=>'canvas:reviewPractice:v1:'+scopeKey();
+  function savedSession() {
+    try { return localStorage.getItem(sessionKey()); } catch { return ''; }
+  }
+  function rememberSession(id) {
+    try { if (id) localStorage.setItem(sessionKey(),id); else localStorage.removeItem(sessionKey()); } catch {}
+  }
+  function practiceButtons() {
+    const link = (kind,label)=>'<button type="button" data-action="review-start" data-group="'+kind+'">'+tr(label)+'</button>';
+    const wrong = practice?.done.some(v=>v==='forgot'||v==='vague');
+    return (nextTime ? '<span>'+tr('下次补练')+' '+nextTime.slice(11,16)+'</span>' : '')+
+      '<button type="button" class="review-empty-cta" data-action="review-start" data-group="'+(learned?'mixed':'early')+'">'+
+      tr(learned?'再来一组 →':'提前学习新卡')+'</button><div class="review-extra-links">'+
+      (wrong ? link('retry','重练薄弱项') : learned ? link('weak','巩固薄弱项') : '')+
+      '<button type="button" data-action="review-show-free">'+tr('自由复习')+'</button></div>';
+  }
+  async function runPractice(payload, reviewAfter = false) {
+    if (practiceBusy || marking || pendingRating || reviewMode!=='scheduled') return;
+    if (loadedDay!==todayStr()) { await loadPool(true);return; }
+    const generation = sessionGeneration;
+    practiceBusy = true;
+    if (!reviewAfter && payload.action === 'answer') contentEl.classList.add('review-advancing');
+    const trigger=emptyEl.querySelector('.review-empty-cta');
+    const label=trigger?.textContent;
+    if(trigger){trigger.disabled=true;setText(trigger,tr('正在选卡…'));}
+    updateRatingGate();
+    try {
+      const data = await requestPractice(payload);
+      if (generation!==sessionGeneration || data.day!==todayStr() || data.scope!==scopeKey()) return;
+      practice = data;
+      syncScopeSelect();
+      clearTimeout(examTimer);
+      if (data.cards.length && data.deadline) examTimer=setTimeout(()=>{
+        if (practice===data) runPractice({action:'resume',session:data.session});
+      },Math.max(100,Date.parse(data.deadline)-Date.now()+200));
+      rememberSession(data.cards.length ? data.session : '');
+      if (payload.action==='answer' && !data.expired) extraToday++;
+      if (reviewAfter && !data.expired && current?.id === payload.cardId) {
+        beginFeedback('rating', true);
+        updateStats();
+        updateSessionProgress();
+      } else renderCard(data.cards[0]);
+    } catch (error) {
+      if (generation!==sessionGeneration) return;
+      if (error.status===400 && payload.action==='resume') rememberSession('');
+      if (payload.action!=='resume') toast(error.message,'error');
+      if (loadedDay!==todayStr()) await loadPool(true);
+    } finally {
+      if(trigger?.isConnected){trigger.disabled=false;setText(trigger,label);}
+      contentEl.classList.remove('review-advancing');
+      practiceBusy=false; updateRatingGate();
+    }
+  }
+  async function changeCard(action,id=current?.id) {
+    if (marking || pendingRating || practiceBusy || loading) return;
+    const generation = sessionGeneration;
+    try {
+      await requestPractice({action,cardId:id,requestId:lastUndo});
+      if (generation!==sessionGeneration) return;
+      if (action==='flag' && current?.id===id) {
+        current.flagged=!current.flagged;
+        setText(actionButton('flag'),tr(current.flagged?'★ 疑难':'☆ 疑难'));
+      } else {
+        lastUndo=''; libraryLoaded=false;
+        await loadPool(true);
+      }
+    } catch (err) { toast(err.message,'error'); }
+  }
+  function element(parent,tag,text,click) {
+    const node = document.createElement(tag);
+    if (text!=null) node.textContent=text;
+    if (tag==='button') node.type='button';
+    if (click) node.addEventListener('click',click);
+    parent.append(node);
+    return node;
+  }
+  async function openTools(mode) {
+    toolsDialog.replaceChildren();
+    const head = element(toolsDialog,'header');
+    element(head,'strong',tr(mode==='review-stats'?'统计':mode==='review-weak'?'疑难':'专项练习'));
+    element(head,'button','×',()=>toolsDialog.close()).setAttribute('aria-label',tr('关闭'));
+    toolsDialog.showModal();
+    const body = element(toolsDialog,'section');
+    const field = (name,value,type='number')=>{
+      const label=element(body,'label',tr(name));
+      const input=element(label,'input'); input.type=type; input.value=value;
+      return input;
+    };
+    const start = async options=>{
+      toolsDialog.close();
+      if (reviewMode!=='scheduled') { showMode('scheduled'); await loadPool(false); }
+      await runPractice({action:'start',...options});
+    };
+    try {
+      if(mode==='review-history' && current){
+        head.firstChild.textContent=tr('历史');
+        const data=await requestPractice({action:'history',cardId:current.id});
+        if (!toolsDialog.open || !body.isConnected) return;
+        if(!data.items.length)element(body,'p',tr('暂无记录'));
+        for(const item of data.items)element(body,'div',item.reviewed_at.replace('T',' ')+'　'+
+          tr(['忘记','困难','记得','轻松'][grades.indexOf(item.rating)])+' → '+item.next_due_on);
+        return;
+      }
+      if (mode==='review-special') {
+        const size=field('题数',reviewSettings.sessionLimit);
+        const tag=field('标签（可选）','','text');
+        const since=field('创建于此日或之后','','date');
+        const maturity=element(element(body,'label',tr('熟练度')),'select');
+        for(const name of ['全部','生','疑','熟'])maturity.add(new Option(tr(name),name==='全部'?'':name));
+        const mistakes=field('仅近七天答错','','checkbox');
+        const kind=element(element(body,'label',tr('题型')),'select');
+        kind.add(new Option(tr('全部'),''));
+        for (const item of formControl('kind').options) kind.add(new Option(item.text,item.value));
+        const duration=field('考试时长（分钟）',30);
+        const date=field('考试日期','','date');
+        const plan=element(body,'p');
+        date.onchange=()=>{plan.textContent=tr('每日建议练习')+' '+Math.ceil(activeCount/Math.max(1,Math.ceil((Date.parse(date.value)-Date.now())/86400000)));};
+        for (const [type,label] of [['custom','开始练习'],['exam','限时考试']]) {
+          element(body,'button',tr(label),()=>start({kind:type,size:Number(size.value),tag:tag.value.trim(),
+            type:kind.value,minutes:Number(duration.value),since:since.value,
+            maturity:maturity.value,mistakes:mistakes.checked}));
+        }
+        element(body,'button',tr('自由复习'),()=>{toolsDialog.close();showMode('free');});
+        return;
+      }
+      const data = await requestPractice({action:'stats'});
+      if (!toolsDialog.open || !body.isConnected) return;
+      if (mode==='review-weak') {
+        element(body,'p',tr('最近 30 天的困难、遗忘和手动标记'));
+        element(body,'button',tr('巩固薄弱项'),()=>start({kind:'weak'}));
+        for (const card of data.weak) {
+          const row=element(body,'div');
+          element(row,'button',(card.flagged?'★ ':'')+card.prompt+' · '+card.n,()=>{toolsDialog.close();openDialog(card.id);});
+          element(row,'button',tr('提前复习'),()=>{toolsDialog.close();changeCard('early',card.id);});
+        }
+        return;
+      }
+      const sum = (rows,key)=>rows.reduce((s,r)=>s+r[key],0);
+      const n=sum(data.days,'n');
+      element(body,'h3',tr('近 30 天首答记忆率')+'　'+(n?Math.round(sum(data.days,'ok')*100/n)+'%':'—'));
+      element(body,'p',tr('预计记忆保持率')+' '+(data.recall==null?'—':Math.round(data.recall*100)+'%')+
+        '　'+tr('平均答题用时')+' '+(data.duration?Math.round(data.duration/100)/10+'s':'—'));
+      element(body,'p',[['生',0,0],['疑',1,2],['熟',3,5]].map(([label,lo,hi])=>
+        tr(label)+' '+sum(data.levels.filter(r=>r.level>=lo&&r.level<=hi),'n')).join('　'));
+      const heat=element(body,'div');heat.className='review-heatmap';
+      const peak=Math.max(1,...data.days.map(r=>r.n));
+      const dayKey=offset=>{
+        const d=new Date();d.setDate(d.getDate()+offset);
+        return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
+      };
+      for(let i=-29;i<=0;i++){
+        const day=dayKey(i),n=data.days.find(r=>r.day===day)?.n||0;
+        const item=element(heat,'span');item.title=day+' · '+n;item.style.opacity=String(.12+.88*n/peak);
+      }
+      const bars=(title,rows)=>{
+        element(body,'strong',tr(title));
+        const max=Math.max(1,...rows.map(r=>r.n));
+        const box=element(body,'div'); box.className='review-bars';
+        for(const r of rows){
+          const bar=element(box,'span',r.n);
+          bar.style.height=(18+64*r.n/max)+'px';
+          bar.title=r.day+' · '+r.n;
+        }
+        if(!rows.length) element(box,'small',tr('暂无记录'));
+      };
+      const dates=Array.from({length:30},(_,i)=>dayKey(i+1));
+      const future=dates.map(day=>({day,n:data.forecast.find(r=>r.day===day)?.n||0}));
+      element(body,'p',tr('未来 7 天')+' · '+sum(future.slice(0,7),'n')+'　'+tr('未来 30 天到期')+' · '+sum(future,'n'));
+      bars('未来 30 天到期',data.forecast);
+      drawForecast(body.querySelector('.review-bars'),future);
+      for(const [title,rows] of [['正式评分',data.ratings],['额外练习',data.practice]]){
+        element(body,'p',tr(title)+'　'+rows.map(r=>tr(['忘记','困难','记得','轻松'][grades.indexOf(r.rating)])+' '+r.n).join(' · '));
+      }
+      for(const deck of data.decks) element(body,'div',deck.name+'　'+deck.n+' · '+Math.round(deck.rate*100)+'%');
+      const limit=field('每日新卡上限',data.policy.new_limit);
+      const retention=field('目标保持率 (%)',Math.round(data.policy.retention*100));
+      element(body,'button',tr('用本地历史校准记忆衰减'),async()=>{
+        try {
+          const fit=await requestPractice({action:'calibrate'});
+          element(body,'p','FSRS · '+fit.samples+'　'+fit.before+' → '+fit.after);
+        } catch(error){element(body,'p',error.message);}
+      });
+      element(body,'button',tr('保存设置'),async()=>{
+        try {
+          await requestPractice({action:'policy',limit:Number(limit.value),retention:Number(retention.value)/100});
+          if (body.isConnected && toolsDialog.open) toolsDialog.close();
+          await loadPool(true);
+        } catch(error){element(body,'p',error.message);}
+      });
+    } catch(error){element(body,'p',error.message);}
+  }
+
+  let chartsReady;
+  async function drawForecast(box,rows){
+    if(!window.echarts){
+      chartsReady ||= new Promise(resolve=>{
+        const script=document.createElement('script');
+        script.src='vendor/echarts/echarts.min.js';
+        script.onload=script.onerror=resolve;
+        document.head.append(script);
+      });
+      await chartsReady;
+    }
+    if(!toolsDialog.open || !box.isConnected || !window.echarts || !box.clientWidth)return;
+    box.replaceChildren();box.style.display='block';box.style.height='145px';
+    const chart=window.echarts.init(box,null,{renderer:'svg'});
+    chart.setOption({animation:false,grid:{left:38,right:10,top:10,bottom:28},
+      xAxis:{type:'category',data:rows.map(r=>r.day.slice(5))},yAxis:{type:'value',minInterval:1},
+      tooltip:{trigger:'axis',renderMode:'richText'},series:[{type:'bar',data:rows.map(r=>r.n),itemStyle:{color:'#759b85',borderRadius:[4,4,0,0]}}]});
+    const observer=new ResizeObserver(()=>{if(box.clientWidth)chart.resize();});observer.observe(box);
+    toolsDialog.addEventListener('close',()=>{observer.disconnect();chart.dispose();},{once:true});
+  }
+  const response = root.querySelector('.review-response');
+  const mask = root.querySelector('[data-role="review-mask"]');
+  const canvas = mask.querySelector('canvas');
+  let checkResponse = ()=>{}, restoreMask = ()=>{}, maskImage, startPoint;
+  function paintMask(target,image,rect) {
+    const scale=Math.min(1,1000/image.width);
+    target.width=Math.round(image.width*scale); target.height=Math.round(image.height*scale);
+    const ctx=target.getContext('2d'); ctx.drawImage(image,0,0,target.width,target.height);
+    if (rect) {
+      ctx.fillStyle='#848d84';
+      const values=rect.split(',').map((v,i)=>Number(v)*(i%2?target.height:target.width));
+      for(let i=0;i<values.length;i+=4)ctx.fillRect(...values.slice(i,i+4));
+    }
+  }
+  function updateFormat() {
+    const kind=formControl('kind').value;
+    root.querySelector('[data-role="review-choices"]').hidden=!['single','multiple','order'].includes(kind);
+    mask.hidden=kind!=='mask';
+    const hints={cloze:'示例 {{c1::关键词}}，同编号同时隐藏',boolean:'答案填写正确或错误',order:'按正确顺序填写选项',
+      single:'答案填写选项原文',multiple:'答案每行一个选项原文',mask:'拖动框选，可添加多个遮挡区域',reverse:'自动生成正反两张卡'};
+    setText(root.querySelector('[data-role="review-format"]'),tr(hints[kind]||''));
+    if (!mask.hidden) {
+      const [src,rect]=formControl('choices').value.split('|');
+      maskImage=null; canvas.width=1;
+      if(src.startsWith('data:image/png;base64,')){
+        const image=new Image();
+        image.onload=()=>{maskImage=image;paintMask(canvas,image,rect);};
+        image.src=src;
+      }
+    }
+  }
+  formControl('kind').addEventListener('change',updateFormat);
+  mask.querySelector('input').onchange=async event=>{
+    const file=event.target.files[0]; if(!file) return;
+    const image=await createImageBitmap(file);
+    paintMask(canvas,image);
+    formControl('choices').value=canvas.toDataURL()+'|'; image.close(); updateFormat();
+  };
+  function point(e){const r=canvas.getBoundingClientRect();return [(e.clientX-r.left)/r.width,(e.clientY-r.top)/r.height].map(v=>Math.min(1,Math.max(0,v)));}
+  canvas.onpointerdown=e=>{canvas.setPointerCapture(e.pointerId);startPoint=point(e);};
+  canvas.onpointerup=e=>{
+    if(!maskImage||!startPoint)return;
+    const [x,y]=point(e),[a,b]=startPoint;startPoint=null;
+    if(Math.abs(x-a)<.01||Math.abs(y-b)<.01)return;
+    const field=formControl('choices');
+    field.value+=(field.value.endsWith('|')?'':',')+[Math.min(a,x),Math.min(b,y),Math.abs(x-a),Math.abs(y-b)].map(n=>n.toFixed(5)).join(',');
+    paintMask(canvas,maskImage,field.value.split('|')[1]);
+  };
+  function renderResponse() {
+    const card=current,kind=card.type;
+    response.replaceChildren();
+    const typeBadge = root.querySelector('[data-role="review-kind"]');
+    const typeLabel = Array.from(formControl('kind').options).find(o=>o.value===kind)?.text;
+    typeBadge.hidden = !typeLabel || kind === 'basic';
+    setText(typeBadge,typeLabel || '');
+    setText(actionButton('flag'),tr(card.flagged?'★ 疑难':'☆ 疑难'));
+    actionButton('later').hidden=!!practice || reviewMode==='free';
+    let read, image;
+    restoreMask = ()=>{};
+    if(kind==='input'){
+      const field=element(response,'input'); field.placeholder=tr('输入答案'); read=()=>field.value.trim();
+    } else if(['single','multiple','boolean','order'].includes(kind)){
+      const choices=card.options.split('\n'), chosen=[];
+      if(kind==='order')for(let i=choices.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[choices[i],choices[j]]=[choices[j],choices[i]];}
+      for(const choice of choices){
+        const b=element(response,'button',choice,()=>{
+          if(!['order','multiple'].includes(kind))chosen.length=0;
+          if(chosen.includes(choice))chosen.splice(chosen.indexOf(choice),1);else chosen.push(choice);
+          Array.from(response.querySelectorAll('button')).forEach((btn,i)=>{
+            const pos=chosen.indexOf(choices[i]);btn.setAttribute('aria-pressed',String(pos>=0));
+            btn.textContent=(kind==='order'&&pos>=0?(pos+1)+' · ':'')+choices[i];
+          });
+        }); b.setAttribute('aria-pressed','false');
+      }
+      read=()=> (kind==='multiple'?[...chosen].sort():chosen).join('\n');
+    } else if(kind==='mask'){
+      const [src,rect]=card.options.split('|'); const target=element(response,'canvas');
+      image=new Image(); image.onload=()=>paintMask(target,image,answerRevealed?'':rect); image.src=src;
+      restoreMask = ()=>{ if(image.naturalWidth) paintMask(target,image,rect); };
+    }
+    response.hidden=!response.childElementCount;
+    let resultText;
+    checkResponse=firstReveal=>{
+      if(image?.naturalWidth)paintMask(response.querySelector('canvas'),image,'');
+      if(read){
+        const correct=kind==='multiple'?card.answer.split('\n').sort().join('\n'):card.answer.trim();
+        if (firstReveal || !resultText?.isConnected) {
+          resultText = document.createTextNode('');
+          answerRevealEl.prepend(resultText);
+        }
+        resultText.data = tr(read()===correct?'✓ 回答正确':'请核对答案')+'　';
+      }
+      if(firstReveal && card.source){
+        let ref;
+        try { ref=JSON.parse(card.source); } catch {}
+        if(ref?.path && ['canvas','note','pdf'].includes(ref.kind)){
+          element(answerRevealEl,'button',tr('来源')+' · '+String(ref.name||ref.path).split(/[\\/]/).pop()+' ↗',async()=>{
+            if(ref.kind==='canvas')location.assign('editor.html?file='+encodeURIComponent(ref.path)+'&node='+encodeURIComponent(ref.id));
+            else {
+              await window.RelatumStartWorkspace.set('notes');
+              await window.CanvasNoteWorkspace?.reviewSource(ref);
+            }
+          });
+        }else if(ref?.kind==='sticky'){
+          element(answerRevealEl,'button',tr('速记')+' ↗',()=>{
+            document.querySelector('.left-spine [data-action="notes-view"]')?.click();
+            window.CanvasNotes?.reviewSource(ref);
+          });
+        }else element(answerRevealEl,'small',tr('来源')+' · '+card.source);
+      }
+    };
+  }
   controls.enhanceAll();
   root.dataset.reviewMode = reviewMode;
   syncPrimaryModeControls();
   updateRatingGate();
   window.CanvasReview = {
+    linkGoal,
+    invalidate() { loaded=false; libraryLoaded=false; cancelPreload(); preloadPromise=null; },
     activate: activateReview,
     reload: reloadReview,
   };
@@ -2105,6 +2723,7 @@
     if (!event.detail || event.detail.current !== 'review') {
       sessionGeneration++; statsSequence++;
       importOpenSequence++;
+      toolsDialog.close();root.classList.remove('review-focused');
       importController?.close();
       controls.close();
       clearTransientMotion();

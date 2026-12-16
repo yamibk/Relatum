@@ -7175,6 +7175,15 @@
       return button;
     });
     items.push(separator(), ...['cut', 'copy', 'paste', 'paste-plain', 'select-all'].map(bodyCommandButton));
+    if (window.RelatumReviewCapture && state.current) {
+      const {doc,selection}=liveEditor.view.state, {from,to}=selection.main;
+      const text=from===to?doc.lineAt(payload.headingPosition??from).text:doc.sliceString(from,to);
+      const path=state.current.path;
+      if(text.trim())items.push(contextButton(language()==='en'?'Add to review':'加入复习',()=>{
+        const start=from===to?doc.lineAt(payload.headingPosition??from).from:from;
+        window.RelatumReviewCapture([{answer:text,source:{kind:'note',path,from:start,length:text.length}}]);
+      }));
+    }
     if (Number.isInteger(payload.headingPosition)) {
       const doc = liveEditor.view.state.doc, line = doc.lineAt(payload.headingPosition);
       if (liveEditor.headingSession.headingAt(line.from) || /^ {0,3}#{1,6}[ \t]+\S/.test(line.text)
@@ -8467,6 +8476,14 @@
   initializeEditor(); renderTabs(); updateEditorVisibility(); renderLinks(); renderLibraryPreferences(); updateSidePanel(); updateFocusToggle(); updateImageTextTools(); syncNoteSettingsFontScale(); renderNoteShortcutSettings();
   updateBrowserControls();
   window.CanvasNoteWorkspace = { activate, deactivate, preload, preloadGraph, flushSave, toggleCanvasPanel,
+    async reviewSource(source) {
+      if(!state.active || typeof source.path!=='string')return;
+      if(source.kind==='pdf')return openAttachment('pdf',source);
+      await openNote(source.path);
+      if(state.current?.path===source.path && liveEditor?.view && Number.isInteger(source.from)){
+        liveEditor.view.dispatch({selection:{anchor:Math.max(0,Math.min(source.from,liveEditor.view.state.doc.length))},scrollIntoView:true});
+      }
+    },
     refresh: (announce) => triggerExternalSync({ announce: !!announce }),
     get backgroundBusy() { return !!(state.importRunning || state.openingPath || noteMovePromise || editorInputPending()); },
     get dirty() { return hasPendingEdits() || !!window.RelatumNoteCanvas?.dirty; },

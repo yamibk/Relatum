@@ -30,6 +30,7 @@ const old = name => execFileSync('git', ['show', baseline + ':assets/' + name], 
     await api('/api/review-import', { batchId: 'performance-fixture-0001', duplicateMode: 'skip', skipInvalid: false,
       rows: Array.from({ length: 22 }, (_, i) => ({ sourceRow: i + 1, prompt: 'Performance word ' + i, answer: 'Answer ' + i, notes: '', tags: [] })) });
     await api('/api/review-settings', { scopeMode: 'all', scopeDeckId: '', sessionLimit: 10, orderMode: 'due' });
+    await api('/api/review-practice',{action:'policy',limit:50,retention:.9});
     browser = await chromium.launch({ headless: true, ...(process.env.RELATUM_EDGE_PATH ? { executablePath: process.env.RELATUM_EDGE_PATH } : {}) });
     report.environment = { browser: browser.version(), node: process.version, viewport: '1280x900 CSS px, DPR 1', rounds: 3 };
     const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
@@ -37,6 +38,8 @@ const old = name => execFileSync('git', ['show', baseline + ':assets/' + name], 
       localStorage.setItem('canvas:startWorkspace:v1', 'canvas'); localStorage.setItem('canvas:startTheme', 'light');
       localStorage.setItem('canvas:toolbarLanguage', 'zh-CN'); localStorage.setItem('canvas:hideSpecialPages', '0');
       localStorage.setItem('canvas:reviewMode:v1', 'scheduled');
+      localStorage.setItem('canvas:reviewQuick:v1','1');
+      localStorage.setItem('canvas:reviewDraftOpen:v1','1');
     });
     const page = await context.newPage(), errors = [];
     page.on('pageerror', error => errors.push(error.message)); page.setDefaultTimeout(15000);
@@ -120,7 +123,7 @@ const old = name => execFileSync('git', ['show', baseline + ':assets/' + name], 
     await page.keyboard.press('Enter'); assert.notEqual(await prompt.textContent(), second);
     for (let i = 0; i < 9; i++) {
       const before = Number(await page.locator('[data-role="review-seen"]').textContent());
-      await page.keyboard.press('1');
+      await page.keyboard.press('3');
       await page.waitForFunction(value => Number(document.querySelector('[data-role="review-seen"]').textContent) === value, before + 1);
       await page.waitForFunction(() => document.querySelector('.review-embedded').dataset.reviewPhase === 'feedback');
       await page.keyboard.press('Enter');

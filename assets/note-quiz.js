@@ -88,6 +88,13 @@
         reset = makeAction('reset', text('重做', 'Try again')); reset.hidden = true;
         reset.addEventListener('click', () => { if (!current()) return; options.session.set(options.notePath, currentRange(), model.fingerprint, null); radios[0].focus({ preventScroll: true }); refresh(); });
         root.append(question, group, feedback, reset); refresh();
+        if(window.RelatumReviewCapture && options.notePath){
+          const add=document.createElement('button');add.type='button';add.textContent=text('加入复习','Add to review');
+          add.onclick=()=>window.RelatumReviewCapture([{type:'single',prompt:model.question,
+            options:model.choices.join('\n'),answer:model.choices[model.answer],
+            source:{kind:'note',path:options.notePath,from:currentRange().from}}]);
+          root.append(add);
+        }
       }
       if (options.onEdit) {
         edit = makeAction('edit', text('编辑题目', 'Edit question'));

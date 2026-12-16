@@ -424,6 +424,7 @@ export function createAnnotationTools({ copy, button, current, confirmReload, no
     get color() { return color.value; },
     get width() { return Number(thickness.value); },
     get selected() { return selected; },
+    get selectedRecord() { return session?.get(selected); },
     setDraft(commit) { settle(); draft = commit; },
     clearDraft(commit) { if (draft === commit) draft = null; },
     setResizeCancel(cancel) { cancelResize = cancel; },

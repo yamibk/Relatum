@@ -964,6 +964,12 @@
               </label>
               <span class="review-session-progress" data-role="review-session-progress">本轮完成 0 / 0</span>
               <div class="review-session-tools">
+                <button type="button" data-action="review-undo" hidden>撤销</button>
+                <button type="button" data-action="review-exit" hidden>结束加练</button>
+                <button type="button" data-action="review-special">专项练习</button>
+                <button type="button" data-action="review-weak">疑难</button>
+                <button type="button" data-action="review-stats">统计</button>
+                <button type="button" data-action="review-focus">沉浸</button>
                 <button type="button" data-action="review-settings-open">设置</button>
                 <button type="button" class="review-help-button" data-action="review-help-open" aria-label="复习说明">?</button>
               </div>
@@ -978,9 +984,12 @@
               <button type="button" class="review-empty-cta" data-action="review-card-new">创建第一张卡片</button>
             </div>
             <div class="review-card-content" data-role="review-content" hidden>
-              <div class="review-free-banner" aria-hidden="true">✦ 随机无限 · 不计进度、不改间隔</div>
               <div class="review-card-meta">
-                <span>基础卡片</span>
+                <span data-role="review-kind">基础卡片</span>
+                <button type="button" data-action="review-edit-here">编辑</button>
+                <button type="button" data-action="review-history">历史</button>
+                <button type="button" data-action="review-flag">☆ 疑难</button>
+                <button type="button" data-action="review-later">明天再看</button>
                 <span data-role="review-card-deck" hidden></span>
                 <span data-role="review-card-tags" hidden></span>
                 <span data-role="review-count">尚未复习</span>
@@ -990,17 +999,23 @@
               </div>
               <h2 data-role="review-prompt" data-user-content>未命名问题</h2>
               <div class="review-body" data-role="review-notes" data-user-content hidden></div>
-              <p class="review-question" data-role="review-question-hint">想好后选择记忆程度，核对答案后再继续。</p>
-              <div class="review-answer-reveal" data-role="review-answer-reveal" data-user-content hidden></div>
-              <textarea class="review-answer" data-role="review-draft" placeholder="可选的临时自测草稿，不会保存。"></textarea>
+              <div class="review-response" hidden></div>
+              <div class="review-answer-wrap" inert>
+                <div class="review-answer-clip">
+                  <div class="review-answer-reveal" data-role="review-answer-reveal" data-user-content></div>
+                </div>
+              </div>
+              <details class="review-scratch"><summary>自测草稿</summary>
+                <textarea class="review-answer" data-role="review-draft" placeholder="可选的临时自测草稿，不会保存。"></textarea>
+              </details>
               <div class="review-actions">
                 <div class="review-rating-group" aria-label="选择记忆程度">
-                  <button type="button" class="review-action primary" data-action="review-remembered"><kbd aria-hidden="true">1</kbd><span>记得</span></button>
-                  <button type="button" class="review-action" data-action="review-vague"><kbd aria-hidden="true">2</kbd><span>模糊</span></button>
-                  <button type="button" class="review-action" data-action="review-forgot"><kbd aria-hidden="true">3</kbd><span>不会</span></button>
+                  <button type="button" class="review-action" data-action="review-forgot"><kbd>1</kbd><span>忘记</span><small></small></button>
+                  <button type="button" class="review-action" data-action="review-vague"><kbd>2</kbd><span>困难</span><small></small></button>
+                  <button type="button" class="review-action primary" data-action="review-remembered"><kbd>3</kbd><span>记得</span><small></small></button>
+                  <button type="button" class="review-action" data-action="review-easy"><kbd>4</kbd><span>轻松</span><small></small></button>
                 </div>
                 <div class="review-continue-actions">
-                  <span class="review-continue-hint" data-role="review-continue-hint" role="status" hidden>按任意键继续</span>
                   <button type="button" class="review-action ghost" data-action="review-next"><span data-role="review-next-label">再来一张</span><kbd data-role="review-next-shortcut" aria-hidden="true">N</kbd></button>
                 </div>
               </div>
@@ -1050,6 +1065,7 @@
                 <option value="suspended">暂停复习</option>
                 <option value="archived">归档</option>
               </select>
+              <button type="button" data-action="review-selected">练习所选</button>
               <button type="button" class="is-danger" data-action="review-batch-delete" data-role="review-batch-delete">删除所选</button>
             </div>
             <div class="review-library-list" data-role="review-library-list"></div>
@@ -1083,6 +1099,12 @@
               <button type="button" class="study-icon-button" data-action="review-dialog-close" aria-label="关闭">×</button>
             </header>
             <input type="hidden" name="id">
+            <label class="study-field study-field-wide"><span>题型</span>
+              <select name="kind"><option value="basic">基础问答</option><option value="reverse">双向卡</option><option value="cloze">填空题</option><option value="input">输入答案</option><option value="single">单选题</option><option value="multiple">多选题</option><option value="boolean">判断题</option><option value="order">排序题</option><option value="mask">图片遮挡</option></select>
+              <small data-role="review-format"></small>
+            </label>
+            <label class="study-field study-field-wide" hidden data-role="review-choices"><span>选项</span><textarea name="choices" rows="4" placeholder="每行一个选项"></textarea></label>
+            <div data-role="review-mask" hidden><input type="file" accept="image/png,image/jpeg,image/webp"><canvas style="width:100%;touch-action:none"></canvas></div>
             <label class="study-field study-field-wide">
               <span>问题 <small>卡片正面</small></span>
               <textarea name="prompt" rows="4" maxlength="12000" placeholder="写下一个清楚、可以作答的问题" required></textarea>
@@ -1093,6 +1115,9 @@
             </label>
             <details class="review-card-more" data-role="review-card-more">
               <summary>更多选项</summary>
+              <label class="study-field"><span>来源</span><input name="source" maxlength="2048"></label>
+              <button type="button" class="study-action" data-action="review-sync-source">从原文更新答案</button>
+              <button type="button" class="study-action" data-action="review-unlink">解除关联</button>
               <div class="review-card-more-body">
                 <label class="study-field study-field-wide">
                   <span>补充说明 <small>可选，不作为答案的一部分</small></span>
@@ -1158,6 +1183,7 @@
               </div>
               <button type="button" class="study-icon-button" data-action="review-settings-close" aria-label="关闭">×</button>
             </header>
+            <h3 data-review-scheduled-setting>复习方式</h3>
             <label class="study-field" data-review-scheduled-setting>
               <span>每轮卡片</span>
               <select name="sessionLimit">
@@ -1174,13 +1200,43 @@
                 <option value="weak">薄弱优先</option>
               </select>
             </label>
+            <label class="study-field" data-review-scheduled-setting>
+              <span>评分模式</span>
+              <select name="ratingMode">
+                <option value="simple">简洁评分</option>
+                <option value="advanced">进阶评分</option>
+              </select>
+            </label>
+            <label class="review-setting-check" data-review-scheduled-setting hidden>
+              <input type="checkbox" name="simpleAutoReveal">
+              <span><strong>自动显示答案</strong><small>直接评分后展示答案，按空格或点击“继续”换卡。</small></span>
+            </label>
+            <div class="review-advanced" data-review-scheduled-setting hidden>
+              <label class="review-setting-check">
+                <input type="checkbox" name="requireAnswer">
+                <span><strong>评分前必须查看答案</strong><small>按空格或点击“查看答案”后，才能使用四档评分。</small></span>
+              </label>
+              <label class="review-setting-check">
+                <input type="checkbox" name="afterRating">
+                <span><strong>评分后核对答案</strong><small>直接评分后展示答案，按空格或点击“继续”换卡。</small></span>
+              </label>
+              <label class="review-setting-check">
+                <input type="checkbox" name="showIntervals">
+                <span><strong>显示预计复习间隔</strong><small>仅在计划复习中显示。</small></span>
+              </label>
+            </div>
+            <h3>页面与交互</h3>
             <label class="review-setting-check">
               <input type="checkbox" name="hideTextTips" checked>
               <span><strong>关闭文字提示</strong><small>隐藏普通操作提示，错误和必要确认仍显示。</small></span>
             </label>
-            <label class="review-setting-check">
+            <label class="review-setting-check" data-review-free-setting>
               <input type="checkbox" name="autoRevealAnswer" checked>
-              <span><strong>自动显示答案</strong><small>评分或换卡后先核对答案，再点击“继续”。</small></span>
+              <span><strong>自动显示答案</strong><small>点击“下一张”核对答案，再继续。</small></span>
+            </label>
+            <label class="review-setting-check">
+              <input type="checkbox" name="doubleClickSticky">
+              <span><strong>双击空白处创建便签</strong><small>仅影响复习页，已有便签仍可编辑。</small></span>
             </label>
             <div class="study-dialog-actions">
               <span class="study-action-spacer"></span>
@@ -1204,19 +1260,23 @@
               <ol>
                 <li>先选择要复习的卡组。</li>
                 <li>在心里作答，需要时写一点临时草稿。</li>
-                <li>选择“记得、模糊、不会”，默认展开答案；核对后点击“继续”。</li>
+                <li>默认按 1 记得、2 不记得，评分后直接换卡。需要核对时，评分前按空格。</li>
               </ol>
-              <p>首次没记住的卡片会自动再出现，连续两次“记得”才算今天完成；中途没记住重新计数。</p>
-              <p>通常隔 3 张其他卡片再练，补练完成后明天巩固。草稿不会保存。</p>
+              <p>忘记的卡片会在 10 分钟后重新到期。其他评分按记忆状态安排下次复习。</p>
+              <p>完成后选择“再来一组”，优先巩固薄弱卡并穿插随机题目。额外练习不改变计划复习日期。</p>
               <div class="review-shortcuts" aria-label="复习快捷键">
                 <span><kbd>Space</kbd> 查看答案</span>
-                <span><kbd>1</kbd> 记得</span>
-                <span><kbd>2</kbd> 模糊</span>
-                <span><kbd>3</kbd> 不会</span>
+                <span data-simple><kbd>1</kbd> 记得</span>
+                <span data-simple><kbd>2</kbd> 不记得</span>
+                <span data-advanced><kbd>1</kbd> 忘记</span>
+                <span data-advanced><kbd>2</kbd> 困难</span>
+                <span data-advanced><kbd>3</kbd> 记得</span>
+                <span data-advanced><kbd>4</kbd> 轻松</span>
+                <span><kbd>Ctrl+Z</kbd> 撤销</span>
+                <span><kbd>E</kbd> 编辑</span>
                 <span><kbd>N</kbd> 换一张</span>
               </div>
-              <p>核对答案时，可按 1、2、3、N、D、空格或 Enter 继续，不会再次评分。</p>
-              <p>设置中可关闭“自动显示答案”，评分保存后直接换卡。“关闭文字提示”默认勾选，错误和必要确认仍显示。</p>
+              <p>可在设置中开启进阶评分。每日新卡上限和目标保持率在统计中设置。</p>
             </div>
             <div class="review-help-content" data-role="review-help-free" hidden>
               <ol>
@@ -1224,7 +1284,7 @@
                 <li>每张卡只用于练习；不会改变熟练度、到期日或今日统计。</li>
                 <li>默认点击“下一张”核对答案，再点击“继续”换卡；看完后会重新洗牌。</li>
               </ol>
-              <p>设置与计划复习共用两个开关；关闭“自动显示答案”后直接换卡。“关闭文字提示”默认勾选，错误和必要确认仍显示。</p>
+              <p>在自由复习设置中关闭“自动显示答案”后，可直接换卡。</p>
               <div class="review-shortcuts" aria-label="自由复习快捷键">
                 <span><kbd>Space</kbd> 查看答案</span>
                 <span><kbd>1</kbd> 查看答案</span>
@@ -1254,30 +1314,32 @@
               <p class="review-guide-lead">当前范围内，处于“复习中”且已经到期的卡片，会进入计划复习。新卡当天到期。</p>
               <section class="review-guide-section review-guide-core">
                 <h3>怎样评分</h3>
+                <p>默认按 1 记得、2 不记得，评分后直接换卡。需要核对时，评分前按空格。</p>
+                <h3>进阶评分</h3>
                 <div class="review-guide-ratings">
-                  <p><b>记得</b><span>首次记得即可完成；补练时累计连续次数。</span></p>
-                  <p><b>模糊</b><span>降一级，今天继续练。</span></p>
-                  <p><b>不会</b><span>回到初始级，今天继续练。</span></p>
+                  <p><b>忘记</b><span>10 分钟后补练</span></p>
+                  <p><b>困难</b><span>费力地答对</span></p>
+                  <p><b>记得</b><span>正常回忆</span></p>
+                  <p><b>轻松</b><span>毫不费力地答对</span></p>
                 </div>
               </section>
               <section class="review-guide-section review-guide-core">
                 <h3>何时完成</h3>
-                <p>首次没记住的卡片会自动再出现，连续两次“记得”才算今天完成；中途没记住重新计数。</p>
-                <p>通常隔 3 张其他卡片再练，补练完成后明天巩固。“今日完成”按不同卡片计数。</p>
-                <p>默认评分或换卡后先展示答案，核对后再继续；可在设置中关闭“自动显示答案”，直接换卡。最后一张也遵循此设置。</p>
+              <p>忘记的卡片会在 10 分钟后重新到期。其他评分按记忆状态安排下次复习。</p>
+              <p>完成后选择“再来一组”，优先巩固薄弱卡并穿插随机题目。额外练习不改变计划复习日期。</p>
               </section>
               <details class="review-guide-more">
                 <summary>更多说明</summary>
                 <div class="review-guide-extra">
                   <section class="review-guide-section">
                     <h3>间隔与顺序</h3>
-                    <p>首次记得会升一级，间隔为 1、3、7、16、35 天；补练不会在当天重复升级。</p>
+                    <p>可在设置中开启进阶评分。每日新卡上限和目标保持率在统计中设置。</p>
                     <p>每轮 10 / 20 / 50 张不同卡片，补练不占额外名额。顺序可选到期优先、随机或薄弱优先，未到期的卡片不会提前出现。</p>
-                    <p>“生”为初始级，“疑”为第 1–2 级，“熟”为第 3–5 级。“再来一张”只跳过，自由复习不改进度。</p>
+                    <p>按 N 跳过当前卡片，自由复习不改进度。</p>
                   </section>
                   <section class="review-guide-section">
                     <h3>卡片管理</h3>
-                    <p>两种复习共用“关闭文字提示”和“自动显示答案”，均默认勾选。普通操作提示默认隐藏，错误、重试和必要确认仍显示；修改后需保存设置。</p>
+                    <p>隐藏普通操作提示，错误和必要确认仍显示。</p>
                     <p>暂停和归档都会停止推送，恢复后保留进度。删除卡片不可恢复，但已有的作答和完成记录保留。</p>
                     <p>卡组用于筛选范围，标签用于搜索。删除卡组后，卡片回到未分类。</p>
                     <p>批量导入支持粘贴表格或 XLSX / CSV / TSV，一行一张卡片；分组默认未分组，确认前检查重复和错误，不覆盖已有进度。</p>
@@ -1860,6 +1922,7 @@
   <script src="mermaid-renderer.js" defer></script>
   <script src="markdown.js" defer></script>
   <script src="review-controls.js" data-feature="canvas.review" defer></script>
+  <script src="review-capture.js" defer></script>
   <script src="review.js" defer></script>
   <script src="tooltip.js" defer></script>
 </body>

@@ -199,7 +199,7 @@ class ReviewSchedulingTests(unittest.TestCase):
                 before = [dict(row) for row in conn.execute("SELECT * FROM review_cards")]
                 events = [dict(row) for row in conn.execute("SELECT * FROM review_events")]
                 conn.commit(); conn.close()
-                self.assertEqual(self.sql("PRAGMA user_version")[0]["user_version"], 5)
+                self.assertEqual(self.sql("PRAGMA user_version")[0]["user_version"], 6)
                 self.assertEqual(self.sql("SELECT * FROM review_cards"), before)
                 self.assertEqual(self.sql("SELECT * FROM review_events"), events)
                 cards = {card["id"]: card for card in app.review_cards_payload()["cards"]}

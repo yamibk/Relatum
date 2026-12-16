@@ -34,6 +34,8 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
       localStorage.setItem('canvas:startWorkspace:v1', 'canvas'); localStorage.setItem('canvas:startTheme', 'light');
       localStorage.setItem('canvas:toolbarLanguage', 'zh-CN'); localStorage.setItem('canvas:hideSpecialPages', '0');
       localStorage.setItem('canvas:reviewMode:v1', 'scheduled');
+      localStorage.setItem('canvas:reviewQuick:v1','1');
+      localStorage.setItem('canvas:reviewDraftOpen:v1','1');
       if (!sessionStorage.getItem('preferences-test-seeded')) {
         if (initial !== undefined) localStorage.setItem(key, typeof initial === 'string' ? initial : JSON.stringify(initial));
         sessionStorage.setItem('preferences-test-seeded', '1');
@@ -94,7 +96,7 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
     }
     await page.locator('[data-action="review-settings-open"]').click();
     assert(await option(page, 'hideTextTips').isChecked()); assert(await option(page, 'autoRevealAnswer').isChecked());
-    assert.equal(await dialog(page).locator('[data-review-scheduled-setting]:visible').count(), 2);
+    assert.equal(await dialog(page).locator('[data-review-scheduled-setting]:visible').count(), 3);
     await option(page, 'hideTextTips').uncheck(); await option(page, 'autoRevealAnswer').uncheck();
     await page.keyboard.press('Escape'); await dialog(page).waitFor({ state: 'hidden' });
     assert.equal(await stored(page), null, 'closing does not persist edited values');
@@ -234,8 +236,8 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
     await fixture('Solo', 1);
     const solo = await open({ hideTextTips: true, autoRevealAnswer: false });
     await grade(solo, 'forgot'); assert.equal(await phase(solo), 'question'); assert(await answer(solo).isHidden());
-    await grade(solo); assert.equal(await solo.locator('[data-role="review-relearning"]').textContent(), '补练 · 连续记得 1/2');
-    await grade(solo); assert(await solo.locator('[data-role="review-empty"]').isVisible(), 'last card completes directly');
+    assert(await solo.locator('[data-role="review-empty"]').isVisible());
+    assert((await solo.locator('[data-role="review-empty"]').textContent()).includes('下次补练'));
     await solo.context().close();
     await fixture('Defaults', 2);
     for (const [initial, expected] of [

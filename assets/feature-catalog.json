@@ -188,6 +188,7 @@
         "review-controls.js",
         "review-controls.css",
         "review.js",
+        "review-capture.js",
         "review-import.js",
         "review-import-model.js",
         "review-import-worker.js",
@@ -565,6 +566,7 @@
     }
   ],
   "sharedScripts": {
+    "vendor/echarts/echarts.min.js": ["notes","canvas.review"],
     "vendor/codemirror/relatum-codemirror.min.js": ["canvas.editor", "notes"],
     "note-live-editor.js": ["canvas.editor", "notes"],
     "note-table-editor.js": ["canvas.editor", "notes"],

@@ -554,6 +554,7 @@
     if (!activeScope || !activeHost || bookView.classList.contains('view-switching')) return false;
     // 学习页暂不需要双击创建便签
     if (activeScope === 'study') return false;
+    if (activeScope === 'review' && activeHost.dataset.doubleClickSticky !== 'true') return false;
     const target = event.target;
     if (!(target instanceof Element) || !activeHost.contains(target)) return false;
     if (target.closest(blockedCreateSelector)) return false;
@@ -600,7 +601,8 @@
     const scope = activeScope;
     const host = activeHost;
     load().then((ok) => {
-      if (ok && scope === activeScope && host === activeHost) createAt(clientX, clientY);
+      if (ok && scope === activeScope && host === activeHost
+          && (scope !== 'review' || host.dataset.doubleClickSticky === 'true')) createAt(clientX, clientY);
     });
   });
 

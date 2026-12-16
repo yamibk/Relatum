@@ -18,6 +18,25 @@
   };
   function createManager(owner, portal = document.body) {
     const controls = new Set(), enhanced = new WeakMap();
+    const reviewPage = owner.matches?.('[data-role="review-view"]');
+    let retiring = null;
+    function removePopup(node) {
+      if (!reviewPage || !node.animate || document.hidden || owner.getAttribute('aria-hidden') === 'true'
+          || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        node.remove();
+        return;
+      }
+      retiring?.remove();
+      retiring = node;
+      node.inert = true;
+      node.removeAttribute('id');
+      node.querySelectorAll('[id]').forEach(item => item.removeAttribute('id'));
+      const exit = node.animate([{opacity:0,transform:'translateY(-3px)'}], {duration:120,easing:'ease-out'});
+      exit.onfinish = exit.oncancel = () => {
+        node.remove();
+        if (retiring === node) retiring = null;
+      };
+    }
     function attach(anchor, source) {
       let popup = null, search = null, listbox = null, host = null, empty = null, list = null;
       let choices = [], items = [], indexes = new Map(), index = -1, activeRow = null;
@@ -202,7 +221,7 @@
         layoutObserver?.disconnect(); layoutObserver = null; layoutSizes.clear();
         list?.dispose(); list = null; mounted.clear();
         handlers.splice(0).forEach(remove => remove());
-        popup.remove(); popup = search = listbox = host = empty = activeRow = null;
+        removePopup(popup); popup = search = listbox = host = empty = activeRow = null;
         items = []; indexes.clear(); index = -1; clipping = []; clippingDirty = false; queryKey = null; renderedVersion = -1;
         attr(anchor, 'aria-expanded', false); attr(anchor, 'aria-activedescendant', null);
         attr(focus, 'aria-activedescendant', null); focus = anchor;
@@ -211,7 +230,9 @@
       function open() {
         if (popup || opening || source.disabled?.() || !anchor.isConnected || anchor.closest('[hidden],[inert]') || document.hidden || document.documentElement.dataset.desktopMinimized === '1') return;
         opening = true; active?.close(); active = control; value = String(source.value());
+        retiring?.remove(); retiring = null;
         popup = element('div', 'review-choice-popup'); popup.dataset.i18nManaged = '';
+        if (reviewPage) popup.classList.add('review-session-popup');
         popup.dataset.startTheme = document.body.dataset.startTheme || 'light';
         listbox = element('div', 'review-choice-list'); listbox.id = id; attr(listbox, 'role', 'listbox');
         attr(listbox, 'aria-label', source.label()); host = element('div'); empty = element('p', 'review-choice-empty', ui('没有匹配项', 'No matches')); empty.hidden = true;

@@ -2908,6 +2908,12 @@
       openGoalTree(origin, task.id, owner && owner.tree.id);
     });
     treeActions.appendChild(treeAction);
+    if (window.CanvasReview?.linkGoal) {
+      const review=document.createElement('button');
+      review.type='button';review.textContent=T('复习卡组');
+      review.onclick=()=>{closeProgressSettings(false,true);window.CanvasReview.linkGoal(task.id,task.title);};
+      treeActions.append(review);
+    }
     treeSection.append(treeCopy, treeActions);
     // 总路线相关操作统一在极简路线面板内完成，任务设置不再复制入口。
 

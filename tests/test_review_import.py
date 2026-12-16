@@ -139,8 +139,14 @@ class ReviewImportTests(unittest.TestCase):
         conn.execute("PRAGMA user_version = 3")
         conn.commit()
         conn.close()
-        self.assertEqual(app.review_cards_payload()["cards"][0], before)
-        self.assertEqual(self.query("PRAGMA user_version")[0]["user_version"], 5)
+        migrated = app.review_cards_payload()["cards"][0]
+        self.assertEqual({k:v for k,v in migrated.items() if k in before and k!='intervals'},
+                         {k:v for k,v in before.items() if k!='intervals'})
+        self.assertEqual(migrated['original'],before['prompt'])
+        self.assertEqual(migrated['solution'],before['answer'])
+        # Short-term FSRS reviews at Hard and Good never reduce stability.
+        self.assertEqual(migrated['intervals'],[0,2,2,4])
+        self.assertEqual(self.query("PRAGMA user_version")[0]["user_version"], 6)
         self.assertEqual(self.query("SELECT COUNT(*) AS n FROM review_events")[0]["n"], 1)
 
     def test_ten_thousand_rows_use_one_transaction_and_no_single_create_calls(self):

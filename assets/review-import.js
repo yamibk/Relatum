@@ -277,6 +277,9 @@
         field(ui('公共标签（逗号分隔）', 'Common tags (comma-separated)'), node('input', { type: 'text', value: config.tags, 'aria-label': ui('公共标签', 'Common tags'),
           oninput: event => { config.tags = event.target.value; clearCheck(current); }, onchange: () => updateTable(current) })),
         field(ui('标签列', 'Tags column'), select(columnOptions, config.tagColumn, value => commonChange('tagColumn', Number(value)), ui('标签列', 'Tags column')))),
+        field(ui('导入题型', 'Card type'), select([['basic',ui('基础问答','Basic')],['input',ui('输入答案','Type answer')],
+          ['reverse',ui('双向卡','Forward and reverse')],['cloze',ui('填空题','Cloze')]],config.kind||'basic',
+          value=>commonChange('kind',value),ui('导入题型','Card type'))),
         field(ui('重复内容', 'Duplicate content'), select([['skip', ui('跳过完全相同内容（默认）', 'Skip identical content (default)')], ['keep', ui('允许重复，全部新建', 'Allow duplicates; create all')]], config.duplicateMode,
           value => commonChange('duplicateMode', value), ui('重复内容', 'Duplicate content'))),
         node('p', { class: 'review-import-hint', text: ui('非空卡组列优先，空值使用右侧所选分组；表格标签与公共标签合并。完全相同的卡片默认跳过，不同释义会保留。', 'Nonempty deck cells override the selected group. Row tags and common tags are combined. Identical cards are skipped by default; different meanings are kept.') }));
@@ -365,6 +368,7 @@
       try {
         const rows = await mapInWorker(current);
         if (!live(current)) return;
+        if(current.config.kind && current.config.kind!=='basic')for(const row of rows)row.type=current.config.kind;
         const result = await request(current, '/api/review-import-preview', { rows, duplicateMode: current.config.duplicateMode }, false);
         if (!live(current)) return;
         current.checked = result; current.rows = rows; go(current, 3);

@@ -99,6 +99,10 @@
 .review-embedded .study-dialog-card { scrollbar-width: none; }
 .review-embedded *::-webkit-scrollbar, .review-import-card *::-webkit-scrollbar, .review-choice-list::-webkit-scrollbar { display: none; width: 0; height: 0; }
 @keyframes reviewChoiceEnter { from { opacity: 0; } to { opacity: 1; } }
+@media (prefers-reduced-motion:no-preference) {
+  .review-choice-popup.review-session-popup { animation:reviewSessionMenuIn 140ms ease-out both; }
+  @keyframes reviewSessionMenuIn { from { opacity:0; translate:0 -3px; } to { opacity:1; translate:0; } }
+}
 @media (max-width: 720px) {
   .review-library-tools { flex: none; flex-direction: row; flex-wrap: wrap; width: 100%; }
   .review-library-tools input[type="search"] { flex-basis: calc(100% - 150px); }

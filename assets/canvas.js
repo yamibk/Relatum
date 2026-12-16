@@ -20305,6 +20305,21 @@
     // ── C1 轮：节点右键菜单 ─────────────────
     function showNodeMenu(clientX, clientY) {
       if (!nodeMenu) return;
+      if (window.RelatumReviewCapture && !nodeMenu.querySelector('[data-review-capture]')) {
+        const capture=document.createElement('button');
+        capture.className='node-menu-item'; capture.type='button'; capture.dataset.reviewCapture='';
+        capture.textContent=window.RelatumI18n?.t('加入复习') || '加入复习';
+        capture.onclick=event=>{
+          event.stopPropagation();
+          const selected=window.getSelection()?.toString().trim();
+          const entries=Array.from(selectedNodeIds,findNode).filter(Boolean).map(node=>({
+            prompt:node.title||sceneNodeTitle(node),answer:selected&&selectedNodeIds.size===1?selected:node.text||node.body||'',
+            source:{kind:'canvas',path:filePath,id:node.id}
+          }));
+          hideNodeMenu(); window.RelatumReviewCapture(entries);
+        };
+        nodeMenu.append(capture);
+      }
       ensureStickyPaletteMenu();
       nodeMenu.classList.remove('decor-color-mode');
       const stickyMode = selectedNodesAllSticky();

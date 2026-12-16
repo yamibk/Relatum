@@ -915,6 +915,19 @@ export function create({ language, isCurrent, icon, onDirty, confirmReload, noti
     if (saveButton) actions.append(saveButton);
     actions.append(findButton);
     toolbar.append(pages, middle, actions);
+    if(window.RelatumReviewCapture && entry.path && entry.id) {
+      const capture=element('button','',copy('制卡','Review'));
+      capture.type='button';
+      capture.onpointerdown=e=>e.preventDefault();
+      capture.onclick=()=>{
+        const selection=window.getSelection();
+        const text=selection?.anchorNode && stage.contains(selection.anchorNode)?selection.toString():'';
+        const record=text?null:annotationTools.selectedRecord;
+        window.RelatumReviewCapture([{answer:text||record?.text||'',source:{kind:'pdf',path:entry.path,id:entry.id,
+          name:entry.name,page:record?.page||currentPage,annotation:record?.id,source:entry.source}}]);
+      };
+      actions.append(capture);
+    }
     scroll.wrapper.append(find, annotationTools.status);
     host.replaceChildren(toolbar, annotationTools.bar, scroll.wrapper);
     pages.setAttribute('aria-expanded', 'false'); findButton.setAttribute('aria-expanded', 'false');
