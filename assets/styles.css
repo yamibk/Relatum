@@ -14012,7 +14012,7 @@ body.start-page[data-start-theme="dark"] .review-md-field .cm-line span:not(.cm-
 @media (prefers-reduced-motion:no-preference) {
   .review-reference-title { transition:opacity .18s ease; }
 }
-.review-answer-reveal > p { margin:0 0 .85em; }
+.review-answer-reveal > p { margin:0 0 .85em; white-space:pre-line; }
 .review-answer-reveal > :last-child { margin-bottom:0; }
 .review-answer-reveal {
   margin:0 0 16px;
