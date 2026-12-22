@@ -117,6 +117,15 @@
   let linkCompletionSettings = null;
   const themeSelect = $('[data-role="note-theme"]');
   const chartPaletteSelect = $('[data-role="note-chart-palette"]');
+  const listOptions = $('.note-list-options');
+  const listStyleKey = 'canvas:noteOrderedList:v1';
+  const listStyles = ['rounded', 'classic', 'circle'];
+  let listStyle = 'circle';
+  try {
+    const saved = localStorage.getItem(listStyleKey);
+    if (listStyles.includes(saved)) listStyle = saved;
+  } catch (_) {}
+  root.dataset.listStyle = listStyle;
   const appleSelectionSetting = $('[data-role="note-apple-selection-setting"]');
   const appleSelectionSelect = $('[data-role="note-apple-selection"]');
   const GUIDE_TOPIC_KEY = 'canvas:noteGuideTopic:v1';
@@ -1505,6 +1514,38 @@
     ], databasePdfOpen);
   }
 
+  function setListStyle(value) {
+    if (!listStyles.includes(value)) return;
+    try {
+      localStorage.setItem(listStyleKey, value);
+      listStyle = root.dataset.listStyle = value;
+    } catch (_) {
+      settingsDialog?.setStatus(language() === 'en' ? 'Could not save list style.' : '列表样式保存失败');
+    }
+    syncListOptions();
+  }
+  function syncListOptions() {
+    if (!listOptions) return;
+    const en = language() === 'en';
+    if (listOptions.dataset.lang !== language()) {
+      listOptions.dataset.lang = language();
+      listOptions.previousElementSibling.textContent = en ? 'Ordered lists' : '有序列表';
+      const names = en ? ['Rounded', 'Classic', 'Circle'] : ['圆角强调', '经典竖线', '圆形序号'];
+      const samples = en ? ['Define the problem', 'Derive a formula', 'Check the result'] : ['梳理问题', '推导公式', '验证结论'];
+      listOptions.replaceChildren(...listStyles.map((style, i) => {
+        const label = document.createElement('label');
+        label.dataset.listStyle = style;
+        const row = (n, text, active = false) => '<span class="note-list-sample' + (active ? ' is-current' : '') +
+          '"><b class="note-number">' + n + (style === 'classic' ? '.' : '') + '</b>' + text + '</span>';
+        label.innerHTML = '<input type="radio" name="note-list-style" value="' + style + '">' + names[i] +
+          '<span class="note-list-examples" aria-hidden="true">' +
+          row(1, '123') + row(2, '│', true) + '<hr>' + row(9, samples[0]) + row(10, samples[1], true) + row(11, samples[2]) + '</span>';
+        return label;
+      }));
+    }
+    for (const radio of listOptions.querySelectorAll('input')) radio.checked = radio.value === listStyle;
+  }
+  listOptions?.addEventListener('change', event => setListStyle(event.target.value));
   function syncNoteChartPaletteSettings() {
     const palette = window.RelatumNoteChartPalette;
     if (!chartPaletteSelect || !palette) return;
@@ -1689,7 +1730,7 @@
       { id: 'appearance', label: ['外观', 'Appearance'], icon: 'note-icon-laptop-minimal', panel: appearance, keywords: '主题 Claude Apple theme 字体 font size image text scale 图表配色 chart palette',
         searchTargets: () => Array.from(appearance.querySelectorAll('label, [data-settings-keywords], .note-canvas-default-tabs button, .note-shortcut-row'))
           .filter(element => !element.closest('[data-role="note-apple-selection-setting"]') || (element === appleSelectionSetting && !appleSelectionSetting.hidden)),
-        reset: () => { resetNoteTheme(); resetNoteChartPalette(); pref?.resetFontScale?.(); pref?.resetImageTextScale?.(); syncNoteSettingsFontScale(); } },
+        reset: () => { resetNoteTheme(); resetNoteChartPalette(); setListStyle('circle'); pref?.resetFontScale?.(); pref?.resetImageTextScale?.(); syncNoteSettingsFontScale(); } },
       { id: 'editing', label: ['编辑', 'Editing'], icon: 'note-icon-square-pen', panel: editing,
         keywords: 'highlight selection 高亮 双向链接 补全 候选 搜索 正文 排序 图片 文件名 路径 image filename path wiki link completion suggestions scope search content sort',
         searchTargets: () => editing.querySelectorAll('label:not([for="note-database-pdf-open"], [for="note-heading-fold-arrows"]), [data-settings-keywords]'),
@@ -1815,6 +1856,7 @@
         }
       });
     }
+    syncListOptions();
     if (chartPaletteSelect && window.RelatumNoteChartPalette) {
       syncNoteChartPaletteSettings();
       settingsChoices.enhance(chartPaletteSelect);
@@ -1860,7 +1902,7 @@
     document.addEventListener('relatum:languagechange', () => {
       settingsChoices.close();
       finishLibrarySortMotion();
-      syncNoteThemeSettings(); syncNoteChartPaletteSettings(); syncNoteImagePathSettings(); syncDatabasePdfOpenSettings();
+      syncNoteThemeSettings(); syncListOptions(); syncNoteChartPaletteSettings(); syncNoteImagePathSettings(); syncDatabasePdfOpenSettings();
       linkCompletionSettings?.refresh(); syncHeadingFoldArrowsSetting();
     });
     settingsDialog.dialog.addEventListener('click', handleWorkspaceClick);
@@ -1891,6 +1933,7 @@
     resetEditingSettings();
     resetNoteTheme();
     resetNoteChartPalette();
+    setListStyle('circle');
     const preference = window.RelatumNotePreferences;
     preference?.resetGraphSpacing?.();
     preference?.resetGraphPreload?.();

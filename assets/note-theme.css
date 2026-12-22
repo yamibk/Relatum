@@ -5,6 +5,21 @@
   border-radius: 14px; background: var(--settings-card);
 }
 #note-settings-dialog .note-settings-theme > label { font-size: 13px; font-weight: 580; }
+#note-settings-dialog [data-role="note-list-setting"] > strong { grid-column: 1 / -1; font-size: 13px; font-weight: 580; }
+.note-list-options { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(128px, 100%), 1fr)); gap: 9px; }
+.note-list-options > label {
+  padding: 12px; border: 1px solid var(--number-fill); border-radius: 10px;
+  background: var(--number-inverse); color: var(--number-current); cursor: pointer;
+  font-size: 13px; font-weight: 600;
+}
+.note-list-options > label:hover { border-color: var(--number-ink); }
+.note-list-options > label:has(:checked) { border-color: currentColor; box-shadow: inset 0 0 0 1px currentColor; }
+.note-list-options > label:has(:focus-visible) { outline: 1px dashed currentColor; outline-offset: 3px; }
+.note-list-options input { margin: 0 6px 0 0; vertical-align: middle; accent-color: var(--number-current); }
+.note-list-examples { display: block; margin-top: 12px; font-size: 13px; font-weight: 400; }
+.note-list-examples hr { border: 0; border-top: 1px solid var(--number-fill); margin: 7px 0; }
+.note-list-sample { display: flex; align-items: center; gap: 7px; min-height: 23px; }
+.note-list-sample .note-number { flex: none; }
 #note-settings-dialog .note-settings-theme > label > strong { font-weight: inherit; }
 #note-settings-dialog .note-settings-theme > small { grid-column: 1 / -1; color: var(--settings-muted); font-size: 11px; line-height: 1.6; }
 .note-settings-chart-palette-preview { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }

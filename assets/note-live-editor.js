@@ -2428,6 +2428,13 @@
       const span = document.createElement('span');
       span.className = 'note-live-list-marker' + (this.ordered ? '' : ' is-unordered');
       span.textContent = this.ordered ? this.label : '•';
+      if (this.ordered && /^\d+[.)]$/.test(this.label)) {
+        span.classList.add('note-number');
+        const suffix = document.createElement('span');
+        suffix.className = 'note-number-suffix';
+        suffix.textContent = this.label.slice(-1);
+        span.replaceChildren(this.label.slice(0, -1), suffix);
+      }
       span.setAttribute('aria-hidden', 'true');
       return span;
     }
