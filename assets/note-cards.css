@@ -97,7 +97,7 @@ html[data-markdown-dark="1"] .note-cards .note-card[data-note-card-color][data-s
   height: 5px; margin-top: .4em; border-radius: 999px; overflow: hidden;
   background: color-mix(in srgb, var(--text) 12%, transparent); print-color-adjust: exact;
 }
-.note-cards .note-card-progress-track > span { display: block; height: 100%; border-radius: inherit; background: #16a34a; }
+.note-cards .note-card-progress-track > span { display: block; height: 100%; border-radius: inherit; background: #3284e6; }
 @media (forced-colors: active) {
   .note-cards .note-card-progress-track { forced-color-adjust: none; background: Canvas; outline: 1px solid CanvasText; }
   .note-cards .note-card-progress-track > span { background: Highlight; }
